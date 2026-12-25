@@ -1,6 +1,7 @@
 # Fedora with a real GNOME login and no monitor. Its screen is on VNC port 5900. Nothing in it waits for a person.
 # put.gd isn't in it: a pod mounts the package it wants to test at /putgd, and lab-init installs it.
-FROM registry.fedoraproject.org/fedora:45
+ARG FEDORA_VERSION=45
+FROM registry.fedoraproject.org/fedora:${FEDORA_VERSION}
 
 RUN dnf -y --setopt=install_weak_deps=False install \
       systemd systemd-pam dbus-daemon dbus-tools polkit gdm gnome-session-wayland-session gnome-shell gnome-remote-desktop \
@@ -13,6 +14,7 @@ RUN dnf -y --setopt=install_weak_deps=False install \
     && dnf clean all
 
 COPY common/files/ /
+COPY kde/files/usr/local/bin/lab-vnc-check /usr/local/bin/lab-vnc-check
 COPY gnome/files/ /
 RUN useradd --create-home --uid 1000 lab \
     && chmod -R go= /home/lab/.local \
@@ -25,10 +27,11 @@ RUN useradd --create-home --uid 1000 lab \
     && systemctl --global mask oo7-daemon.service
 
 # Download what put.gd's package needs, but don't install it: an AppImage has to work without it.
+ARG FEDORA_VERSION=45
 ARG PUTGD_VERSION
 RUN set -e; cd /tmp; \
     url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
-    rpm=putgd-$PUTGD_VERSION-fedora45-x86_64.rpm; \
+    rpm=putgd-$PUTGD_VERSION-fedora${FEDORA_VERSION}-x86_64.rpm; \
     curl -fsSLO $url/$rpm; curl -fsSL $url/SHA256SUMS | grep " .*$rpm\$" | sha256sum -c; \
     dnf -y --setopt=keepcache=True install --downloadonly ./$rpm; rm $rpm
 
