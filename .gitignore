@@ -1,0 +1,15 @@
+# Terraform state and plans hold the cluster's join tokens and host keys.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+
+# Built USB images and rendered machine configs hold the same secrets.
+/build/
+*.iso
+*.ign
+
+# Cluster logins
+kubeconfig*

@@ -1,0 +1,229 @@
+# Lab plan, part 1: from two old installs to a k3s cluster
+
+Status: draft, 2026-12-24. Nothing here has been built, and no machine has been changed.
+
+This part ends with one USB stick that installs k72 as the k3s server and nixos66 as the first worker, with
+everything described in this repository. What runs on the cluster comes in part 2.
+
+## Decisions
+
+| Question | Choice |
+| --- | --- |
+| OS on every machine | Fedora CoreOS, stable stream |
+| Kubernetes | k3s, pinned version, one server |
+| k3s server | k72, takes no test jobs |
+| First worker | nixos66 |
+| Infrastructure as code | Terraform for everything, plus Butane files for the machines |
+| Not used | Ansible, Packer, a custom OS image |
+
+### Why Fedora CoreOS and not Debian
+
+Debian 13 was the first idea. It loses because of the "everything is code, no Ansible" rule. A Debian installer
+sets a machine up once, and after that something has to log in and keep it correct. That something is Ansible or
+our own scripts.
+
+Fedora CoreOS is built for this case:
+
+- One file describes the whole machine: users, SSH keys, files, services. The machine applies it on first boot.
+  Terraform can write that file.
+- The system itself is read-only and updates as one image, so machines don't drift apart.
+- Its own installer tool makes an unattended USB image. We don't have to take an installer ISO apart.
+- It already contains the Intel and AMD GPU drivers and firmware. Checked in the stable image `45.20261201.3.2`,
+  kernel 7.3.6. It still has to be tried on the real hardware.
+
+The cost: **changing a machine's config means reinstalling that machine.** That is acceptable because nothing on a
+machine is worth keeping. Routine work never needs it, since jobs, GPU access and k3s upgrades all go through
+Kubernetes.
+
+### The alternative worth knowing about: Talos
+
+Talos Linux fits "all Terraform, nothing custom" even better. It has an official Terraform provider, and it has no
+shell or SSH at all. It isn't k3s, though: it runs standard Kubernetes. And without SSH, debugging a broken machine
+is harder. This plan keeps k3s. If we would rather have Talos, the time to switch is before the USB is built.
+
+## How it works
+
+```
+Terraform ──> one config per machine ──> USB image ──> k72 installs ──> nixos66 installs and joins
+    │                                                        │
+    └── state in a private S3 bucket                         └── Terraform then manages what runs on the cluster
+```
+
+### Repository layout
+
+```
+terraform/
+  state/       the private bucket that holds Terraform's state
+  machines/    machine list, tokens, host keys, and the config each machine boots with
+  cluster/     what runs on Kubernetes (part 2)
+usb/
+  build.sh     runs the official CoreOS tool to make the image
+  pick.sh      runs on the stick: which machine is this?
+docs/
+```
+
+Three separate Terraform folders, because the cluster can't be managed before it exists, and a mistake in one
+shouldn't be able to touch another.
+
+### Terraform providers
+
+| Provider | Used for |
+| --- | --- |
+| `poseidon/butane` 0.15.0 | turns the readable machine file into what CoreOS boots, and rejects mistakes |
+| `hashicorp/random` | the k3s join tokens |
+| `hashicorp/tls` | each machine's SSH host key, so we know it before first boot and never trust an unknown key |
+| `hashicorp/aws` | the state bucket |
+| `hashicorp/helm`, `hashicorp/kubernetes` | part 2 |
+
+### What a machine's config contains
+
+A draft of this compiles for both machines with Terraform 1.17.3. The main parts:
+
+```yaml
+variant: fcos
+version: 1.5.0
+storage:
+  files:
+    - path: /usr/local/bin/k3s                # official binary, pinned version, checksum verified
+      mode: 0755
+      contents:
+        source: https://github.com/k3s-io/k3s/releases/download/v1.37.4%2Bk3s1/k3s
+        verification: { hash: sha256-ad6b0a99... }
+    - path: /etc/rancher/k3s/config.yaml      # server or worker settings and the join token
+      mode: 0600
+systemd:
+  units:
+    - name: k3s.service                       # k3s's own service file, "server" or "agent"
+      enabled: true
+```
+
+It also sets the machine's name, SSH key, SSH host key and update window. Adding a machine later means one more
+entry in the machine list.
+
+- **Server:** jobs are kept off it with the standard control-plane taint. Traefik and k3s's load balancer are off,
+  because nothing here serves web traffic.
+- **Worker:** gets a token that can only join workers, not the server's own token.
+- **Network:** both machines get their current addresses from DHCP, `.72` and `.66`. The worker finds the server by
+  address, so the router needs a fixed reservation for both.
+- **OS updates:** CoreOS updates itself and reboots. That is limited to a weekly window, with the server and the
+  workers on different days. The times are set in the machine list.
+- **k3s upgrades:** the version is one value in Terraform. Part 2 adds Rancher's upgrade controller, which reads the
+  same value, so an upgrade doesn't need a reinstall.
+- **SELinux:** stays on for the host. k3s runs without its own SELinux policy, which is its default. The policy needs
+  an extra package, and CoreOS discourages adding packages.
+
+### Secrets
+
+This repository is public, so these never go in it:
+
+- **Terraform state.** It contains the join tokens and SSH host keys. It lives in a private, encrypted, versioned S3
+  bucket with Terraform's built-in locking.
+- **The USB image and the stick.** They contain the same secrets. The image is built in an ignored folder. Erase the
+  stick when both machines are up.
+- **The cluster login (kubeconfig).** It is copied once from k72 over SSH to the workstation.
+
+Pull requests from the public must never run on this cluster. GitHub's own runners keep that job.
+
+## The USB stick
+
+One stick does both machines.
+
+### What it does
+
+1. The machine boots the stick. Nobody has to press anything after that.
+2. `pick.sh` compares the machine's network card with the machine list and selects that machine's config and disk.
+3. **If it doesn't know the machine, it stops and erases nothing.** The stick can't wipe the workstation or a laptop
+   by accident.
+4. **If CoreOS is already on that disk, it also stops.** A stick left plugged in can't reinstall in a loop.
+5. Otherwise it erases the disk, installs, and reboots into the new system.
+6. First boot downloads k3s, checks it and starts it. k72 becomes the server; nixos66 joins it.
+
+`pick.sh` is the only custom logic in the install, about 15 lines. It uses a documented hook of the CoreOS
+installer (`--pre-install`).
+
+### Making it
+
+On the workstation. Terraform and Podman are already installed, and the CoreOS tool runs from its official container.
+
+1. Plug in the stick. It needs about 2 GB. Everything on it is lost.
+2. `terraform -chdir=terraform/machines apply` creates the tokens and machine configs.
+3. `usb/build.sh` downloads the CoreOS live image, verifies its signature and builds `build/lab.iso` with
+   `coreos-installer iso customize`.
+4. Find the stick with `lsblk`. Check that it is a USB device and that its model and size match the stick in hand.
+5. Write the image with `dd`, read it back and compare.
+
+The agent does steps 2 to 5 and shows which device it is about to erase before step 5.
+
+### Using it
+
+1. Plug the stick into k72. While its old system still runs, set the next boot to USB over SSH with
+   `efibootmgr --bootnext`. If the firmware ignores that, press F12 at the Lenovo logo.
+2. Reboot. Remove the stick once it has rebooted into CoreOS.
+3. Check that the k3s server is ready.
+4. Do the same with nixos66 (F12 at the Dell logo if needed). Check that it joined.
+
+## Before anything is erased
+
+Both machines are in use, so each point needs a yes for that machine.
+
+- [ ] **VM master images.** By file size, every image on k72 and nixos66 also exists on another machine, except
+      `debian13-cloud-9027` on nixos66, which looks like a stock Debian download. Same size isn't proof. Compare
+      SHA-256 first, because the rule is two other verified copies. At least three will fall short: the other copies
+      of `map-debian13` (d69), `fg27-9027` and `ug27-9027` (both f44) are on one machine each.
+- [ ] **Unsaved work.** k72 has checkouts with uncommitted files, and nixos66's work folders haven't been checked in
+      full. Go through both and save what matters.
+- [ ] **Nightly checks that stop.** k72 runs the Kubuntu row and the weekly stress run. nixos66 runs the NixOS rows
+      and is the only physical Hyprland and NixOS desktop. Move them or switch them off on purpose, so the nightly
+      doesn't just fail.
+- [ ] **Test accounts.** Each machine has a saved Proton test session and a test credentials file. Sign out or move
+      them.
+- [ ] **Other agents.** Sessions use both machines daily. Tell them, and wait until their work has ended.
+
+## Order of work
+
+1. **State bucket.** Create it with Terraform.
+2. **Machine configs and USB image.** Write the code for `terraform/machines` and `usb/`.
+3. **Rehearse in virtual machines.** Boot the exact image in two throwaway VMs on a lab machine, with their network
+   cards added to a test copy of the machine list. This is the only use of VMs in the new lab. It must show:
+   - an unknown machine is refused and its disk is untouched
+   - the server installs with no key pressed, and the worker joins
+   - a second boot from the stick doesn't reinstall
+   - both machines come back after a reboot
+4. **k72.** Finish its checklist, then install.
+5. **nixos66.** Finish its checklist, then install.
+6. **Prove it.** Run a test job. It must land on nixos66 and not on k72. Then open the GPU from a container on nixos66.
+
+If k72 dies later, reinstall it from the stick and apply Terraform again. Workers must then be reinstalled too,
+because a new server has new certificates. That is the price of one server instead of three.
+
+## Not proven yet
+
+- The whole USB flow. The machine configs compile, but no image has been built or booted.
+- Whether the installer starts by itself when only `pick.sh` chooses the disk. Its documentation suggests it needs
+  one installer config file present as well. The rehearsal settles it.
+- CoreOS on the real hardware, GPUs included.
+- Desktop containers under k3s. GNOME and Plasma work in plain Podman, with systemd and the GPU. Kubernetes handles
+  both differently, and part 2 starts there.
+
+## Open questions
+
+1. **State bucket:** is a new private S3 bucket in the existing AWS account fine?
+2. **Nightly checks:** may the Kubuntu and NixOS rows stop when their machines are wiped, or do they move first?
+3. **Names:** nixos66 won't run NixOS any more. Suggested: `lab72` and `lab66`, and the same pattern for the rest.
+
+## Later parts
+
+- **Part 2, the cluster:** sharing GPUs between containers, a place for our images, a job queue, k3s upgrades, and
+  the GNOME and Plasma test images.
+- **Part 3, the other four machines:** same stick, more entries in the machine list. aurora-amd is next. Its network
+  link runs at 100 Mbit and needs a look first.
+- **Part 4, switching over:** run old and new checks side by side, then retire the VMs and desktop locks.
+
+## Sources
+
+- [Customizing a CoreOS install](https://coreos.github.io/coreos-installer/customizing-install/)
+- [CoreOS updates](https://docs.fedoraproject.org/en-US/fedora-coreos/auto-updates/)
+- [k3s configuration](https://docs.k3s.io/installation/configuration) and
+  [requirements](https://docs.k3s.io/installation/requirements)
+- [Terraform Butane provider](https://github.com/poseidon/terraform-provider-butane)
+- [Talos](https://docs.siderolabs.com/)
