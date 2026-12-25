@@ -6,7 +6,8 @@
     "ubuntu": { "image": "ubuntu:da8266047531", "package": "ubuntu26.04" },
     "kubuntu": { "image": "kubuntu:33eb3b105c45", "package": "ubuntu26.04" },
     "mint": { "image": "mint:ef595a770d61", "package": "ubuntu24.04" },
-    "aurora": { "image": "aurora:04ed6eaee5b9", "package": "appimage" }
+    "aurora": { "image": "aurora:04ed6eaee5b9", "package": "appimage" },
+    "budgie": { "image": "budgie:eae46fc659da", "package": "fedora45" }
   },
   "packages": {
     "fedora45": {
