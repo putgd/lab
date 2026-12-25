@@ -9,31 +9,41 @@ COPY nixos/ /src/
 COPY common/files/ /src/common/
 COPY kde/files/ /src/kde/
 
+# Assemble the rootfs directly from the NixOS toplevel and closureInfo instead of packing and
+# unpacking an 8 GB tarball, then garbage-collect the builder's /nix/store to keep the stage small.
 RUN --mount=type=cache,id=nixos-lab-store,target=/cache/nix-store \
     --mount=type=cache,id=nixos-lab-eval,target=/root/.cache/nix \
     set -eu; \
     nix --extra-experimental-features 'nix-command flakes' \
         --option sandbox false --option filter-syscalls false \
         --option extra-substituters 'file:///cache/nix-store?priority=10&trusted=1' \
-        build --no-write-lock-file --out-link /tmp/tarball "/src#${DESKTOP}"; \
+        build --no-write-lock-file --out-link /tmp/sys "/src#${DESKTOP}"; \
     nix --extra-experimental-features 'nix-command flakes' \
-        copy --no-check-sigs --to 'file:///cache/nix-store?compression=none' \
-        "/src#nixosConfigurations.${DESKTOP}.config.system.build.toplevel"; \
+        --option sandbox false --option filter-syscalls false \
+        --option extra-substituters 'file:///cache/nix-store?priority=10&trusted=1' \
+        build --no-write-lock-file --out-link /tmp/info "/src#${DESKTOP}-closure"; \
+    nix --extra-experimental-features 'nix-command flakes' \
+        copy --no-check-sigs --to 'file:///cache/nix-store?compression=none' /tmp/sys; \
     mkdir -p /rootfs /layers/0 /layers/1 /layers/2 /layers/3 /layers/4 /layers/5 /layers/6 /layers/7; \
-    tar -xpf /tmp/tarball/tarball/*.tar -C /rootfs; \
-    for p in /rootfs/nix/store/*; do \
+    cp -a /tmp/sys/. /rootfs/; \
+    rm /rootfs/etc; \
+    mkdir -p /rootfs/proc /rootfs/sys /rootfs/dev /rootfs/etc /rootfs/nix/store; \
+    cp /tmp/info/registration /rootfs/nix-path-registration; \
+    while IFS= read -r p; do \
       b=${p##*/}; \
       case $b in \
-        [0-3]*) mv "$p" /layers/0/ ;; \
-        [4-7]*) mv "$p" /layers/1/ ;; \
-        [8-b]*) mv "$p" /layers/2/ ;; \
-        [c-g]*) mv "$p" /layers/3/ ;; \
-        [h-l]*) mv "$p" /layers/4/ ;; \
-        [m-q]*) mv "$p" /layers/5/ ;; \
-        [r-v]*) mv "$p" /layers/6/ ;; \
-        *)      mv "$p" /layers/7/ ;; \
+        [0-3]*) cp -a --reflink=auto "$p" /layers/0/ ;; \
+        [4-7]*) cp -a --reflink=auto "$p" /layers/1/ ;; \
+        [8-b]*) cp -a --reflink=auto "$p" /layers/2/ ;; \
+        [c-g]*) cp -a --reflink=auto "$p" /layers/3/ ;; \
+        [h-l]*) cp -a --reflink=auto "$p" /layers/4/ ;; \
+        [m-q]*) cp -a --reflink=auto "$p" /layers/5/ ;; \
+        [r-v]*) cp -a --reflink=auto "$p" /layers/6/ ;; \
+        *)      cp -a --reflink=auto "$p" /layers/7/ ;; \
       esac; \
-    done
+    done < /tmp/info/store-paths; \
+    rm /tmp/sys /tmp/info; \
+    nix-collect-garbage -d
 
 FROM scratch
 # Split /nix/store across 8 layers so each blob stays well under the registry upload timeout.

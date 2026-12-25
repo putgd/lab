@@ -111,9 +111,10 @@ in
   services.gnome.gnome-keyring.enable = true;
   services.gnome.at-spi2-core.enable = true;
 
-  # Drop gnome-keyring's cap_ipc_lock wrapper: the pod doesn't grant CAP_IPC_LOCK, so executing
-  # a file-capability wrapper with it fails with EPERM. Running the unwrapped binary works normally.
-  security.wrappers.gnome-keyring-daemon.enable = lib.mkForce false;
+  # Drop gnome-keyring's cap_ipc_lock capability: the pod doesn't grant CAP_IPC_LOCK, so executing
+  # a file-capability wrapper with it fails with EPERM. Keep the wrapper path itself because NixOS's
+  # org.freedesktop.secrets D-Bus service executes /run/wrappers/bin/gnome-keyring-daemon.
+  security.wrappers.gnome-keyring-daemon.capabilities = lib.mkForce "";
 
   # Never sleep or blank.
   systemd.targets.sleep.enable = false;
@@ -174,7 +175,7 @@ in
   systemd.units."lab-test.service".text = (builtins.readFile ./common/etc/systemd/system/lab-test.service) + ''
 
     [Service]
-    Environment=PATH=/home/lab/.local/bin:/home/lab/.nix-profile/bin:/run/wrappers/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin PYTHONUNBUFFERED=1
+    Environment=PATH=/home/lab/.local/bin:/home/lab/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/run/wrappers/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin PYTHONUNBUFFERED=1
   '';
   environment.etc."xdg/autostart/putgd-lab.desktop".source = ./common/etc/xdg/autostart/putgd-lab.desktop;
 

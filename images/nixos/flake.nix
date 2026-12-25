@@ -6,6 +6,7 @@
   outputs = { nixpkgs, ... }:
     let
       system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
       mkDesktop = desktopModule:
         let
           cfg = nixpkgs.lib.nixosSystem {
@@ -15,21 +16,10 @@
               desktopModule
             ];
           };
+          toplevel = cfg.config.system.build.toplevel;
         in {
           config = cfg;
-          # Build an uncompressed tarball without stdenv so the Containerfile
-          # can unpack it straight into FROM scratch without wasting minutes on xz.
-          tarball = cfg.config.system.build.tarball.override {
-            compressCommand = "cat";
-            compressionExtension = "";
-            extraInputs = [ ];
-            storeContents = [
-              {
-                object = cfg.config.system.build.toplevel;
-                symlink = "none";
-              }
-            ];
-          };
+          closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
         };
       plasma = mkDesktop ./plasma.nix;
     in {
@@ -37,7 +27,8 @@
         plasma = plasma.config;
       };
       packages.${system} = {
-        plasma = plasma.tarball;
+        plasma = plasma.config.config.system.build.toplevel;
+        plasma-closure = plasma.closure;
       };
     };
 }
