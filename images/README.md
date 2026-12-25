@@ -101,6 +101,28 @@ It builds on `lab66`, pushes to [the lab's registry](http://192.168.68.72:30500)
 only decides which dependencies are downloaded into the image in advance. If a newer put.gd needs more, the desktop gets
 it from the network.
 
+## Keeping a desktop image
+
+The registry keeps the last three pushes to each desktop repository, anything pushed in the past day and
+each tag pinned by [Terraform](../terraform/cluster/registry.tf). The pins include every desktop in
+[lab.json](../lab.json), including both variants when they share a repository. Terraform also reads
+the published list, unmerged branches and the worktrees of the lab checkout where it runs.
+
+After testing a new image, change its tag in `lab.json`. Before publishing the change, fetch the lab
+branches, run `terraform init` and `terraform plan` in `terraform/cluster`, and apply the updated registry
+settings when no build or test is using the registry. Check the plan first. Changing the pins restarts
+the registry. Zot reads the pins at deployment, so editing `lab.json` alone does not protect a new tag
+indefinitely. Zot reclaims unreferenced layers during garbage collection.
+
+The NixOS build packs the store paths shared by Plasma and Hyprland together, then adds the large
+packages unique to the desktop and a final layer for its configuration and small outputs. In a test
+on 2026-12-25 the desktops shared 2.28 GB of compressed packages. A one-line comment change in the
+installed Hyprland configuration added 6.58 MB. A package update can change the large layers too.
+
+Both desktops passed smoke and all ten parity checks with the native Nix package from
+`26.1224.11720-nightly`. With the `26.1225.11794-nightly` AppImage on the Intel worker, both the
+previous and layered images passed smoke and nine parity checks. Recording used the software encoder.
+
 ## Use one
 
 The chart [charts/desktop](../charts/desktop/values.yaml) describes a desktop: which image, which put.gd, and
@@ -112,7 +134,7 @@ helm template look charts/desktop --set image=kde:TAG,putgd=PUTGD_TAG | kubectl 
 kubectl --context lab -n runs delete deployment look
 ```
 
-A test login: add an `ExternalSecret` that names the fields it needs. Only the `desktops` and `nightly` namespaces may ask.
+A test login: add an `ExternalSecret` that names the fields it needs. Only `desktops`, `nightly` and `nightly-providers` may ask.
 
 ```yaml
 apiVersion: external-secrets.io/v1

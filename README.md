@@ -5,6 +5,7 @@ builds and desktop tests as containers.
 
 Three machines are installed: `lab72`, the k3s server, and the workers `lab66` and `lab71`. They run
 [the wall](wall/README.md), an image registry, [desktops](images/README.md) and [tests](tests/README.md) on fresh ones.
-Start with [the plan](docs/plan.md).
+See [the plan](docs/plan.md) for the migration and [the nightly](nightly/README.md) for running a release through the cluster.
+The [package publisher](jobs/signer/README.md) is installed and suspended while d69 remains the only writer.
 
 This repository is public. Never commit a token, key, Terraform state file, kubeconfig or built USB image.
