@@ -10,7 +10,10 @@
     "kde-x11": { "image": "kde-x11:9dd2171a7708", "package": "ubuntu26.04" },
     "mint": { "image": "mint:d18b8a55cb5a", "package": "ubuntu24.04" },
     "aurora": { "image": "aurora:8f5db72be2e9", "package": "appimage" },
-    "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" }
+    "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" },
+    "debian": { "image": "debian:415a8db7049e", "package": "debian13" },
+    "neon": { "image": "neon:ed5c74c44a38", "package": "appimage" },
+    "neon-unstable": { "image": "neon:7bb137e01542", "package": "appimage" }
   },
   "packages": {
     "fedora44": {
@@ -28,6 +31,10 @@
     "ubuntu24.04": {
       "format": "DEB",
       "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=ON -DPUTGD_KIO_PLUGIN=OFF -DPUTGD_BUNDLE_ORT=ON"
+    },
+    "debian13": {
+      "format": "DEB",
+      "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=ON -DPUTGD_KIO_PLUGIN=ON"
     }
   }
 }

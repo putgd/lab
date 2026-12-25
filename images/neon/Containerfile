@@ -1,0 +1,67 @@
+# KDE neon (Plasma on Wayland, Ubuntu 24.04 base) with a real login and no monitor.
+# Its screen is on VNC port 5900. Nothing in it waits for a person.
+# put.gd isn't in it: a pod mounts the AppImage it wants to test at /putgd, and lab-init installs it.
+# Pass BASE=... to images/build.sh to build neon-unstable from the same Containerfile.
+ARG BASE=invent-registry.kde.org/neon/docker-images/plasma:user@sha256:4f7fe31fa7f26bed4ed7ac6ac492638b1a6fb3dd975fc42cee0a0ac057cc8272
+FROM ${BASE}
+
+# The upstream neon image runs as user "neon" with DISPLAY/HOME/XDG_RUNTIME_DIR preset for a bare
+# startplasma-wayland session. Reset to root and clear those variables in ENTRYPOINT for systemd.
+USER root
+WORKDIR /
+ENV HOME=/root
+
+RUN set -e; \
+    DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update; \
+    DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -y --allow-downgrades --no-install-recommends install \
+      systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session dbus-x11 polkitd locales \
+      xdg-desktop-portal-kde xdg-desktop-portal-gtk xdg-user-dirs xdg-utils desktop-file-utils \
+      plasma-pa fonts-noto-color-emoji \
+      libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
+      pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils \
+      gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+      gstreamer1.0-tools gstreamer1.0-gtk3 gir1.2-gstreamer-1.0 ffmpeg \
+      firefox wl-clipboard xclip zbar-tools zxing-cpp-tools python3-zxing-cpp \
+      tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
+      at-spi2-core gir1.2-atspi-2.0 python3-pyatspi python3-dbus \
+      python3-pil python3-pyqt6 python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 \
+      xdotool x11-utils x11-xserver-utils libglib2.0-bin libnotify-bin \
+      krfb x11vnc gnome-keyring libpam-gnome-keyring libsecret-tools \
+      libei1 python3-gi gir1.2-glib-2.0 procps iproute2 fuse3; \
+    /usr/bin/apt-get clean
+
+COPY common/files/ /
+COPY kde/files/ /
+COPY neon/files/ /
+
+RUN set -e; \
+    if id -nu 1000 >/dev/null 2>&1; then userdel -r "$(id -nu 1000)"; fi; \
+    useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    chmod -R go= /home/lab/.local; \
+    locale-gen en_US.UTF-8; \
+    ln -sf /etc/locale.conf /etc/default/locale; \
+    systemctl set-default lab.target; \
+    systemctl add-wants lab.target lab-plasma@lab.service; \
+    systemctl --global enable lab-vnc.service lab-vnc-share.service pipewire-pulse.service; \
+    # Mask hardware and update daemons so kded6 does not block on 25-second D-Bus activation
+    # timeouts (e.g. ModemManager1) while starting StatusNotifierWatcher.
+    systemctl mask sddm.service plasmalogin.service plasma-setup.service \
+      systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service colord.service packagekit.service udisks2.service \
+      ModemManager.service NetworkManager.service bluetooth.service upower.service \
+      power-profiles-daemon.service switcheroo-control.service fwupd.service bolt.service \
+      cups.service avahi-daemon.service avahi-daemon.socket snapd.service snapd.socket \
+      tpm-udev.path tpm-udev.service unattended-upgrades.service \
+      apt-daily.timer apt-daily-upgrade.timer; \
+    systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
+      plasma-startupsound.service oo7-daemon.service \
+      'app-org.kde.discover.notifier@autostart.service' \
+      'app-org.kde.plasma.welcome@autostart.service' \
+      drkonqi-coredump-launcher.socket drkonqi-coredump-pickup.service \
+      drkonqi-sentry-postman.path drkonqi-sentry-postman.timer \
+      drkonqi-coredump-cleanup.timer drkonqi-coredump-cleanup.service
+
+# KDE neon only runs put.gd's AppImage, never a DEB, so no package dependencies are downloaded here.
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/bin/env", "-u", "DISPLAY", "-u", "KDE_FULL_SESSION", "-u", "XDG_RUNTIME_DIR", "/usr/local/sbin/lab-init"]

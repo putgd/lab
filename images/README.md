@@ -14,6 +14,8 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | [mint](mint/Containerfile) | Linux Mint 22.3 with Cinnamon on X11 and one 1920x1080 screen |
 | [aurora](aurora/Containerfile) | Aurora 45 (Universal Blue) with KDE Plasma on Wayland and one 1920x1080 screen, AppImage only |
 | [omarchy](omarchy/Containerfile) | Omarchy 4.6 (Arch Linux) with Hyprland on Wayland and one 1920x1080 screen |
+| [debian](debian/Containerfile) | Debian 13 with KDE Plasma on Wayland and one 1920x1080 screen |
+| [neon](neon/Containerfile) | KDE neon User and Unstable (Plasma on Wayland, Ubuntu 24.04 base) and one 1920x1080 screen, AppImage only |
 
 Nothing in an image may wait for a person. So the user `lab` is logged in from the start, the keyring is open, the
 screen never locks, no welcome window or permission prompt opens, GNOME starts on the desktop, and put.gd keeps its

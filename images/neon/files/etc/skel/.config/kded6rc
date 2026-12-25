@@ -1,0 +1,29 @@
+# Skip legacy kconf_update migrations on first login (migrate-calendar-to-plugin-id.py scans
+# every dpkg .list file and blocks kded6 and StatusNotifierWatcher for ~25 seconds) and disable
+# hardware/pop-up kded6 modules that make no sense in a headless container.
+[General]
+CheckUpdates=false
+
+[Module-kded_plasma_welcome]
+autoload=false
+
+[Module-distroreleasenotifier]
+autoload=false
+
+[Module-donationmessage]
+autoload=false
+
+[Module-networkmanagement]
+autoload=false
+
+[Module-bluedevil]
+autoload=false
+
+[Module-kded_bolt]
+autoload=false
+
+[Module-printmanager]
+autoload=false
+
+[Module-freespacenotifier]
+autoload=false
