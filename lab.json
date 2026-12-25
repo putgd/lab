@@ -4,7 +4,7 @@
     "gnome": { "image": "gnome:9e94f4c741ce", "package": "fedora45" },
     "gnome44": { "image": "gnome:c67334a51af8", "package": "fedora44" },
     "kde": { "image": "kde:87fb09a6b48b", "package": "fedora45" },
-    "ubuntu": { "image": "ubuntu:7a8fa2e14c98", "package": "ubuntu26.04" },
+    "ubuntu": { "image": "ubuntu:02ea8df6b22a", "package": "ubuntu26.04" },
     "gnome-x11": { "image": "gnome-x11:c5fa4a89bf3a", "package": "ubuntu24.04" },
     "kubuntu": { "image": "kubuntu:2b8d3c9bc83b", "package": "ubuntu26.04" },
     "kde-x11": { "image": "kde-x11:c24291deb3ae", "package": "ubuntu26.04" },
