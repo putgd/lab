@@ -1,4 +1,4 @@
-wall_version = "none"
+wall_version = "3f3193d9dd34"
 
 builders = {
   f44 = {
