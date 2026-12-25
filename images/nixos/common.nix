@@ -2,7 +2,48 @@
 # Reuses scripts and configs from images/common/files and images/kde/files (copied into ./common and ./kde).
 { config, lib, pkgs, modulesPath, ... }:
 let
-  pythonEnv = pkgs.python3.withPackages (p: [ p.pygobject3 ]);
+  pythonEnv = pkgs.python3.withPackages (p: [
+    p.pygobject3
+    p.pyatspi
+    p.dbus-python
+    p.pillow
+    p.pyqt6
+    p.pycairo
+    p.zxing-cpp
+  ]);
+
+  gstGood = pkgs.gst_all_1.gst-plugins-good.override { gtkSupport = true; };
+  gstPlugins = with pkgs.gst_all_1; [
+    (lib.getLib gstreamer)
+    gst-plugins-base
+    gstGood
+    gst-plugins-bad
+    gst-plugins-ugly
+    gst-libav
+    pkgs.pipewire
+  ];
+
+  giTypelibPath = lib.makeSearchPath "lib/girepository-1.0" [
+    (lib.getLib pkgs.glib)
+    pkgs.gobject-introspection
+    pkgs.at-spi2-core
+    (lib.getLib pkgs.at-spi2-core)
+    pkgs.gtk3
+    pkgs.gtk4
+    pkgs.pango.out
+    pkgs.gdk-pixbuf
+    pkgs.harfbuzz
+    pkgs.graphene
+    pkgs.gst_all_1.gstreamer.out
+    pkgs.gst_all_1.gst-plugins-base.out
+  ];
+  gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" gstPlugins;
+
+  tesseractLangs = pkgs.tesseract.override {
+    enableLanguages = [ "eng" "deu" "fra" ];
+  };
+
+  firefoxPolicy = builtins.fromJSON (builtins.readFile ./common/etc/firefox/policies/policies.json);
 
   labInit = pkgs.runCommand "lab-init" { } ''
     install -Dm755 ${./common/usr/local/sbin/lab-init} $out/bin/lab-init
@@ -23,7 +64,7 @@ in
 
   # Run inside an unprivileged pod with SYS_ADMIN and SYS_NICE:
   # - Skip read-only bind-remount of /nix/store so lab-init can install Nix packages at start.
-  # - Leave kubelet's bind-mounted /etc/resolv.conf and /etc/hosts alone.
+  # - Leave kubelet's bind-mounted /etc/resolv.conf, /etc/hosts and /etc/hostname alone.
   boot.nixStoreMountOpts = [ ];
   boot.postBootCommands = lib.mkForce ''
     mkdir -p /run/systemd /var/log
@@ -49,8 +90,18 @@ in
   xdg.mime.enable = true;
   xdg.sounds.enable = true;
 
-  hardware.graphics.enable = true;
+  hardware.graphics = {
+    enable = true;
+    extraPackages = with pkgs; [ intel-media-driver ];
+  };
   programs.fuse.enable = true;
+  programs.firefox = {
+    enable = true;
+    policies = firefoxPolicy.policies;
+  };
+  environment.etc."firefox/policies/policies.json".source = ./common/etc/firefox/policies/policies.json;
+
+  qt.enable = true;
   security.polkit.enable = true;
   services.dbus.enable = true;
   services.pipewire = {
@@ -59,6 +110,11 @@ in
     alsa.enable = true;
   };
   services.gnome.gnome-keyring.enable = true;
+  services.gnome.at-spi2-core.enable = true;
+
+  # Drop gnome-keyring's cap_ipc_lock wrapper: the pod doesn't grant CAP_IPC_LOCK, so executing
+  # a file-capability wrapper with it fails with EPERM. Running the unwrapped binary works normally.
+  security.wrappers.gnome-keyring-daemon.enable = lib.mkForce false;
 
   # Never sleep or blank.
   systemd.targets.sleep.enable = false;
@@ -66,10 +122,11 @@ in
   systemd.targets.hibernate.enable = false;
   systemd.targets.hybrid-sleep.enable = false;
 
-  # AppImage support (matching put.gd's tools/lab/nixos66/target/appimage.nix).
+  # AppImage support (matching put.gd's tools/lab/nixos66/target/appimage.nix) plus GI/GStreamer paths.
   environment.sessionVariables = {
     XKB_CONFIG_ROOT = "${pkgs.xkeyboard-config}/share/X11/xkb";
-    GI_TYPELIB_PATH = "${lib.getLib pkgs.glib}/lib/girepository-1.0";
+    GI_TYPELIB_PATH = giTypelibPath;
+    GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
   };
   programs.nix-ld = {
     enable = true;
@@ -146,28 +203,56 @@ in
     "C+ /home/lab/.local/share/keyrings/login.keyring 0600 lab lab - ${./kde/etc/skel/.local/share/keyrings/login.keyring}"
   ];
 
+  # Shared session environment for tests running beside the desktop.
+  environment.etc."lab/session.env".text = ''
+    LANG=en_US.UTF-8
+    GI_TYPELIB_PATH=${giTypelibPath}
+    GST_PLUGIN_SYSTEM_PATH_1_0=${gstPluginPath}
+    XKB_CONFIG_ROOT=${pkgs.xkeyboard-config}/share/X11/xkb
+    LD_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libei pkgs.libxkbcommon ]}
+  '';
+
   environment.systemPackages = with pkgs; [
     labPutgd
     labVncCheck
     pythonEnv
     libsecret
     glib
+    dbus
+    libnotify
     iproute2
     procps
     mesa-demos
     libva-utils
     pipewire
     wireplumber
+    pulseaudio
+    ffmpeg
+    gst_all_1.gstreamer
+    gst_all_1.gst-plugins-base
+    gstGood
+    gst_all_1.gst-plugins-bad
+    gst_all_1.gst-plugins-ugly
+    gst_all_1.gst-libav
+    at-spi2-core
+    wl-clipboard
+    xclip
+    zbar
+    zxing-cpp
+    tesseractLangs
+    gtk3
+    gtk4
+    kdePackages.qtkeychain
+    xdotool
+    xprop
+    xwininfo
+    xrandr
     xdg-utils
     xdg-user-dirs
     curl
     jq
-    gst_all_1.gstreamer
-    gst_all_1.gst-plugins-base
-    gst_all_1.gst-plugins-good
-    gst_all_1.gst-plugins-bad
-    gst_all_1.gst-plugins-ugly
-    gst_all_1.gst-libav
+    libei
+    libxkbcommon
   ];
 
   fonts.packages = with pkgs; [

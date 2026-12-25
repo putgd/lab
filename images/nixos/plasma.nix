@@ -1,15 +1,5 @@
 # NixOS 26.11 KDE Plasma 6 Wayland headless desktop.
 { lib, pkgs, ... }:
-let
-  w0vncDesktop = pkgs.writeTextDir "share/applications/org.tigervnc.w0vncserver.desktop" ''
-    [Desktop Entry]
-    Type=Application
-    Name=put.gd lab VNC server
-    Exec=${pkgs.tigervnc}/bin/w0vncserver
-    Icon=preferences-desktop-remote-desktop
-    NoDisplay=true
-  '';
-in
 {
   services.desktopManager.plasma6 = {
     enable = true;
@@ -29,9 +19,8 @@ in
   security.wrappers.ksgrd_network_helper.enable = lib.mkForce false;
 
   environment.systemPackages = with pkgs; [
-    tigervnc
-    w0vncDesktop
-    libei
+    kdePackages.krfb
+    x11vnc
   ];
 
   # Headless Plasma 6 session for lab on lab.target.
@@ -69,25 +58,47 @@ in
     '';
   };
 
-  # Serve the Plasma Wayland screen on VNC port 5900 without a password, for any number of viewers.
-  # Unit name matches the .desktop app id so KDE's RemoteDesktop portal accepts the pre-authorized permission.
-  systemd.user.services."app-org.tigervnc.w0vncserver" = {
-    description = "Serve the Plasma Wayland screen on VNC port 5900";
-    partOf = [ "graphical-session.target" ];
-    after = [ "graphical-session.target" "plasma-kwin_wayland.service" ];
+  # Ensure PipeWire's PulseAudio sink is active at login before tests connect.
+  systemd.user.services.pipewire-pulse.wantedBy = [ "graphical-session.target" ];
+
+  # Serve the Plasma Wayland screen on VNC port 5900 via krfb + x11vnc (same stack as images/kde,
+  # keeping KWin's virtual output at 1920x1080 instead of resizing it to 1280x720 as w0vncserver did).
+  systemd.user.units."lab-vnc.service" = {
     wantedBy = [ "graphical-session.target" ];
-    unitConfig.StartLimitIntervalSec = 0;
-    serviceConfig = {
-      ExecStartPre = "${pkgs.glib.bin}/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore"
-        + " --object-path /org/freedesktop/impl/portal/PermissionStore"
-        + " --method org.freedesktop.impl.portal.PermissionStore.SetPermission"
-        + " kde-authorized true remote-desktop org.tigervnc.w0vncserver \"['yes']\"";
-      ExecStart = "${pkgs.tigervnc}/bin/w0vncserver -interface=0.0.0.0 -UseIPv6=0"
-        + " -rfbport=5900 -SecurityTypes=None -AlwaysShared -DisconnectClients=0 -RememberDisplayChoice=Always";
-      ExecStartPost = "/usr/local/bin/lab-vnc-check";
-      Restart = "always";
-      RestartSec = 1;
-    };
+    text = ''
+      [Unit]
+      Description=KDE's own VNC server, for one local client
+      PartOf=graphical-session.target
+      After=graphical-session.target
+      StartLimitIntervalSec=0
+
+      [Service]
+      ExecStartPre=${pkgs.glib.bin}/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop org.kde.krfb "['yes']"
+      ExecStartPre=${pkgs.glib.bin}/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop "" "['yes']"
+      ExecStart=${pkgs.kdePackages.krfb}/bin/krfb --nodialog
+      ExecStartPost=${pkgs.coreutils}/bin/timeout 3 ${pkgs.bash}/bin/sh -c "until ${pkgs.pipewire}/bin/pw-cli ls Node | ${pkgs.gnugrep}/bin/grep -q '\"krfb\"'; do sleep 0.2; done"
+      Restart=always
+      RestartSec=1
+    '';
+  };
+
+  systemd.user.units."lab-vnc-share.service" = {
+    wantedBy = [ "graphical-session.target" ];
+    text = ''
+      [Unit]
+      Description=Pass the screen on to any number of viewers, on port 5900
+      PartOf=graphical-session.target
+      After=graphical-session.target lab-vnc.service
+      StartLimitIntervalSec=0
+
+      [Service]
+      Environment=X11VNC_REFLECT_PASSWORD=lab
+      ExecStartPre=${pkgs.bash}/bin/sh -c "until ${pkgs.pipewire}/bin/pw-cli ls Node | ${pkgs.gnugrep}/bin/grep -q '\"krfb\"'; do sleep 0.2; done"
+      ExecStart=${pkgs.x11vnc}/bin/x11vnc -reflect 127.0.0.1:5901 -rfbport 5900 -shared -forever -nopw -quiet
+      ExecStartPost=/usr/local/bin/lab-vnc-check
+      Restart=always
+      RestartSec=1
+    '';
   };
 
   # Disable lock screen, KWallet wizard, session restore, welcome app, and crash dialogs.
@@ -98,6 +109,7 @@ in
   systemd.user.units."drkonqi-coredump-pickup.service".enable = lib.mkForce false;
 
   systemd.tmpfiles.rules = [
+    "C+ /home/lab/.config/krfbrc 0600 lab lab - ${./kde/etc/skel/.config/krfbrc}"
     "C+ /home/lab/.config/kscreenlockerrc 0644 lab lab - ${./kde/etc/skel/.config/kscreenlockerrc}"
     "C+ /home/lab/.config/ksmserverrc 0644 lab lab - ${./kde/etc/skel/.config/ksmserverrc}"
     "C+ /home/lab/.config/kwalletrc 0644 lab lab - ${./kde/etc/skel/.config/kwalletrc}"
@@ -105,14 +117,9 @@ in
   ];
 
   environment.etc."lab/session.env".text = ''
-    # The test runs beside the desktop, not in it, and needs to find it.
-    # KWin's kwin_wayland_wrapper skips wayland-0 and creates wayland-1.
     WAYLAND_DISPLAY=wayland-1
     DISPLAY=:0
     XDG_CURRENT_DESKTOP=KDE
     XDG_SESSION_TYPE=wayland
-    GI_TYPELIB_PATH=${lib.getLib pkgs.glib}/lib/girepository-1.0
-    LD_LIBRARY_PATH=${pkgs.libei}/lib
-    XKB_CONFIG_ROOT=${pkgs.xkeyboard-config}/share/X11/xkb
   '';
 }
