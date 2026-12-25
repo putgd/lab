@@ -35,12 +35,12 @@ variable "macs" {
 }
 
 variable "stick" {
-  description = "The machines that the USB stick may erase and install. It refuses every other one."
+  description = "The machines that the USB stick may erase and install. It refuses every other one. Empty between installs."
   type        = set(string)
 
   validation {
-    condition     = length(var.stick) > 0 && length(setsubtract(var.stick, keys(var.machines))) == 0
-    error_message = "Name at least one machine, and only machines from the list."
+    condition     = length(setsubtract(var.stick, keys(var.machines))) == 0
+    error_message = "Name only machines from the list."
   }
 }
 

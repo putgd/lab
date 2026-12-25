@@ -1,7 +1,8 @@
 # Lab plan, part 1: from two old installs to a k3s cluster
 
 Status: draft, 2026-12-24. The state bucket exists and the USB installer has passed its
-rehearsal in virtual machines. k72 is installed and runs as `lab72`, the k3s server. nixos66 has not been touched.
+rehearsal in virtual machines. Both machines are installed:
+k72 runs as `lab72`, the k3s server, and nixos66 as `lab66`, the first worker. This part is finished.
 
 This part ends with one USB stick that installs k72 as the k3s server and nixos66 as the first worker, with
 everything described in this repository. What runs on the cluster comes in part 2.
@@ -30,7 +31,7 @@ Fedora CoreOS is built for this case:
 - The system itself is read-only and updates as one image, so machines don't drift apart.
 - Its own installer tool makes an unattended USB image. We don't have to take an installer ISO apart.
 - It already contains the Intel and AMD GPU drivers and firmware. Checked in the stable image `45.20261201.3.2`,
-  kernel 7.3.6. On k72 the network card and the Intel GPU were found without any extra setup.
+  kernel 7.3.6. On both machines the network card and the Intel GPU were found without any extra setup.
 
 The cost: **changing a machine's config means reinstalling that machine.** That is acceptable because nothing on a
 machine is worth keeping. Routine work never needs it, since jobs, GPU access and k3s upgrades all go through
@@ -175,22 +176,19 @@ that machine without asking.
 4. Move the stick back to nixos66, write it again for that machine, and do the same there (F12 at the Dell logo if
    needed). Check that it joined.
 
-## Before anything is erased
+## Before a machine is erased
 
-Patrick gives the go for each machine separately. He gave it for k72 on 2026-12-24. nixos66 has no go yet.
+Patrick gives the go for each machine separately. He gave it for k72 and nixos66 on 2026-12-24, and both are done.
+For each of the other four, first check:
 
-- [ ] **VM master images.** The put.gd manager thread compared checksums; the rule is two other verified copies of
-      each. k72: complete. nixos66: `map-debian13`, `fg27-9027` and `ug27-9027` had one other copy, and second ones
-      are being made. Wait for its word before erasing nixos66.
-- [ ] **Unsaved work.** The manager thread reports it saved both machines' evidence and recordings to d69, in
-      `~/archives/from-builders-20261225`, and k72's uncommitted edits and unpushed branches too. Check that archive
-      before erasing.
-- [ ] **Nightly checks.** Patrick has agreed that they may break. When k72 goes, the Kubuntu row and the weekly
-      stress run stop. When nixos66 goes, the NixOS rows stop. Take those rows out of the nightly at that moment, not
-      before.
-- [ ] **Logins.** Saved Proton test sessions, test credential files and the stress run's GitHub token are not copied.
-      Revoke that token after the wipe. Tests that need a login have to be signed in again.
-- [ ] **Other agents.** Look again right before erasing that nobody has started new work there.
+- **VM master images.** Two other copies of each, compared by checksum.
+- **Unsaved work.** The archive on d69 is `~/archives/from-builders-20261225`. nixos66's old system config is next to
+  it, in `nixos66-etc-nixos-20261225.tar`.
+- **Nightly checks.** Take the machine's rows out of the nightly when it goes, not before. k72 had the Kubuntu row and
+  the weekly stress run, nixos66 the NixOS rows.
+- **Logins.** Saved Proton test sessions and test credential files are not copied. Tests that need a login have to be
+  signed in again. The stress run's GitHub token was on k72 and still has to be revoked.
+- **Other agents.** Look right before erasing that nobody is working there.
 
 ## Order of work
 
@@ -211,22 +209,22 @@ Patrick gives the go for each machine separately. He gave it for k72 on 2026-12-
    failed services, SELinux on, GPU present. About three minutes passed between the installer's restart and the first
    start from its own disk, most likely because the stick was still in. It starts in legacy BIOS mode, not UEFI, which
    CoreOS supports. One k3s add-on, `helm-install-gateway-api-crd`, waits until there is a worker to run on.
-5. **nixos66.** Finish its checklist, then install.
-6. **Prove it.** Run a test job. It must land on nixos66 and not on k72. Then open the GPU from a container on nixos66.
+5. **nixos66.** Done on 2026-12-24. It was back as `lab66`, joined to the cluster, 13 minutes after the restart into the
+   stick. The stick stayed in the whole time, and the machine still started from its own disk, because the stick had
+   been moved to the end of the firmware's boot order first. Do that on the other machines too.
+6. **Prove it.** Done on 2026-12-24. Six test jobs all ran on `lab66`, with cluster DNS and internet. A container on it
+   opened the Intel GPU (UHD Graphics 770, OpenGL 4.6). That container was privileged; sharing the GPU properly is
+   part 2. After a restart `lab66` was back with k3s running in 33 seconds, and six more jobs ran. The stick and the
+   image with the secrets are erased.
 
 If k72 dies later, reinstall it from the stick and apply Terraform again. Workers must then be reinstalled too,
 because a new server has new certificates. That is the price of one server instead of three.
 
 ## Not proven yet
 
-- CoreOS on nixos66's hardware. On k72 it works, though no container has used the GPU there yet.
+- lab66's Wi-Fi and Bluetooth. CoreOS doesn't have their firmware. The lab uses the network cable, so this is fine.
 - Desktop containers under k3s. GNOME and Plasma work in plain Podman, with systemd and the GPU. Kubernetes handles
   both differently, and part 2 starts there.
-
-## Open question
-
-**Names.** nixos66 won't run NixOS any more. Unless someone objects, the machines become `lab72` and `lab66`, and the
-rest follow the same pattern.
 
 ## Later parts
 

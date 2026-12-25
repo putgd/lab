@@ -13,8 +13,8 @@ machines = {
   }
 }
 
-# Cleared for erasing right now. Take a machine out once it is installed.
-stick = ["lab72"]
+# Cleared for erasing right now. Empty between installs; a stick made then erases nothing.
+stick = []
 
 k3s = {
   version = "v1.37.4+k3s1"
