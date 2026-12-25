@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+ulimit -c 0
+printf '%s\n' "$1" "$2" >/etc/lab/nightly
+if [ "$1" = stores ]; then
+  install -d -m 0700 -o lab -g lab /dev/shm/stores
+  install -m 0400 -o lab -g lab /stores/s3 /stores/restricted /stores/r2 /dev/shm/stores/
+fi
+# Only the wall can reach the enrollment screen. Unattended runs have no VNC listener.
+if [ "$1" != enroll ]; then
+  ln -sf /dev/null /etc/systemd/system/lab-vnc.service
+fi
+# The regular startup helper prints the settings.patch reply, which can include account metadata.
+sed -i '2i exec >/dev/null 2>\&1' /usr/local/bin/lab-putgd
+exec /usr/local/sbin/lab-init >/dev/null 2>&1
