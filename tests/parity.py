@@ -316,26 +316,28 @@ def check_firefox():
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    proc = None
     try:
         with tempfile.TemporaryDirectory(prefix='parity-ff-') as profile:
             proc = subprocess.Popen(['firefox', '--new-instance', '--no-remote', '--profile', profile, f'http://127.0.0.1:{port}/'],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if not wait_for(lambda: hits, 35):
-                return False, 'Firefox did not request the local page'
-            def ff_win():
-                Atspi, desktop = atspi_desktop()
-                for i in range(desktop.get_child_count()):
-                    app = desktop.get_child_at_index(i)
-                    if app and 'firefox' in (app.get_name() or '').lower():
-                        for j in range(app.get_child_count()):
-                            win = app.get_child_at_index(j)
-                            if win and token in (win.get_name() or '') and win.get_state_set().contains(Atspi.StateType.SHOWING):
-                                return win.get_name()
-            win = wait_for(ff_win, 25, 0.5)
-            return (bool(win), f'loaded http://127.0.0.1:{port}/, window={win!r}' if win else 'no showing Firefox window in AT-SPI')
+            try:
+                if not wait_for(lambda: hits, 35):
+                    return False, 'Firefox did not request the local page'
+                def ff_win():
+                    Atspi, desktop = atspi_desktop()
+                    for i in range(desktop.get_child_count()):
+                        app = desktop.get_child_at_index(i)
+                        if app and 'firefox' in (app.get_name() or '').lower():
+                            for j in range(app.get_child_count()):
+                                win = app.get_child_at_index(j)
+                                if win and token in (win.get_name() or '') and win.get_state_set().contains(Atspi.StateType.SHOWING):
+                                    return win.get_name()
+                win = wait_for(ff_win, 25, 0.5)
+                return (bool(win), f'loaded http://127.0.0.1:{port}/, window={win!r}' if win else 'no showing Firefox window in AT-SPI')
+            finally:
+                stop_proc(proc, 8)
     finally:
-        stop_proc(proc, 8); server.shutdown(); server.server_close()
+        server.shutdown(); server.server_close()
 
 
 def check_atspi_putgd():
