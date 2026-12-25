@@ -1,0 +1,14 @@
+[Unit]
+Description=Serve the headless Hyprland screen on VNC port 5900
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/wayvnc --output=LAB 0.0.0.0 5900
+ExecStartPost=/usr/local/bin/lab-vnc-check
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=graphical-session.target

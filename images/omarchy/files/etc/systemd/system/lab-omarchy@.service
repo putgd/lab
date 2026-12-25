@@ -1,0 +1,16 @@
+[Unit]
+Description=Headless Omarchy Hyprland Wayland session for %i
+After=systemd-user-sessions.service dbus.service
+
+[Service]
+User=%i
+PAMName=lab-omarchy
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_CLASS=user
+Environment=XDG_SESSION_DESKTOP=Hyprland
+Environment=XDG_CURRENT_DESKTOP=Hyprland
+Environment=OMARCHY_PATH=/usr/share/omarchy
+Environment=USER=%i
+ExecStart=/usr/bin/omarchy-system-session start
+Restart=always
+RestartSec=1
