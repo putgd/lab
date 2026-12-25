@@ -1,6 +1,6 @@
 # Lab plan, part 1: from two old installs to a k3s cluster
 
-Status: draft, 2026-12-24. Nothing here has been built, and no machine has been changed.
+Status: draft, 2026-12-24. Only the state bucket exists. No machine has been changed.
 
 This part ends with one USB stick that installs k72 as the k3s server and nixos66 as the first worker, with
 everything described in this repository. What runs on the cluster comes in part 2.
@@ -53,7 +53,7 @@ Terraform ──> one config per machine ──> USB image ──> k72 installs 
 
 ```
 terraform/
-  state/       the private bucket that holds Terraform's state
+  state/       the private bucket that holds Terraform's state (exists)
   machines/    machine list, tokens, host keys, and the config each machine boots with
   cluster/     what runs on Kubernetes (part 2)
 usb/
@@ -145,46 +145,52 @@ installer (`--pre-install`).
 
 On the workstation. Terraform and Podman are already installed, and the CoreOS tool runs from its official container.
 
-1. Plug in the stick. It needs about 2 GB. Everything on it is lost.
-2. `terraform -chdir=terraform/machines apply` creates the tokens and machine configs.
-3. `usb/build.sh` downloads the CoreOS live image, verifies its signature and builds `build/lab.iso` with
+1. `terraform -chdir=terraform/machines apply` creates the tokens and machine configs.
+2. `usb/build.sh` downloads the CoreOS live image, verifies its signature and builds `build/lab.iso` with
    `coreos-installer iso customize`.
-4. Find the stick with `lsblk`. Check that it is a USB device and that its model and size match the stick in hand.
-5. Write the image with `dd`, read it back and compare.
+3. Find the stick with `lsblk`. Check that it is a USB device and that its model and size match. It needs about 2 GB,
+   and everything on it is lost.
+4. Write the image with `dd`, read it back and compare.
 
-The agent does steps 2 to 5 and shows which device it is about to erase before step 5.
+The stick we use is the 29 GB PNY one that is plugged into nixos66. It holds only the old NixOS installer and may be
+erased. It can be written right there: the workstation sends the image over SSH straight to the stick, so no copy
+with secrets stays on nixos66's disk.
+
+**Write it last, when k72 is cleared for erasing, and pull it out right after.** From then on the stick erases k72 or
+nixos66 without asking. nixos66 starts from its own disk first, but the stick is next in line if that ever fails.
 
 ### Using it
 
-1. Plug the stick into k72. While its old system still runs, set the next boot to USB over SSH with
+1. Move the stick from nixos66 to k72. While its old system still runs, set the next boot to USB over SSH with
    `efibootmgr --bootnext`. If the firmware ignores that, press F12 at the Lenovo logo.
 2. Reboot. Remove the stick once it has rebooted into CoreOS.
 3. Check that the k3s server is ready.
-4. Do the same with nixos66 (F12 at the Dell logo if needed). Check that it joined.
+4. Move the stick back to nixos66 and do the same there (F12 at the Dell logo if needed). Check that it joined.
 
 ## Before anything is erased
 
-Both machines are in use, so each point needs a yes for that machine.
+Patrick gives the go for each machine separately. Not yet: other work is still wrapping up.
 
-- [ ] **VM master images.** By file size, every image on k72 and nixos66 also exists on another machine, except
-      `debian13-cloud-9027` on nixos66, which looks like a stock Debian download. Same size isn't proof. Compare
-      SHA-256 first, because the rule is two other verified copies. At least three will fall short: the other copies
-      of `map-debian13` (d69), `fg27-9027` and `ug27-9027` (both f44) are on one machine each.
-- [ ] **Unsaved work.** k72 has checkouts with uncommitted files, and nixos66's work folders haven't been checked in
-      full. Go through both and save what matters.
-- [ ] **Nightly checks that stop.** k72 runs the Kubuntu row and the weekly stress run. nixos66 runs the NixOS rows
-      and is the only physical Hyprland and NixOS desktop. Move them or switch them off on purpose, so the nightly
-      doesn't just fail.
-- [ ] **Test accounts.** Each machine has a saved Proton test session and a test credentials file. Sign out or move
-      them.
-- [ ] **Other agents.** Sessions use both machines daily. Tell them, and wait until their work has ended.
+- [ ] **VM master images.** The put.gd manager thread is comparing checksums across the lab and making the missing
+      copies. The rule is two other verified copies of each. By file size, everything on k72 and nixos66 exists
+      elsewhere except `debian13-cloud-9027`, which looks like a stock Debian download.
+- [ ] **Unsaved work.** The manager thread reports it saved both machines' evidence and recordings to d69, in
+      `~/archives/from-builders-20261225`, and is still copying k72's uncommitted edits and unpushed branches. Check
+      that archive before erasing.
+- [ ] **Nightly checks.** Patrick has agreed that they may break. When k72 goes, the Kubuntu row and the weekly
+      stress run stop. When nixos66 goes, the NixOS rows stop. Take those rows out of the nightly at that moment, not
+      before.
+- [ ] **Logins.** Saved Proton test sessions, test credential files and the stress run's GitHub token are not copied.
+      Revoke that token after the wipe. Tests that need a login have to be signed in again.
+- [ ] **Other agents.** Look again right before erasing that nobody has started new work there.
 
 ## Order of work
 
-1. **State bucket.** Create it with Terraform.
+1. **State bucket.** Done: `terraform/state`.
 2. **Machine configs and USB image.** Write the code for `terraform/machines` and `usb/`.
-3. **Rehearse in virtual machines.** Boot the exact image in two throwaway VMs on a lab machine, with their network
-   cards added to a test copy of the machine list. This is the only use of VMs in the new lab. It must show:
+3. **Rehearse in virtual machines.** Boot the exact image in two throwaway VMs on f44 or aurora-amd, not on d69,
+   with their network cards added to a test copy of the machine list. This is the only use of VMs in the new lab. It
+   must show:
    - an unknown machine is refused and its disk is untouched
    - the server installs with no key pressed, and the worker joins
    - a second boot from the stick doesn't reinstall
@@ -205,18 +211,19 @@ because a new server has new certificates. That is the price of one server inste
 - Desktop containers under k3s. GNOME and Plasma work in plain Podman, with systemd and the GPU. Kubernetes handles
   both differently, and part 2 starts there.
 
-## Open questions
+## Open question
 
-1. **State bucket:** is a new private S3 bucket in the existing AWS account fine?
-2. **Nightly checks:** may the Kubuntu and NixOS rows stop when their machines are wiped, or do they move first?
-3. **Names:** nixos66 won't run NixOS any more. Suggested: `lab72` and `lab66`, and the same pattern for the rest.
+**Names.** nixos66 won't run NixOS any more. Unless someone objects, the machines become `lab72` and `lab66`, and the
+rest follow the same pattern.
 
 ## Later parts
 
 - **Part 2, the cluster:** sharing GPUs between containers, a place for our images, a job queue, k3s upgrades, and
   the GNOME and Plasma test images.
 - **Part 3, the other four machines:** same stick, more entries in the machine list. aurora-amd is next. Its network
-  link runs at 100 Mbit and needs a look first.
+  link runs at 100 Mbit and needs a look first. **d69 goes last.** It signs and publishes every put.gd
+  update, and the manager thread says the nightly signing keys exist only there. Those jobs and keys need a new home
+  before anyone touches it.
 - **Part 4, switching over:** run old and new checks side by side, then retire the VMs and desktop locks.
 
 ## Sources
