@@ -1,11 +1,11 @@
 {
   "registry": "192.168.68.72:30500",
   "desktops": {
-    "gnome": { "image": "gnome:3c51e5bca349", "package": "fedora45" },
+    "gnome": { "image": "gnome:6ec826c3a392", "package": "fedora45" },
     "gnome44": { "image": "gnome:8708f60a464a", "package": "fedora44" },
     "kde": { "image": "kde:d224241be841", "package": "fedora45" },
     "ubuntu": { "image": "ubuntu:36297f73dbe5", "package": "ubuntu26.04" },
-    "gnome-x11": { "image": "gnome-x11:b8a342cf1332", "package": "ubuntu24.04" },
+    "gnome-x11": { "image": "gnome-x11:532e64e9489c", "package": "ubuntu24.04" },
     "kubuntu": { "image": "kubuntu:f46093e33063", "package": "ubuntu26.04" },
     "kde-x11": { "image": "kde-x11:9dd2171a7708", "package": "ubuntu26.04" },
     "mint": { "image": "mint:d18b8a55cb5a", "package": "ubuntu24.04" },
