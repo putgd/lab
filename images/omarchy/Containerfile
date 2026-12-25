@@ -30,7 +30,7 @@ RUN set -e; \
       xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-utils \
       pipewire-pulse pipewire-alsa gst-plugin-pipewire libpulse \
       qt6-multimedia qt6-shadertools qt6-imageformats qtengine \
-      adwaita-cursors gnome-themes-extra noto-fonts noto-fonts-emoji woff2-font-awesome maplemono-nf-cn-basic \
+      adwaita-cursors gnome-themes-extra noto-fonts noto-fonts-emoji woff2-font-awesome \
       grim slurp wl-clipboard wayvnc kwin \
       mesa mesa-utils libva-utils intel-media-driver fuse3; \
     rm -f /var/cache/pacman/pkg/*
