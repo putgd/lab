@@ -374,15 +374,18 @@ def check_atspi_putgd():
 
 
 def capture_desktop_size():
+    """The size of a new picture of the desktop, or None when put.gd refused it because the screens were changing."""
     before = {op['id'] for op in cli('operation.recent')['operations']}
     cli('action.invoke', action='desktop')
-    def done():
-        for op in cli('operation.recent')['operations']:
-            if op['id'] not in before and op['action'] == 'desktop' and op.get('state') == 'completed':
-                return struct.unpack('>II', pathlib.Path(op['items'][0]['local']['path']).read_bytes()[16:24])
-    if size := wait_for(done, 25):
-        return size
-    raise RuntimeError('desktop capture did not complete')
+    op = wait_for(lambda: next((op for op in cli('operation.recent')['operations'] if op['id'] not in before
+                                and op['action'] == 'desktop' and op.get('state') in ('completed', 'failed')), None), 25)
+    if not op:
+        raise RuntimeError('desktop capture did not end')
+    if op['state'] == 'completed':
+        return struct.unpack('>II', pathlib.Path(op['items'][0]['local']['path']).read_bytes()[16:24])
+    if op['error']['code'] == 'display_changed':
+        return None
+    raise RuntimeError(f"desktop capture failed: {op['error']}")
 
 
 def check_two_screens():
