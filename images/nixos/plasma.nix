@@ -87,11 +87,11 @@ in
   };
 
   # Disable lock screen, KWallet wizard, session restore, welcome app, and crash dialogs.
-  systemd.user.units."plasma-powerdevil.service".enable = false;
-  systemd.user.units."plasma-restoresession.service".enable = false;
-  systemd.user.units."plasma-startupsound.service".enable = false;
-  systemd.user.units."drkonqi-coredump-launcher.socket".enable = false;
-  systemd.user.units."drkonqi-coredump-pickup.service".enable = false;
+  systemd.user.units."plasma-powerdevil.service".enable = lib.mkForce false;
+  systemd.user.units."plasma-restoresession.service".enable = lib.mkForce false;
+  systemd.user.units."plasma-startupsound.service".enable = lib.mkForce false;
+  systemd.user.units."drkonqi-coredump-launcher.socket".enable = lib.mkForce false;
+  systemd.user.units."drkonqi-coredump-pickup.service".enable = lib.mkForce false;
 
   systemd.tmpfiles.rules = [
     "C+ /home/lab/.config/kscreenlockerrc 0644 lab lab - ${./kde/etc/skel/.config/kscreenlockerrc}"

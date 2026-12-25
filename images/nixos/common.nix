@@ -120,12 +120,14 @@ in
   '';
   environment.etc."xdg/autostart/putgd-lab.desktop".source = ./common/etc/xdg/autostart/putgd-lab.desktop;
 
-  # Mask units that don't apply in a container.
-  systemd.units."systemd-oomd.service".enable = false;
-  systemd.units."systemd-resolved.service".enable = false;
-  systemd.units."systemd-networkd.service".enable = false;
-  systemd.units."rtkit-daemon.service".enable = false;
-  systemd.units."colord.service".enable = false;
+  # Disable/mask services that don't apply in a container.
+  systemd.oomd.enable = false;
+  services.resolved.enable = false;
+  security.rtkit.enable = lib.mkForce false;
+  services.colord.enable = lib.mkForce false;
+  systemd.units."systemd-oomd.service".enable = lib.mkForce false;
+  systemd.units."systemd-resolved.service".enable = lib.mkForce false;
+  systemd.units."systemd-networkd.service".enable = lib.mkForce false;
 
   # Unlocked default keyring (writable copy so secret-tool store works),
   # /usr/bin/python3 for test scripts (#!/usr/bin/python3), and /usr/local/bin/lab-vnc-check.

@@ -10,6 +10,7 @@ COPY common/files/ /src/common/
 COPY kde/files/ /src/kde/
 
 RUN --mount=type=cache,id=nixos-lab-store,target=/cache/nix-store \
+    --mount=type=cache,id=nixos-lab-eval,target=/root/.cache/nix \
     set -eu; \
     nix --extra-experimental-features 'nix-command flakes' \
         --option sandbox false --option filter-syscalls false \
