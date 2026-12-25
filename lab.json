@@ -1,7 +1,8 @@
 {
   "registry": "192.168.68.72:30500",
   "desktops": {
-    "gnome": { "image": "gnome:9f03115e05fe", "package": "fedora45" }
+    "gnome": { "image": "gnome:9f03115e05fe", "package": "fedora45" },
+    "kde": { "image": "kde:92924831f672", "package": "fedora45" }
   },
   "packages": {
     "fedora45": {

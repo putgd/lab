@@ -1,0 +1,10 @@
+# Disable KWallet so it never opens its first-run wizard; gnome-keyring serves org.freedesktop.secrets unlocked.
+[Wallet]
+Enabled=false
+First Use=false
+
+[KSecretD]
+Enabled=false
+
+[org.freedesktop.secrets]
+apiEnabled=false
