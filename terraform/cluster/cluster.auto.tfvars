@@ -1,4 +1,5 @@
-wall_version = "572759576c1d"
+wall_version  = "1eaa9792f6a9"
+gnome_version = "6436f042ed45"
 
 builders = {
   f44 = {

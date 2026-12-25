@@ -10,6 +10,11 @@ variable "builders" {
 }
 
 variable "wall_version" {
-  description = "The image tag that wall/build.sh printed."
+  description = "The image tag that images/build.sh printed for wall."
+  type        = string
+}
+
+variable "gnome_version" {
+  description = "The image tag that images/build.sh printed for images/gnome."
   type        = string
 }

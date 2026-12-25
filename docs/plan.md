@@ -57,11 +57,12 @@ Terraform ──> one config per machine ──> USB image ──> k72 installs 
 terraform/
   state/       the private bucket that holds Terraform's state (exists)
   machines/    machine list, tokens, host keys, and the config each machine boots with (written)
-  cluster/     what runs on Kubernetes: the image registry and the wall (part 2, started)
+  cluster/     what runs on Kubernetes: the image registry, the wall and the desktops (part 2, started)
 usb/
   build.sh     runs the official CoreOS tool to make the image (written)
   pick.sh      runs on the stick: which machine is this? (written)
 wall/          the wall: live desktops, machine health and cluster state
+images/        desktops as container images, and the script that builds every image
 docs/
 ```
 
@@ -225,8 +226,7 @@ because a new server has new certificates. That is the price of one server inste
 ## Not proven yet
 
 - lab66's Wi-Fi and Bluetooth. CoreOS doesn't have their firmware. The lab uses the network cable, so this is fine.
-- Desktop containers under k3s. GNOME and Plasma work in plain Podman, with systemd and the GPU. Kubernetes handles
-  both differently, and part 2 starts there.
+- Plasma under k3s. It works in plain Podman. GNOME runs under k3s, see part 2.
 
 ## Later parts
 
@@ -237,7 +237,12 @@ because a new server has new certificates. That is the price of one server inste
   - **An image registry**, on port 30500 of every machine. Anyone on the network can pull from it; pushing needs a
     password. It has no cleanup of old tags yet.
 
-  Still to do: the GNOME and Plasma test images, sharing GPUs between containers, a job queue and k3s upgrades.
+  - **The first desktop image**, GNOME on Fedora 45 with put.gd, see [images/README.md](../images/README.md). It is
+    ready within 20 seconds and asks for nothing. On five copies at once, put.gd captured the screen and a dragged
+    region by shortcut and recorded the screen in 1080p at 30 frames per second.
+  - **GPU sharing.** Up to 8 containers per worker use its GPU at once, without being privileged.
+
+  Still to do: a Plasma image, other distributions, a job queue and k3s upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list.
   - **aurora-amd is next, as `lab71`.** It is in the machine list, and the stick in lab66 was written for it on
     2026-12-24. **aurora-amd is not cleared for erasing.** The stick erases it without asking, so don't start it

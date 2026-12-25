@@ -1,0 +1,52 @@
+# Lets a container use a worker's GPU without being privileged. Ask for it with the limit
+# "lab.put.gd/gpu" = 1. The GPU is shared, not split: up to 8 containers per worker can use it at once.
+
+resource "kubernetes_namespace_v1" "gpu" {
+  metadata { name = "gpu" }
+}
+
+resource "kubernetes_daemon_set_v1" "gpu" {
+  metadata {
+    name      = "gpu"
+    namespace = kubernetes_namespace_v1.gpu.metadata[0].name
+  }
+  spec {
+    selector { match_labels = { app = "gpu" } }
+    template {
+      metadata { labels = { app = "gpu" } }
+      spec {
+        automount_service_account_token = false
+        priority_class_name             = "system-node-critical"
+        container {
+          name  = "plugin"
+          image = "ghcr.io/squat/generic-device-plugin@sha256:80bb979734d44e73c1a1905c93c9d84a41dcfd1713b71de16650c66188ae6d55"
+          args = [
+            "--domain=lab.put.gd", "--log-level=warn",
+            "--device", jsonencode({ name = "gpu", groups = [{ count = 8, paths = [{ path = "/dev/dri/renderD128" }] }] }),
+          ]
+          resources {
+            requests = { cpu = "10m", memory = "20Mi" }
+            limits   = { memory = "64Mi" }
+          }
+          security_context { privileged = true } # it hands host devices to other containers
+          volume_mount {
+            name       = "plugins"
+            mount_path = "/var/lib/kubelet/device-plugins"
+          }
+          volume_mount {
+            name       = "dev"
+            mount_path = "/dev"
+          }
+        }
+        volume {
+          name = "plugins"
+          host_path { path = "/var/lib/kubelet/device-plugins" }
+        }
+        volume {
+          name = "dev"
+          host_path { path = "/dev" }
+        }
+      }
+    }
+  }
+}

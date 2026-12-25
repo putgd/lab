@@ -38,7 +38,7 @@ resource "kubernetes_secret_v1" "registry" {
   data = {
     "config.json" = local.registry_config
     htpasswd      = "lab:${random_password.registry.bcrypt_hash}"
-    password      = random_password.registry.result # read by wall/build.sh
+    password      = random_password.registry.result # read by images/build.sh
   }
 }
 
