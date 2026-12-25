@@ -9,7 +9,8 @@
     "aurora": { "image": "aurora:8f5db72be2e9", "package": "appimage" },
     "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" },
     "debian": { "image": "debian:415a8db7049e", "package": "debian13" },
-    "neon": { "image": "neon:ed5c74c44a38", "package": "appimage" }
+    "neon": { "image": "neon:ed5c74c44a38", "package": "appimage" },
+    "neon-unstable": { "image": "neon:7bb137e01542", "package": "appimage" }
   },
   "packages": {
     "fedora45": {
