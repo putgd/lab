@@ -3,7 +3,7 @@
 # Puts put.gd's own packages into the lab registry, one small image each, for desktops to install at startup.
 # VERSION is a published release. COMMIT is a full Git commit whose packages GitHub's CI has built: every commit
 # on nightly, and any branch after `gh workflow run CI --ref BRANCH`.
-# FORMAT is appimage, or a package's distribution: fedora44, fedora45, ubuntu24.04, ubuntu26.04, debian13, archlinux.
+# FORMAT is appimage, nix, or a package's distribution: fedora44, fedora45, ubuntu24.04, ubuntu26.04, debian13, archlinux.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . images/lib.sh
@@ -22,6 +22,36 @@ fi
 one() {
   local format=$1 dir artifact pattern files
   dir=$(mktemp -d "$PWD/build/putgd.XXXXXX")
+  if [ "$format" = nix ]; then
+    local ref="v$what"
+    [[ $what =~ ^[0-9a-f]{40}$ ]] && ref=$what
+    cat > "$dir/Containerfile" <<'EOF'
+FROM docker.io/nixos/nix@sha256:c6d705b3a31501522d4492c4c136d785618a593ea0f30a6be1cbf3e5d8e0fc90 AS builder
+ARG REF
+RUN --mount=type=cache,id=nixos-lab-store,target=/cache/nix-store \
+    --mount=type=cache,id=nixos-lab-eval,target=/root/.cache/nix \
+    set -eu; \
+    out=$(nix --extra-experimental-features 'nix-command flakes' \
+        --option sandbox false --option filter-syscalls false \
+        --option max-jobs 0 \
+        --option extra-substituters 'file:///cache/nix-store?priority=10&trusted=1 https://putgd.cachix.org' \
+        --option extra-trusted-public-keys 'putgd.cachix.org-1:+oejJEmBvrMmbYFKuDmumlKjeWm3P3+AWiiFTr7Y0oI=' \
+        build --no-link --print-out-paths "github:putgd/put.gd-desktop/${REF}#putgd"); \
+    mkdir -p /pkg; \
+    printf '%s\n' "$out" > /pkg/nix-package; \
+    nix --extra-experimental-features nix-command \
+        copy --no-check-sigs --to 'file:///pkg/nix-cache?compression=zstd' "$out"; \
+    nix --extra-experimental-features nix-command \
+        copy --no-check-sigs --to 'file:///cache/nix-store?compression=none' "$out"; \
+    nix-collect-garbage -d
+FROM scratch
+COPY --from=builder /pkg/ /
+EOF
+    tar -c -C "$dir" Containerfile | build_and_push "putgd:$what-$format" --build-arg "REF=$ref" >&2
+    find "$dir" -depth -delete
+    echo "putgd:$what-$format"
+    return
+  fi
   mkdir "$dir/package"
   printf 'FROM scratch\nCOPY package/ /\n' > "$dir/Containerfile"
   case $format in
