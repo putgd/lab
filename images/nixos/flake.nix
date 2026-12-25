@@ -22,13 +22,17 @@
           closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
         };
       plasma = mkDesktop ./plasma.nix;
+      hyprland = mkDesktop ./hyprland.nix;
     in {
       nixosConfigurations = {
         plasma = plasma.config;
+        hyprland = hyprland.config;
       };
       packages.${system} = {
         plasma = plasma.config.config.system.build.toplevel;
         plasma-closure = plasma.closure;
+        hyprland = hyprland.config.config.system.build.toplevel;
+        hyprland-closure = hyprland.closure;
       };
     };
 }
