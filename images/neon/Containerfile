@@ -3,10 +3,10 @@
 # put.gd isn't in it: a pod mounts the AppImage it wants to test at /putgd, and lab-init installs it.
 # Pass BASE=... to images/build.sh to build neon-unstable from the same Containerfile.
 ARG BASE=invent-registry.kde.org/neon/docker-images/plasma:user@sha256:4f7fe31fa7f26bed4ed7ac6ac492638b1a6fb3dd975fc42cee0a0ac057cc8272
-FROM ${BASE} AS base
+FROM ${BASE}
 
 # The upstream neon image runs as user "neon" with DISPLAY/HOME/XDG_RUNTIME_DIR preset for a bare
-# startplasma-wayland session. Reset to root here; the final scratch stage starts with a clean ENV.
+# startplasma-wayland session. Reset to root and clear those variables in ENTRYPOINT for systemd.
 USER root
 WORKDIR /
 ENV HOME=/root
@@ -42,124 +42,25 @@ RUN set -e; \
     systemctl set-default lab.target; \
     systemctl add-wants lab.target lab-plasma@lab.service; \
     systemctl --global enable lab-vnc.service lab-vnc-share.service pipewire-pulse.service; \
+    # Mask hardware and update daemons so kded6 does not block on 25-second D-Bus activation
+    # timeouts (e.g. ModemManager1) while starting StatusNotifierWatcher.
     systemctl mask sddm.service plasmalogin.service plasma-setup.service \
       systemd-oomd.service systemd-resolved.service systemd-networkd.service \
       rtkit-daemon.service colord.service packagekit.service udisks2.service \
+      ModemManager.service NetworkManager.service bluetooth.service upower.service \
+      power-profiles-daemon.service switcheroo-control.service fwupd.service bolt.service \
+      cups.service avahi-daemon.service avahi-daemon.socket snapd.service snapd.socket \
       tpm-udev.path tpm-udev.service unattended-upgrades.service \
       apt-daily.timer apt-daily-upgrade.timer; \
     systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
       plasma-startupsound.service oo7-daemon.service \
+      'app-org.kde.discover.notifier@autostart.service' \
+      'app-org.kde.plasma.welcome@autostart.service' \
       drkonqi-coredump-launcher.socket drkonqi-coredump-pickup.service \
       drkonqi-sentry-postman.path drkonqi-sentry-postman.timer \
       drkonqi-coredump-cleanup.timer drkonqi-coredump-cleanup.service
 
-# The upstream KDE neon image packs 3.2 GB into a single layer, which exceeds the lab registry's
-# 60-second upload/download timeout. Split the finished rootfs into 10 equal-size layers while
-# preserving symlinks, permissions, ownership, setuid bits and file capabilities via hardlinks.
-RUN python3 - <<'EOF'
-import os, shutil, stat
-
-N = 10
-SKIP = {'proc', 'sys', 'dev', 'run', 'tmp', 'split'}
-root_dev = os.lstat('/').st_dev
-buckets = [f'/split/{i}' for i in range(N)]
-sizes = [0] * N
-inode_bucket = {}
-dir_meta = {}
-
-for b in buckets:
-    os.makedirs(b, exist_ok=True)
-for d in ('proc', 'sys', 'dev', 'run', 'mnt', 'media', 'boot'):
-    os.makedirs(f'{buckets[0]}/{d}', exist_ok=True)
-os.makedirs(f'{buckets[0]}/tmp', exist_ok=True)
-os.chmod(f'{buckets[0]}/tmp', 0o1777)
-
-def copy_symlink(src, dst, st):
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    os.symlink(os.readlink(src), dst)
-    os.lchown(dst, st.st_uid, st.st_gid)
-
-for entry in os.scandir('/'):
-    name = entry.name
-    if name in SKIP:
-        continue
-    src = '/' + name
-    st = os.lstat(src)
-    if stat.S_ISLNK(st.st_mode):
-        copy_symlink(src, f'{buckets[0]}/{name}', st)
-    elif stat.S_ISDIR(st.st_mode) and st.st_dev == root_dev:
-        for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
-            dst_st = os.lstat(dirpath)
-            if dst_st.st_dev != root_dev:
-                dirnames[:] = []
-                continue
-            rel_dir = dirpath.lstrip('/')
-            dir_meta[rel_dir] = (dst_st.st_uid, dst_st.st_gid, stat.S_IMODE(dst_st.st_mode))
-            os.makedirs(f'{buckets[0]}/{rel_dir}', exist_ok=True)
-            keep_dirs = []
-            for d in dirnames:
-                dpath = os.path.join(dirpath, d)
-                st_d = os.lstat(dpath)
-                if stat.S_ISLNK(st_d.st_mode):
-                    copy_symlink(dpath, f'{buckets[0]}/{rel_dir}/{d}', st_d)
-                elif st_d.st_dev == root_dev:
-                    keep_dirs.append(d)
-            dirnames[:] = keep_dirs
-            for fn in filenames:
-                fpath = os.path.join(dirpath, fn)
-                st_f = os.lstat(fpath)
-                if st_f.st_dev != root_dev:
-                    continue
-                rel_f = f'{rel_dir}/{fn}'
-                if stat.S_ISLNK(st_f.st_mode):
-                    copy_symlink(fpath, f'{buckets[0]}/{rel_f}', st_f)
-                elif stat.S_ISREG(st_f.st_mode):
-                    key = (st_f.st_dev, st_f.st_ino)
-                    if key in inode_bucket:
-                        k = inode_bucket[key]
-                    else:
-                        k = min(range(N), key=sizes.__getitem__)
-                        inode_bucket[key] = k
-                        sizes[k] += st_f.st_size
-                    dst = f'{buckets[k]}/{rel_f}'
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    try:
-                        os.link(fpath, dst)
-                    except OSError:
-                        shutil.copy2(fpath, dst)
-                        os.chown(dst, st_f.st_uid, st_f.st_gid)
-                        os.chmod(dst, stat.S_IMODE(st_f.st_mode))
-
-for placeholder in ('etc/hosts', 'etc/resolv.conf', 'etc/hostname'):
-    p = f'{buckets[0]}/{placeholder}'
-    if not os.path.lexists(p):
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        open(p, 'w').close()
-
-for b in buckets:
-    for dirpath, _, _ in os.walk(b, topdown=False, followlinks=False):
-        rel = os.path.relpath(dirpath, b)
-        if rel in dir_meta:
-            uid, gid, mode = dir_meta[rel]
-            os.chown(dirpath, uid, gid)
-            os.chmod(dirpath, mode)
-
-print('Split layer MB:', [round(s / 1e6, 1) for s in sizes])
-EOF
-
 # KDE neon only runs put.gd's AppImage, never a DEB, so no package dependencies are downloaded here.
-FROM scratch
-COPY --from=base /split/0/ /
-COPY --from=base /split/1/ /
-COPY --from=base /split/2/ /
-COPY --from=base /split/3/ /
-COPY --from=base /split/4/ /
-COPY --from=base /split/5/ /
-COPY --from=base /split/6/ /
-COPY --from=base /split/7/ /
-COPY --from=base /split/8/ /
-COPY --from=base /split/9/ /
 
-ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
 STOPSIGNAL SIGRTMIN+3
-ENTRYPOINT ["/usr/local/sbin/lab-init"]
+ENTRYPOINT ["/usr/bin/env", "-u", "DISPLAY", "-u", "KDE_FULL_SESSION", "-u", "XDG_RUNTIME_DIR", "/usr/local/sbin/lab-init"]
