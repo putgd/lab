@@ -8,18 +8,41 @@ FROM ghcr.io/ublue-os/aurora:stable@sha256:2efe6af6acf1821d2f7d77f5e369c34f31754
 # Packages added on top of Aurora (not shipped by Aurora itself):
 # - krfb, x11vnc: serve the headless Wayland screen on VNC port 5900 without a password.
 # - gnome-keyring: serves org.freedesktop.secrets unlocked with no login password or wizard.
-# Everything else the desktop and smoke test need (python3-gobject, libei, libsecret, fuse/fuse3,
-# pipewire, wireplumber, gstreamer, openh264) comes from Aurora itself.
+# - test tools not shipped by Aurora (PyQt6, barcode readers, Tesseract, X11 tools, gtksink).
+# Everything else (python3-gobject, python3-pyatspi, python3-dbus, python3-pillow, libei, libsecret,
+# fuse3, pipewire, wireplumber, pulseaudio-utils, ffmpeg, wl-clipboard, VA-API drivers) comes from Aurora.
 # Install with weak deps off and fail the build if dnf upgrades or replaces anything Aurora ships.
 RUN set -e; \
     rpm -qa | sort > /tmp/rpm-before; \
-    dnf -y --setopt=install_weak_deps=False install krfb x11vnc gnome-keyring; \
+    tess_ver=$(rpm -q --qf '%{VERSION}-%{RELEASE}' tesseract-libs); \
+    dnf -y --setopt=install_weak_deps=False install \
+      krfb x11vnc gnome-keyring \
+      python3-pyqt6 zbar python3-zxing-cpp "tesseract-$tess_ver" \
+      xdotool xwininfo xclip gstreamer1-plugins-good-gtk; \
     rpm -qa | sort > /tmp/rpm-after; \
     removed=$(comm -23 /tmp/rpm-before /tmp/rpm-after); \
     [ -z "$removed" ] || { echo "dnf changed Aurora packages:" >&2; echo "$removed" >&2; exit 1; }; \
     comm -13 /tmp/rpm-before /tmp/rpm-after; \
     rm /tmp/rpm-before /tmp/rpm-after; \
     dnf clean all
+
+# Aurora ships Firefox as a Flatpak, which cannot run in this container; install Mozilla's own Linux
+# archive under /usr/lib/firefox without touching Aurora's RPMs.
+RUN set -e; \
+    tmp=$(mktemp -d); trap 'rm -r "$tmp"' EXIT; \
+    url=$(curl -fsSL -o /dev/null -w '%{url_effective}' 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US'); \
+    archive=$(basename "$url"); \
+    ver=$(printf '%s' "$url" | sed -nE 's|.*/releases/([^/]+)/.*|\1|p'); \
+    [ -n "$ver" ]; \
+    curl -fsSL "$url" -o "$tmp/$archive"; \
+    sum=$(curl -fsSL "https://archive.mozilla.org/pub/firefox/releases/$ver/SHA512SUMS" \
+      | awk -v f="linux-x86_64/en-US/$archive" '{sub(/^\*/, "", $2)} $2 == f {print $1}'); \
+    [ -n "$sum" ]; \
+    printf '%s  %s\n' "$sum" "$tmp/$archive" | sha512sum -c; \
+    tar -xf "$tmp/$archive" -C /usr/lib; \
+    ln -s /usr/lib/firefox/firefox /usr/bin/firefox; \
+    printf '[Desktop Entry]\nType=Application\nName=Firefox\nExec=/usr/bin/firefox %%u\nTerminal=false\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n' \
+      > /usr/share/applications/firefox.desktop
 
 COPY common/files/ /
 COPY kde/files/ /
@@ -32,7 +55,7 @@ RUN set -e; \
     chmod -R go= /home/lab/.local; \
     systemctl set-default lab.target; \
     systemctl add-wants lab.target lab-plasma@lab.service; \
-    systemctl --global enable lab-vnc.service lab-vnc-share.service; \
+    systemctl --global enable lab-vnc.service lab-vnc-share.service pipewire-pulse.service; \
     systemctl mask \
       plasmalogin.service plasma-setup.service \
       systemd-oomd.service systemd-resolved.service systemd-networkd.service \

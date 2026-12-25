@@ -4,14 +4,19 @@ FROM registry.fedoraproject.org/fedora:45
 
 RUN dnf -y --setopt=install_weak_deps=False install \
       systemd systemd-pam dbus-daemon dbus-tools polkit \
-      plasma-workspace kwin-wayland plasma-desktop kglobalacceld \
+      plasma-workspace kwin-wayland plasma-desktop plasma-pa kglobalacceld \
       xdg-desktop-portal xdg-desktop-portal-kde xdg-user-dirs xdg-utils \
       breeze-icon-theme plasma-breeze plasma-workspace-wallpapers \
       dolphin konsole google-noto-sans-fonts google-noto-color-emoji-fonts \
-      glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils \
-      pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer \
-      gstreamer1-plugins-base gstreamer1-plugins-good openh264 gstreamer1-plugin-openh264 \
-      krfb x11vnc gnome-keyring libei python3-gobject procps-ng iproute egl-utils libsecret fuse3 \
+      glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils libva-intel-media-driver \
+      pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer pulseaudio-utils \
+      gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-good-gtk openh264 gstreamer1-plugin-openh264 \
+      ffmpeg-free firefox \
+      at-spi2-core gobject-introspection python3-gobject python3-pyatspi python3-dbus \
+      python3-pillow python3-pyqt6 gtk3 gtk4 \
+      wl-clipboard xclip zbar python3-zxing-cpp tesseract tesseract-langpack-deu tesseract-langpack-fra \
+      xdotool xprop xwininfo xrandr libnotify \
+      krfb x11vnc gnome-keyring libei procps-ng iproute egl-utils libsecret fuse3 \
     && dnf clean all
 
 COPY common/files/ /
@@ -20,7 +25,7 @@ RUN useradd --create-home --uid 1000 lab \
     && chmod -R go= /home/lab/.local \
     && systemctl set-default lab.target \
     && systemctl add-wants lab.target lab-plasma@lab.service \
-    && systemctl --global enable lab-vnc.service lab-vnc-share.service \
+    && systemctl --global enable lab-vnc.service lab-vnc-share.service pipewire-pulse.service \
     && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
          rtkit-daemon.service colord.service \
     && systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
