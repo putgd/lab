@@ -3,12 +3,12 @@ wall_version = "1eaa9792f6a9"
 desktops = {
   gnome-rpm = {
     title = "GNOME on Fedora 45, RPM"
-    image = "gnome:034de0d0124b"
+    image = "gnome:9f03115e05fe"
     putgd = "putgd:26.1224.11720-nightly-fedora45"
   }
   gnome-appimage = {
     title = "GNOME on Fedora 45, AppImage"
-    image = "gnome:034de0d0124b"
+    image = "gnome:9f03115e05fe"
     putgd = "putgd:26.1224.11720-nightly-appimage"
   }
 }
