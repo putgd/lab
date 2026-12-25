@@ -97,7 +97,7 @@
       ExecStartPre=${pkgs.bash}/bin/sh -c "until ${pkgs.pipewire}/bin/pw-cli ls Node | ${pkgs.gnugrep}/bin/grep -q 'krfb'; do sleep 0.2; done"
       Environment=PATH=${lib.makeBinPath [ pkgs.x11vnc pkgs.glibc.bin pkgs.coreutils pkgs.gnused pkgs.gnugrep ]}
       ExecStart=${pkgs.bash}/bin/sh ${./common/usr/local/bin/lab-lossless-vnc} -reflect 127.0.0.1:5901 -rfbport 5900 -shared -forever -nopw -quiet
-      ExecStartPost=${pkgs.coreutils}/bin/env PATH=/run/current-system/sw/bin /usr/local/bin/lab-vnc-check
+      ExecStartPost=/usr/local/bin/lab-vnc-check
       TimeoutStopSec=5
       Restart=always
       RestartSec=1
