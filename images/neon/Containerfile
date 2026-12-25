@@ -32,6 +32,7 @@ RUN set -e; \
 
 COPY common/files/ /
 COPY kde/files/ /
+COPY neon/files/ /
 
 RUN set -e; \
     if id -nu 1000 >/dev/null 2>&1; then userdel -r "$(id -nu 1000)"; fi; \
