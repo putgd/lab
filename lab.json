@@ -9,10 +9,15 @@
     "aurora": { "image": "aurora:8f5db72be2e9", "package": "appimage" },
     "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" },
     "budgie": { "image": "budgie:eae46fc659da", "package": "fedora45" },
+    "budgie44": { "image": "budgie:0da55f520c80", "package": "fedora44" },
     "budgie-ubuntu": { "image": "budgie-ubuntu:456638794080", "package": "ubuntu26.04" },
     "budgie-x11": { "image": "budgie-x11:42c5cbdfaef8", "package": "ubuntu24.04" }
   },
   "packages": {
+    "fedora44": {
+      "format": "RPM",
+      "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON"
+    },
     "fedora45": {
       "format": "RPM",
       "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON"
