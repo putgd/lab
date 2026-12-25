@@ -9,6 +9,7 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | [kde](kde/Containerfile) | Fedora 45 with KDE Plasma on Wayland and one 1920x1080 screen |
 | [ubuntu](ubuntu/Containerfile) | Ubuntu 26.04 with its GNOME desktop on Wayland and one 1920x1080 screen |
 | [kubuntu](kubuntu/Containerfile) | Kubuntu 26.04 with KDE Plasma on Wayland and one 1920x1080 screen |
+| [kde-x11](kde-x11/Containerfile) | Kubuntu 26.04 with KDE Plasma on X11 and one 1920x1080 screen |
 | [mint](mint/Containerfile) | Linux Mint 22.3 with Cinnamon on X11 and one 1920x1080 screen |
 | [aurora](aurora/Containerfile) | Aurora 45 (Universal Blue) with KDE Plasma on Wayland and one 1920x1080 screen, AppImage only |
 

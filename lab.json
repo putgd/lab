@@ -6,6 +6,7 @@
     "kde": { "image": "kde:734d71631182", "package": "fedora45" },
     "ubuntu": { "image": "ubuntu:da8266047531", "package": "ubuntu26.04" },
     "kubuntu": { "image": "kubuntu:33eb3b105c45", "package": "ubuntu26.04" },
+    "kde-x11": { "image": "kde-x11:9dd2171a7708", "package": "ubuntu26.04" },
     "mint": { "image": "mint:ef595a770d61", "package": "ubuntu24.04" },
     "aurora": { "image": "aurora:04ed6eaee5b9", "package": "appimage" }
   },
