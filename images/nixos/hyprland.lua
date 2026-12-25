@@ -2,6 +2,7 @@
 -- Single 1920x1080 headless output LAB (created by lab-hyprland-output), Waybar top panel
 -- with StatusNotifier tray, mako notifications, no welcome/nag/logo/splash.
 
+-- Keep this name in sync with the virtual output created in hyprland.nix.
 hl.monitor({
     output   = "LAB",
     mode     = "1920x1080@60",
