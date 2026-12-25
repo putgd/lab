@@ -2,6 +2,7 @@
 import https from 'node:https';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { clusterStatus, trackRestarts } from './status.mjs';
 
 const account = '/var/run/secrets/kubernetes.io/serviceaccount';
 const HISTORY = 600; // seconds of chart history
@@ -81,7 +82,10 @@ export class Cluster {
   events = [];
   usage = new Map(); // pod uid -> cpu and memory in use
   stats = new Map(); // node name -> latest sample and history
+  restarts = new Map(); // podUid/container -> recent restart timestamps
   ok = false;
+  lastOk = null;
+  _status = null;
 
   start() {
     const every = (time, work) => {
@@ -96,11 +100,16 @@ export class Cluster {
   async readObjects() {
     try {
       const [nodes, pods] = await Promise.all([api('/api/v1/nodes'), api('/api/v1/pods')]);
+      const now = Date.now() / 1000;
       this.nodes = nodes.items;
       this.pods = pods.items;
       this.ok = true;
+      this.lastOk = now;
+      trackRestarts(this.pods, this.restarts, now);
+      this.recomputeStatus(now);
     } catch (error) {
       this.ok = false; // keep the last answer: the desktops don't depend on the API server
+      this.recomputeStatus();
       throw error;
     }
   }
@@ -134,6 +143,24 @@ export class Cluster {
       }
     }));
     this.usage = usage;
+    this.recomputeStatus();
+  }
+
+  recomputeStatus(now = Date.now() / 1000) {
+    this._status = clusterStatus({
+      nodes: this.nodes, pods: this.pods, stats: this.stats, restarts: this.restarts,
+      ok: this.ok, lastOk: this.lastOk, now,
+    });
+  }
+
+  status(now = Date.now() / 1000) {
+    if (!this._status || !this.ok || this.lastOk == null || now - this.lastOk > 30) {
+      return clusterStatus({
+        nodes: this.nodes, pods: this.pods, stats: this.stats, restarts: this.restarts,
+        ok: this.ok, lastOk: this.lastOk, now,
+      });
+    }
+    return this._status;
   }
 
   machines() { return podMachines(this.pods); }

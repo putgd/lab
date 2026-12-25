@@ -2,15 +2,57 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>put.gd lab · Desktops</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141b28'/%3E%3Cpath d='M5 5h9v9H5zm13 0h9v9h-9zM5 18h9v9H5zm13 0h9v9h-9z' fill='%237bb4ff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/common.css"><style>
-:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0b1019;color:#e8eef8}*{box-sizing:border-box}body{margin:0;padding:32px}header{display:flex;justify-content:space-between;gap:24px;align-items:center;margin-bottom:32px}h1{font-size:26px;font-weight:600;letter-spacing:-.8px;margin:8px 0}p{color:#95a4bb;margin:0;font-size:14px}.eyebrow{font:11px monospace;letter-spacing:2px;color:#7bb4ff}.controls{display:flex;align-items:center;gap:18px;flex-wrap:wrap}select,button{background:#192335;border:1px solid #35445d;border-radius:7px;color:#e8eef8;padding:8px 12px;font:inherit;font-size:13px}button{cursor:pointer}button:disabled{cursor:default;opacity:.5}button[aria-pressed="true"]{background:#234a78;border-color:#7bb4ff;color:#fff}.tile-actions{display:flex;gap:8px}.screen span{pointer-events:none}label{font-size:13px;color:#aebbd0}#grid{display:grid;grid-auto-flow:dense;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:20px}article{border:1px solid #29344a;border-radius:10px;background:#121b2b;overflow:hidden}article header{padding:15px 18px;margin:0;gap:12px}h2{font-size:15px;margin:0;font-weight:600}.pid{font:11px monospace;color:#899bb7;display:block;margin-top:5px}.status{font-size:12px;color:#adbcd2;text-align:right}.screen{background:#040609;aspect-ratio:16/10;display:flex;justify-content:center;align-items:center;position:relative}.screen .display{width:100%;height:100%;overflow:hidden}.screen span{position:absolute;color:#7e8da5;font-size:13px}.screen canvas{display:block}.footer{gap:12px;flex-wrap:wrap;padding:10px 18px;font-size:11px;color:#8596b0;display:flex;justify-content:space-between;align-items:center}#empty{border:1px dashed #33415a;border-radius:12px;text-align:center;padding:100px 20px}#empty h2{font-size:22px;margin-bottom:12px}#empty p{line-height:1.8}#notice{margin-top:22px;font-size:12px;color:#74859f}article:fullscreen{display:flex;flex-direction:column;background:#0b1019}article:fullscreen .screen{flex:1;min-height:0}article.multi{grid-column:1/-1}.screens{display:grid;grid-template-columns:repeat(var(--heads),minmax(0,1fr));gap:2px;background:#29344a}.head{margin:0;background:#121b2b;display:flex;flex-direction:column;min-width:0}.head .screen{min-height:0;overflow:hidden}.head figcaption{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 12px;font-size:11px;color:#8596b0}.head figcaption button{padding:5px 9px;font-size:12px}article:fullscreen .screens{flex:1;min-height:0}article:fullscreen .head .screen{flex:1;aspect-ratio:auto;min-height:0}@media(max-width:650px){.screens{grid-template-columns:minmax(0,1fr)}body{padding:20px}header{align-items:flex-start;flex-direction:column}.controls{gap:12px}#empty{padding:60px 15px}}
-.kind{display:inline-block;margin-left:8px;padding:1px 7px;border:1px solid #35445d;border-radius:20px;font-size:11px;font-weight:400;color:#aebbd0;vertical-align:1px}</style></head><body><nav aria-label="Pages"><a href="/" aria-current=page>Desktops</a><a href="/health">Health</a><a href="/cluster">Cluster</a></nav>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0b1019;color:#e8eef8}*{box-sizing:border-box}body{margin:0;padding:32px}header{display:flex;justify-content:space-between;gap:24px;align-items:center;margin-bottom:18px}h1{font-size:26px;font-weight:600;letter-spacing:-.8px;margin:8px 0}p{color:#95a4bb;margin:0;font-size:14px}.eyebrow{font:11px monospace;letter-spacing:2px;color:#7bb4ff}.controls{display:flex;align-items:center;gap:18px;flex-wrap:wrap}select,button{background:#192335;border:1px solid #35445d;border-radius:7px;color:#e8eef8;padding:8px 12px;font:inherit;font-size:13px}button{cursor:pointer}button:disabled{cursor:default;opacity:.5}button[aria-pressed="true"]{background:#234a78;border-color:#7bb4ff;color:#fff}.tile-actions{display:flex;gap:8px}.screen span{pointer-events:none}label{font-size:13px;color:#aebbd0}#grid{display:grid;grid-auto-flow:dense;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:20px}article{border:1px solid #29344a;border-radius:10px;background:#121b2b;overflow:hidden}article header{padding:15px 18px;margin:0;gap:12px}h2{font-size:15px;margin:0;font-weight:600}.pid{font:11px monospace;color:#899bb7;display:block;margin-top:5px}.status{font-size:12px;color:#adbcd2;text-align:right}.screen{background:#040609;aspect-ratio:16/10;display:flex;justify-content:center;align-items:center;position:relative}.screen .display{width:100%;height:100%;overflow:hidden}.screen span{position:absolute;color:#7e8da5;font-size:13px}.screen canvas{display:block}.footer{gap:12px;flex-wrap:wrap;padding:10px 18px;font-size:11px;color:#8596b0;display:flex;justify-content:space-between;align-items:center}#empty{border:1px dashed #33415a;border-radius:12px;text-align:center;padding:100px 20px}#empty h2{font-size:22px;margin-bottom:12px}#empty p{line-height:1.8}#notice{margin-top:22px;font-size:12px;color:#74859f}article:fullscreen{display:flex;flex-direction:column;background:#0b1019}article:fullscreen .screen{flex:1;min-height:0}article.multi{grid-column:1/-1}.screens{display:grid;grid-template-columns:repeat(var(--heads),minmax(0,1fr));gap:2px;background:#29344a}.head{margin:0;background:#121b2b;display:flex;flex-direction:column;min-width:0}.head .screen{min-height:0;overflow:hidden}.head figcaption{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 12px;font-size:11px;color:#8596b0}.head figcaption button{padding:5px 9px;font-size:12px}article:fullscreen .screens{flex:1;min-height:0}article:fullscreen .head .screen{flex:1;aspect-ratio:auto;min-height:0}@media(max-width:650px){.screens{grid-template-columns:minmax(0,1fr)}body{padding:20px 16px}header{align-items:flex-start;flex-direction:column}.controls{gap:12px}#empty{padding:60px 15px}}
+.kind{display:inline-block;margin-left:8px;padding:1px 7px;border:1px solid #35445d;border-radius:20px;font-size:11px;font-weight:400;color:#aebbd0;vertical-align:1px}
+.tldr{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:8px 14px;margin-bottom:18px;border:1px solid #29344a;border-radius:9px;background:#121b2b;font-size:13px;line-height:1.5;cursor:pointer;font-variant-numeric:tabular-nums}
+.tldr.warn{border-color:#6b5324}.tldr.bad,.tldr.unreachable{border-color:#6b2a2a}
+.tldr a{color:inherit;text-decoration:none}.tldr a:hover{text-decoration:underline}
+.tldr-verdict{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;font-weight:600;color:#e8eef8}
+.tldr-verdict .sep{color:#6f809b;font-weight:400}
+.tldr-verdict .prob.bad{color:#f49797}.tldr-verdict .prob.warn{color:#f7c966}
+.tldr-facts{color:#aebbd0;font-weight:400}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:#8193ad;vertical-align:1px;flex:none}
+.dot.good{background:#0ca30c}.dot.warn{background:#fab219;border-radius:1px;transform:rotate(45deg)}.dot.bad,.dot.unreachable{background:#d03b3b;border-radius:1px}</style></head><body><nav aria-label="Pages"><a href="/" aria-current=page>Desktops</a><a href="/health">Health</a><a href="/cluster">Cluster</a></nav>
 <header><div><div class="eyebrow">PUT.GD LAB</div><h1>Display wall</h1><p>Live desktops, together in one place.</p></div><div class="controls"><p id="count" role="status">Looking for desktops…</p><label>Show <select id="show"><option value="">Everything</option><option value="container">Containers</option><option value="physical">Machines</option><option value="vm">VMs</option></select></label><label>Columns <select id="columns"><option value="auto">Auto</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label><button id="pause">Pause viewing</button></div></header>
+<section id="cluster-status" class="tldr" aria-label="Cluster status"><a href="/cluster" class="tldr-facts">Checking cluster…</a></section>
 <main><div id="grid"></div><div id="empty" hidden><h2>No desktops yet</h2><p>Running desktops appear here by themselves.<br>A pod is added when it has a container port named <code>vnc</code>.</p></div></main><p id="notice">Live streams · view only until you turn control on · new desktops appear within 3 seconds</p>
 <script type="module">
 import RFB from '/novnc.js';
 // A card is one machine. A multi-head guest's heads arrive as separate streams
 // sharing a group; they are drawn side by side in head order on one card.
-const grid=document.querySelector('#grid'), empty=document.querySelector('#empty'), cards=new Map();let paused=false,busy=false;
+const grid=document.querySelector('#grid'), empty=document.querySelector('#empty'), strip=document.querySelector('#cluster-status'), cards=new Map();let paused=false,busy=false;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ageSpan=s=>{const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${Math.max(0,Math.floor(s))}s`};
+strip.onclick=e=>{if(!e.target.closest('a'))location.href='/cluster'};
+function runWord(one,many,{running,waiting}){
+  if(running&&waiting)return `${running} ${running===1?one:many} running, ${waiting} waiting`;
+  if(running)return `${running} ${running===1?one:many} running`;
+  if(waiting)return `${waiting} ${waiting===1?one:many} waiting`;
+  return `0 ${many}`;
+}
+function renderClusterStatus(s){
+  if(!s){strip.className='tldr unreachable';strip.innerHTML='<a href="/cluster" class="tldr-verdict"><i class="dot unreachable"></i>Can\'t reach the wall server</a>';return}
+  strip.className=`tldr ${s.state||''}`;
+  if(s.stale||!s.ok){
+    const old=s.age==null?'no cluster data yet':`last news ${ageSpan(s.age)} ago`;
+    strip.innerHTML=`<a href="/cluster" class="tldr-verdict"><i class="dot unreachable"></i>Can't reach the cluster</a><a href="/cluster" class="tldr-facts">${esc(old)}</a>`;
+    return;
+  }
+  const verdict=s.problems.length
+    ? `<span class="tldr-verdict"><i class="dot ${esc(s.state)}"></i>${s.problems.map(p=>`<a href="${esc(p.href)}" class="prob ${esc(p.severity)}">${esc(p.text)}</a>`).join('<span class="sep">·</span>')}${s.moreProblems?`<span class="sep">·</span><a href="/cluster">and ${s.moreProblems} more</a>`:''}</span>`
+    : `<a href="/cluster" class="tldr-verdict"><i class="dot good"></i>All good</a>`;
+  const c=s.counts, parts=[
+    `${c.machines.ready} of ${c.machines.total} machines`,
+    `${c.desktops.ready} of ${c.desktops.total} desktops`,
+    runWord('test','tests',c.tests),
+    runWord('build','builds',c.builds),
+  ];
+  if(s.failedTestsLastHour)parts.push(`${s.failedTestsLastHour} ${s.failedTestsLastHour===1?'test':'tests'} failed in the last hour`);
+  for(const w of s.workers){
+    parts.push(w.cpu==null&&w.memory==null?`${w.name} –`:`${w.name} ${w.cpu??'–'}% CPU, ${w.memory??'–'}% mem`);
+  }
+  strip.innerHTML=`${verdict}<a href="/cluster" class="tldr-facts">${parts.map(esc).join(' · ')}</a>`;
+}
 document.querySelector('#show').onchange=()=>refresh();
 document.querySelector('#columns').onchange=e=>{grid.style.gridTemplateColumns=e.target.value==='auto'?'':`repeat(${e.target.value},minmax(0,1fr))`};
 document.querySelector('#pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Resume viewing':'Pause viewing';for(const card of cards.values()){setInput(card,false);for(const view of card.views){view.connected=false;view.rfb?.disconnect();view.rfb=null;clearTimeout(view.retry);view.retry=null;view.state=paused?'Viewing paused':'Connecting'}renderStatus(card)}document.querySelector('#notice').textContent=paused?'Viewing paused · the machines keep running':'Live streams · view only until you turn control on · new desktops appear within 3 seconds';if(!paused)refresh()};
@@ -74,13 +116,17 @@ document.addEventListener('fullscreenchange',()=>{
     button.setAttribute('aria-expanded',String(expanded));
   }
 });
-async function refresh(){if(busy)return;busy=true;try{const response=await fetch('/api/machines',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(response.status===401){location.href='/login';return}if(!response.ok)throw Error();
+async function refresh(){if(busy)return;busy=true;try{const [response,statusRes]=await Promise.all([
+  fetch('/api/machines',{cache:'no-store',signal:AbortSignal.timeout(5000)}),
+  fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(5000)}).catch(()=>null),
+]);if(response.status===401||statusRes?.status===401){location.href='/login';return}if(!response.ok)throw Error();
+if(statusRes?.ok)renderClusterStatus(await statusRes.json());else renderClusterStatus(null);
 const order=['container','physical','vm'],only=document.querySelector('#show').value;
 const machines=(await response.json()).filter(m=>!only||m.type===only).sort((a,b)=>order.indexOf(a.type)-order.indexOf(b.type));
 const groups=new Map();for(const m of machines){const key=m.group||m.id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(m)}
 for(const list of groups.values())list.sort((a,b)=>(a.head??0)-(b.head??0));
 for(const [key,card] of cards){const list=groups.get(key);if(!list||list.map(m=>m.id).join()!==card.views.map(view=>view.machine.id).join())removeCard(key)}
 for(const [index,[key,list]] of [...groups].entries()){let card=cards.get(key);if(!card){card=makeCard(key,list);cards.set(key,card)}for(const [i,m] of list.entries()){const view=card.views[i];view.machine=m;if(!m.available)view.state=view.screen.querySelector('span').textContent='Machine unreachable';else if(!view.retry)connect(view)}card.el.querySelector('.pid').textContent=cardDetails(card);renderStatus(card);if(grid.children[index]!==card.el)grid.insertBefore(card.el,grid.children[index]||null)}
-empty.hidden=groups.size!==0;document.querySelector('#count').textContent=`${groups.size} ${groups.size===1?'desktop':'desktops'}`}catch{document.querySelector('#count').textContent='Wall server disconnected'}finally{busy=false}}
+empty.hidden=groups.size!==0;document.querySelector('#count').textContent=`${groups.size} ${groups.size===1?'desktop':'desktops'}`}catch{document.querySelector('#count').textContent='Wall server disconnected';renderClusterStatus(null)}finally{busy=false}}
 refresh();setInterval(refresh,3000);
 </script></body></html>

@@ -55,6 +55,7 @@ export function createServer({ password, cluster, builders }) {
       if (path === '/common.css') return send(200, await readFile(publicFile('common.css')), { 'Content-Type': 'text/css' });
       if (!signedIn(req)) return path.startsWith('/api/') ? send(401) : send(303, '', { Location: '/login' });
       if (path === '/api/machines') return json(machines().map(({ endpoint, ...machine }) => ({ ...machine, available: Boolean(endpoint) })));
+      if (path === '/api/status') return json(cluster.status());
       if (path === '/api/health') return json({ now: Date.now() / 1000, historySeconds: 600, hosts: [...cluster.hosts(), ...builders.map(b => b.health())] });
       if (path === '/api/cluster') return json(cluster.overview());
       if (Object.hasOwn(pages, path)) return send(200, await readFile(publicFile(pages[path][0])), { 'Content-Type': pages[path][1] });

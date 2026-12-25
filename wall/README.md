@@ -9,7 +9,7 @@ kubectl --context lab -n wall get secret wall -o jsonpath='{.data.password}' | b
 
 | Page | Shows |
 | --- | --- |
-| Desktops | every VNC screen in the lab: test pods, the old build machines, and the VMs running on those |
+| Desktops | a one-line cluster summary and every VNC screen in the lab: test pods, the old build machines, and the VMs running on those |
 | Health | CPU, memory and disk of each machine, with ten minutes of history |
 | Cluster | machines, pods, what they use, and recent warnings |
 
