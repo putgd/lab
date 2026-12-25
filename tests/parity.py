@@ -75,9 +75,11 @@ def run_recording(audio, seconds=3, play_cmd=None, save_path=None):
         if not wait_for(lambda: state() == 'ready', 25):
             raise RuntimeError(f'recording never became ready (state={state()})')
         if play_cmd:
+            inputs = lambda: len(subprocess.run(['pactl', 'list', 'short', 'sink-inputs'],
+                                                capture_output=True, text=True, timeout=5).stdout.splitlines())
+            before_inputs = inputs()
             player = subprocess.Popen(play_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            wait_for(lambda: subprocess.run(['pactl', 'list', 'short', 'sink-inputs'],
-                                            capture_output=True, text=True, timeout=5).stdout.strip(), 10)
+            wait_for(lambda: inputs() > before_inputs, 10)
         cli('recording.start', id=rec_id)
         time.sleep(seconds)
         stop_proc(player)
@@ -142,13 +144,37 @@ def check_sound():
     prev_source = subprocess.run(['pactl', 'get-default-source'], capture_output=True, text=True, timeout=10).stdout.strip()
     mods = []
     try:
-        for spec in [
-            ('module-null-sink', 'sink_name=parity_mic_sink', 'sink_properties=device.description=ParityMicSink'),
-            ('module-remap-source', 'master=parity_mic_sink.monitor', 'source_name=parity_mic', 'source_properties=device.description=ParityMic'),
-            ('module-null-sink', 'sink_name=parity_drain', 'sink_properties=device.description=ParityDrain'),
-            ('module-loopback', 'source=parity_mic', 'sink=parity_drain'),
-        ]:
-            mods.append(subprocess.check_output(['pactl', 'load-module', *spec], text=True, timeout=10).strip())
+        def load(*spec):
+            mod = subprocess.check_output(['pactl', 'load-module', *spec], text=True, timeout=10).strip()
+            mods.append(mod)
+            return mod
+
+        load('module-null-sink', 'sink_name=parity_mic_sink', 'sink_properties=device.description=ParityMicSink')
+        load('module-null-sink', 'sink_name=parity_drain', 'sink_properties=device.description=ParityDrain')
+        # PipeWire 1.0.5 (Mint 22) can wire a fresh module-remap-source silently; verify our synthetic
+        # microphone carries sound before handing it to put.gd, matching put.gd's virtual_mic.py.
+        for _ in range(5):
+            src_mod = load('module-remap-source', 'master=parity_mic_sink.monitor', 'source_name=parity_mic',
+                           'source_properties=device.description=ParityMic')
+            loop_mod = load('module-loopback', 'source=parity_mic', 'sink=parity_drain')
+            tone = subprocess.Popen(['gst-launch-1.0', '-q', 'audiotestsrc', 'freq=1000', 'volume=0.3', '!',
+                                     'audioconvert', '!', 'pulsesink', 'device=parity_mic_sink'],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(0.4)
+                rec = subprocess.Popen(['parec', '--device=parity_mic', '--rate=48000', '--channels=1', '--format=s16le'],
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                pcm = rec.stdout.read(48000)
+                stop_proc(rec, 2)
+                samples = array.array('h')
+                samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+                if samples and max(abs(s) for s in samples) > 500:
+                    break
+            finally:
+                stop_proc(tone, 2)
+            for m in (loop_mod, src_mod):
+                subprocess.run(['pactl', 'unload-module', m], capture_output=True, timeout=10)
+                mods.remove(m)
         subprocess.run(['pactl', 'set-default-source', 'parity_mic'], check=True, timeout=10)
         if not wait_for(lambda: cli('recording.microphones').get('available'), 10):
             return False, f"virtual mic not seen by recording.microphones: {cli('recording.microphones')}"
