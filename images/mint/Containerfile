@@ -5,7 +5,8 @@ FROM docker.io/linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a
 
 RUN set -e; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
-    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --allow-downgrades --no-install-recommends install \
+      base-files/zena ubuntu-system-adjustments \
       systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session polkitd \
       xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils x11-utils x11-xkb-utils \
       xkb-data xfonts-base x11vnc xauth libxtst6 \

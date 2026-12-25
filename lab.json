@@ -1,12 +1,17 @@
 {
   "registry": "192.168.68.72:30500",
   "desktops": {
-    "gnome": { "image": "gnome:9f03115e05fe", "package": "fedora45" }
+    "gnome": { "image": "gnome:9f03115e05fe", "package": "fedora45" },
+    "mint": { "image": "mint:a3b459c19c25", "package": "ubuntu24.04" }
   },
   "packages": {
     "fedora45": {
       "format": "RPM",
       "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON"
+    },
+    "ubuntu24.04": {
+      "format": "DEB",
+      "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=ON -DPUTGD_KIO_PLUGIN=OFF -DPUTGD_BUNDLE_ORT=ON"
     }
   }
 }

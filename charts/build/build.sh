@@ -59,21 +59,38 @@ if ! made proton "$proton"; then
   npm_config_fetch_retries=5 python3 tools/proton/provision_runtime.py
   remember proton "$proton"
 fi
+extra_cmake=()
+extra_native=()
+[[ $OPTIONS != *-DPUTGD_KIO_PLUGIN=ON* ]] || extra_native+=(--require-kde)
+if [[ $OPTIONS == *-DPUTGD_BUNDLE_ORT=ON* ]]; then
+  ort=$(python3 tools/ci/sdk_cache.py key --contract tools/releases/provision-ort.py)
+  if ! made ort "$ort"; then
+    step "Building ONNX Runtime"
+    drop build/release build/ort build/ort-build build/dependencies/onnxruntime
+    PUTGD_ORT_JOBS=$(nproc) python3 tools/releases/provision-ort.py
+    drop build/ort-build build/dependencies/onnxruntime
+    remember ort "$ort"
+  fi
+  extra_cmake+=(-DPUTGD_ORT_RUNTIME_DIR="$src/build/ort/lib" -DPUTGD_ORT_NOTICE_DIR="$src/build/ort/share/doc/onnxruntime")
+  extra_native+=(--require-ort --ort-manifest "$src/build/ort/ort-runtime-manifest.json")
+fi
 
 step "Compiling"
 ccache --zero-stats > /dev/null
 # shellcheck disable=SC2086 # several options
 cmake --preset release -DPUTGD_OCR=ON -DBUILD_TESTING=OFF -DPUTGD_LAB_FIXTURE=OFF -DPUTGD_PHYSICAL_BENCHMARKS=OFF \
-  -DPUTGD_RELEASE_TAG= -DPUTGD_BUNDLE_PROTON=ON -DCMAKE_INSTALL_PREFIX=/usr -DPUTGD_PACKAGE_TARGET="$PACKAGE" $OPTIONS
+  -DPUTGD_RELEASE_TAG= -DPUTGD_BUNDLE_PROTON=ON -DCMAKE_INSTALL_PREFIX=/usr -DPUTGD_PACKAGE_TARGET="$PACKAGE" $OPTIONS \
+  "${extra_cmake[@]}"
 cmake --build --preset release --parallel "$(nproc)"
 ccache --show-stats
 
 step "Packaging"
 # Compress quickly: this package only travels across the lab.
-echo '%_binary_payload w1T0.zstdio' > ~/.rpmmacros
+[ "$FORMAT" != RPM ] || echo '%_binary_payload w1T0.zstdio' > ~/.rpmmacros
 drop build/release-packages
 python3 tools/releases/native.py --build build/release --format "$FORMAT" --output "$src/build/release-packages" \
-  --proton-manifest build/dependencies/proton-runtime/manifest.json --require-proton --require-kde --package-target "$PACKAGE"
+  --proton-manifest build/dependencies/proton-runtime/manifest.json --require-proton "${extra_native[@]}" \
+  --package-target "$PACKAGE"
 
 step "Storing the package"
 cd build/release-packages
