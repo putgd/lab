@@ -44,6 +44,14 @@ storage:
           length_minutes = 120
 systemd:
   units:
+    # Deleted images have to be reported to the SSD, or it slows down to a third.
+    - name: fstrim.timer
+      dropins:
+        - name: daily.conf
+          contents: |
+            [Timer]
+            OnCalendar=
+            OnCalendar=daily
     # k3s's own service file, without its installer's extras.
     - name: k3s.service
       enabled: true
