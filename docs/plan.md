@@ -3,6 +3,7 @@
 Status: draft, 2026-12-24. The state bucket exists and the USB installer has passed its
 rehearsal in virtual machines. Both machines are installed:
 k72 runs as `lab72`, the k3s server, and nixos66 as `lab66`, the first worker. This part is finished.
+The second worker, `lab71` (the old aurora-amd), was installed the same day, see part 3.
 
 This part ends with one USB stick that installs k72 as the k3s server and nixos66 as the first worker, with
 everything described in this repository. What runs on the cluster comes in part 2.
@@ -249,20 +250,20 @@ because a new server has new certificates. That is the price of one server inste
 
   Still to do: a Plasma image, other distributions, a job queue and k3s upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list.
-  - **aurora-amd is next, as `lab71`.** It is in the machine list, and the stick in lab66 was written for it on
-    2026-12-24. **aurora-amd is not cleared for erasing.** The stick erases it without asking, so don't start it
-    from the stick before Patrick says yes.
-  - Checked on 2026-12-24: its unsaved code is old test copies for issues that are closed. The `fg27-9027` and
-    `ug27-9027` images are Fedora 44 and Ubuntu 26.04 desktops for the old VM tests; f44 has a copy of each. Patrick
-    doesn't need either kept there. The results and
-    scripts of its `~/work/map-suite` (map tests) are saved on f44 in
-    `~/archives/aurora-amd-map-suite-20261224.tar.zst`. The folder was in use that day, so look for newer files first.
-  - Erasing it ends the nightly's Aurora row and its saved Proton test session.
-  - Its network link runs at 100 Mbit. Its card offers gigabit and the other end offers only 10 and 100, so check
-    the cable first, then the switch or router port.
-  - It starts in UEFI mode with Secure Boot off. For a one-time boot entry, use partition 2 of the stick and
-    `\EFI\BOOT\BOOTX64.EFI`. Its boot order has no plain "hard disk" entry, so watch that the first start after the
-    install comes from the new system.
+  - **aurora-amd is now `lab71`,** installed on 2026-12-24 after Patrick's go. It restarted into the stick before the
+    planned one-time boot entry was set, and before the stick's checksum had been checked on that machine. The
+    checksum matched afterwards. Its first start from its own disk was at 8:21 PM Central.
+  - Seen on `lab71`: Ready in the cluster, no failed services, SELinux enforcing, CoreOS 45.20261201.3.2, k3s
+    v1.37.4+k3s1, the AMD Radeon 740M as `/dev/dri/renderD128`, and the `gpu` pod offering 8 shares. Three test jobs
+    on it reached cluster DNS, the internet and the API. After one restart, with the stick still in, it was Ready
+    again in under a minute, from its own disk.
+  - The USB entry is at the end of its boot order, apart from the firmware's own CD, removable and network entries.
+    The first 1 GiB of the stick is zeroed. The stick is still plugged into `lab71`.
+  - **Its network link still runs at 100 Mbit.** Its card offers gigabit and the other end offers only 10 and 100, so
+    check the cable first, then the switch or router port.
+  - The results and scripts of its `~/work/map-suite` (map tests) are saved on f44 in
+    `~/archives/aurora-amd-map-suite-20261224.tar.zst`. No newer files were there before the erase. The rest of the
+    old system is gone, with the nightly's Aurora row and its saved Proton test session.
   - **d69 goes last.** It signs and publishes every put.gd update, and the manager thread says the nightly signing
     keys exist only there. Those jobs and keys need a new home before anyone touches it.
 - **Part 4, switching over:** run old and new checks side by side, then retire the VMs and desktop locks.

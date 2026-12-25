@@ -20,8 +20,7 @@ machines = {
 }
 
 # Cleared for erasing right now. Empty between installs; a stick made then erases nothing.
-# lab71 is the machine now called aurora-amd. The stick was made ahead of time: aurora-amd is NOT cleared yet.
-stick = ["lab71"]
+stick = []
 
 k3s = {
   version = "v1.37.4+k3s1"

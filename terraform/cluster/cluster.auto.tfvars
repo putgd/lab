@@ -23,11 +23,4 @@ builders = {
     vnc      = 5900
     host_key = "AAAAC3NzaC1lZDI1NTE5AAAAIO8ynGOK9vXHqu9fZ1qMzxKxIL5ghkPATvMIhLjevx/0"
   }
-  aurora-amd = {
-    name     = "Aurora KDE Plasma"
-    ip       = "192.168.68.71"
-    user     = "patrick"
-    vnc      = 5900
-    host_key = "AAAAC3NzaC1lZDI1NTE5AAAAINiNf1Q72c7CeiVuNlEkk4jO+MecQkRi+BUOd0d5A8Pt"
-  }
 }
