@@ -271,7 +271,8 @@ because a new server has new certificates. That is the price of one server inste
   - The USB entry is at the end of its boot order, apart from the firmware's own CD, removable and network entries.
     The first 1 GiB of the stick is zeroed. The stick is still plugged into `lab71`.
   - **Its network link still runs at 100 Mbit.** Its card offers gigabit and the other end offers only 10 and 100, so
-    check the cable first, then the switch or router port.
+    check the cable first, then the switch or router port. It slows `lab66` as well: while `lab71` downloads from the
+    registry, the switch makes `lab72` pause, and `lab66` drops from 116 to 13 MB/s.
   - The results and scripts of its `~/work/map-suite` (map tests) are saved on f44 in
     `~/archives/aurora-amd-map-suite-20261224.tar.zst`. No newer files were there before the erase. The rest of the
     old system is gone, with the nightly's Aurora row and its saved Proton test session.
