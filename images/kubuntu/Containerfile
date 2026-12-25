@@ -43,7 +43,7 @@ RUN set -e; \
       fonts-noto-color-emoji fonts-liberation \
       libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
       pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils gstreamer1.0-pipewire \
-      gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-tools gstreamer1.0-gtk3 gir1.2-gstreamer-1.0 \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-tools gstreamer1.0-gtk3 gstreamer1.0-x gir1.2-gstreamer-1.0 \
       ffmpeg gir1.2-atspi-2.0 python3-gi python3-gi-cairo python3-pyatspi python3-dbus \
       python3-pil python3-pyqt6 gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 \
       wl-clipboard xclip zbar-tools zxing-cpp-tools tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
@@ -70,6 +70,8 @@ COPY kubuntu/files/ /
 RUN set -e; \
     userdel -r ubuntu; \
     useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    # It drops documents from every package. A real computer has them.
+    rm -f /etc/dpkg/dpkg.cfg.d/excludes; \
     chmod -R go= /home/lab/.local; \
     locale-gen en_US.UTF-8; \
     ln -sf /etc/locale.conf /etc/default/locale; \

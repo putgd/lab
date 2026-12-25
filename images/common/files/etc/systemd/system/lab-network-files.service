@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep Kubernetes' /etc/resolv.conf and /etc/hosts through "systemctl soft-reboot"
+DefaultDependencies=no
+Before=lab.target systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+# Kubernetes mounts both. A soft reboot, which a test uses as its restart, unmounts them and leaves empty files.
+ExecStart=/bin/sh -c 'for f in resolv.conf hosts; do if [ -s /etc/$f ]; then cp /etc/$f /var/lib/lab-$f; else cp /var/lib/lab-$f /etc/$f; fi; done'

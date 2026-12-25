@@ -37,7 +37,7 @@ RUN set -e; \
       libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
       pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils \
       gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-      gstreamer1.0-tools gstreamer1.0-gtk3 gir1.2-gstreamer-1.0 ffmpeg \
+      gstreamer1.0-tools gstreamer1.0-gtk3 gstreamer1.0-x gir1.2-gstreamer-1.0 ffmpeg \
       firefox-esr wl-clipboard xclip zbar-tools zxing-cpp-tools python3-zxing-cpp \
       tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
       gir1.2-atspi-2.0 python3-pyatspi python3-dbus \
@@ -54,6 +54,8 @@ COPY debian/files/ /
 
 RUN set -e; \
     useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    # It drops documents from every package. A real computer has them.
+    rm -f /etc/dpkg/dpkg.cfg.d/excludes; \
     chmod -R go= /home/lab/.local; \
     sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen; \
     locale-gen; \

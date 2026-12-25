@@ -1,6 +1,6 @@
 [Unit]
 Description=Headless desktop. Each image adds its own login with "systemctl add-wants lab.target ...".
 Requires=basic.target
-Wants=dbus.service systemd-logind.service systemd-user-sessions.service lab-test.service
+Wants=dbus.service systemd-logind.service systemd-user-sessions.service lab-test.service lab-network-files.service
 After=basic.target
 AllowIsolate=yes

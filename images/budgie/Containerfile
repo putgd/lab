@@ -15,7 +15,7 @@ RUN set -e; \
       xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
       adwaita-icon-theme google-noto-sans-fonts google-noto-color-emoji-fonts \
       glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils libva-intel-media-driver $extra \
-      pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer pulseaudio-utils \
+      pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer pulseaudio-utils cpio \
       gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-good-gtk openh264 gstreamer1-plugin-openh264 \
       ffmpeg-free firefox \
       at-spi2-core gobject-introspection python3-gobject python3-pyatspi python3-dbus \

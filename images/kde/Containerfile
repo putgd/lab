@@ -9,7 +9,7 @@ RUN dnf -y --setopt=install_weak_deps=False install \
       breeze-icon-theme plasma-breeze plasma-workspace-wallpapers \
       dolphin konsole google-noto-sans-fonts google-noto-color-emoji-fonts \
       glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils libva-intel-media-driver \
-      pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer pulseaudio-utils \
+      pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer pulseaudio-utils cpio \
       gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-good-gtk openh264 gstreamer1-plugin-openh264 \
       ffmpeg-free firefox \
       at-spi2-core gobject-introspection python3-gobject python3-pyatspi python3-dbus \

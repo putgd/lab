@@ -12,6 +12,7 @@ ExecStart=/usr/bin/krfb --nodialog
 # krfb misses the portal's answer when it comes fast, about one start in three, and then never shows a picture.
 # Start it again when it has no stream of the screen.
 ExecStartPost=/usr/bin/timeout 3 sh -c "until pw-cli ls Node | grep -q '\"krfb\"'; do sleep 0.2; done"
+TimeoutStopSec=5
 Restart=always
 RestartSec=1
 

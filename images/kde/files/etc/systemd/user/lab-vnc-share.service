@@ -10,6 +10,7 @@ Environment=X11VNC_REFLECT_PASSWORD=lab
 ExecStartPre=/usr/bin/sh -c "until pw-cli ls Node | grep -q '\"krfb\"'; do sleep 0.2; done"
 ExecStart=/usr/bin/x11vnc -reflect 127.0.0.1:5901 -rfbport 5900 -shared -forever -nopw -quiet
 ExecStartPost=/usr/local/bin/lab-vnc-check
+TimeoutStopSec=5
 Restart=always
 RestartSec=1
 
