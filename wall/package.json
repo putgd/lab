@@ -3,14 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild node_modules/@novnc/novnc/core/rfb.js --bundle --format=esm --minify --outfile=public/novnc.js",
+    "build": "esbuild @novnc/novnc --bundle --format=esm --minify --outfile=public/novnc.js",
     "test": "node --test"
   },
   "dependencies": {
     "ws": "8.23.4"
   },
   "devDependencies": {
-    "@novnc/novnc": "1.6.0",
+    "@novnc/novnc": "1.7.0",
     "esbuild": "0.28.2"
   }
 }
