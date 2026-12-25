@@ -1,0 +1,10 @@
+#!/bin/sh
+# Starts put.gd and lets it save captures on this machine. A new put.gd has no place to put them and would ask.
+putgd --background &
+for _ in $(seq 100); do
+  revision=$(putgd-cli settings.get | grep -o '"observedRevision":"[^"]*"' | cut -d'"' -f4)
+  [ -n "$revision" ] && break
+  sleep 0.2
+done
+putgd-cli settings.patch "{\"expectedRevision\":\"$revision\",\"patch\":{\"archive\":{\"keepUploads\":true}}}"
+wait

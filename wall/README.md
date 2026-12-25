@@ -49,5 +49,5 @@ Once a machine joins the cluster, take it out of the list.
 
 ## Change it
 
-Commit the change, run `wall/build.sh`, put the printed version in `cluster.auto.tfvars`, and apply
+Commit the change, run `images/build.sh wall`, put the printed version in `cluster.auto.tfvars`, and apply
 `terraform/cluster`. The image is built and tested on `lab66` and stored in the lab's own registry.
