@@ -3,7 +3,7 @@
   "desktops": {
     "gnome": { "image": "gnome:9f03115e05fe", "package": "fedora45" },
     "kde": { "image": "kde:92924831f672", "package": "fedora45" },
-    "mint": { "image": "mint:a3b459c19c25", "package": "ubuntu24.04" }
+    "mint": { "image": "mint:b24c43a5f913", "package": "ubuntu24.04" }
   },
   "packages": {
     "fedora45": {

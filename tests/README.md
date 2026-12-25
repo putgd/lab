@@ -28,8 +28,8 @@ or use `putgd-cli`, so that it works for a package and for an AppImage.
 ## Which desktops and packages
 
 [lab.json](../lab.json) lists the desktops, which package each one installs, and how that package is built. So far
-those are GNOME and KDE Plasma on Fedora 45 with the RPM. An AppImage is not built here: GitHub's can be tested with
-`--putgd`.
+those are GNOME and KDE Plasma on Fedora 45 with the RPM, and Cinnamon on Linux Mint 22.3 with the Ubuntu 24.04 DEB.
+An AppImage is not built here: GitHub's can be tested with `--putgd`.
 
 ## Builds
 
@@ -42,7 +42,8 @@ are in `/var/lib/lab/build-cache` on each worker, so a worker's very first build
 - The same files are never built twice. The package from the first time is used again.
 - A build starts from the folder of the last good build, so only what changed since then is compiled.
 - Files that were compiled for another branch lately on the same worker come from `ccache`.
-- The AWS SDK and the Proton helper are made again only when put.gd's pinned versions or the build image change.
+- The AWS SDK, the Proton helper and ONNX Runtime (for Ubuntu 24.04) are made again only when put.gd's pinned versions
+  or the build image change.
 
 Packages built this way are named `dev/putgd:...` in the registry. They go after a week without use.
 
