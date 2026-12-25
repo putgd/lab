@@ -232,7 +232,6 @@ because a new server has new certificates. That is the price of one server inste
 ## Not proven yet
 
 - lab66's Wi-Fi and Bluetooth. CoreOS doesn't have their firmware. The lab uses the network cable, so this is fine.
-- Plasma under k3s. It works in plain Podman. GNOME runs under k3s, see part 2.
 
 ## Later parts
 
@@ -242,11 +241,15 @@ because a new server has new certificates. That is the price of one server inste
     [wall/README.md](../wall/README.md).
   - **An image registry**, on port 30500 of every machine. Anyone on the network can pull from it; pushing needs a
     password. Packages built from a working folder go after a week without use; all other tags stay.
-  - **The first desktop image**, GNOME on Fedora 45, see [images/README.md](../images/README.md). It asks for nothing.
-  - **Any version of put.gd.** A desktop installs the RPM or AppImage it is given when it starts: a release, or any
-    commit that GitHub has built packages for.
+  - **Nineteen desktops** since 2026-12-25: GNOME, KDE Plasma, Cinnamon, Budgie and Hyprland, on Fedora 44 and 45,
+    Ubuntu 24.04 and 26.04, Kubuntu, Mint, Debian 13, KDE neon, Aurora, Arch with Omarchy, and NixOS, with Wayland and
+    X11. See [images/README.md](../images/README.md). They ask for nothing.
+  - **Any version of put.gd.** A desktop installs the RPM, DEB, Arch package, Nix package or AppImage it is given when
+    it starts: a release, or any commit that GitHub has built packages for.
   - **Tests that pass or fail by themselves.** One command starts a fresh desktop, installs that put.gd, runs a script
-    and returns its result. The first is a smoke test, about 30 seconds long. See [tests/README.md](../tests/README.md).
+    and returns its result. The smoke test takes about 30 seconds. The parity test, about a minute, checks that a
+    container has what put.gd's checks used from the old machines: a GPU encoder, sound and a microphone, a tray,
+    notifications and a keyring, a second screen, logging out and in, and more. See [tests/README.md](../tests/README.md).
   - **Changes that are not on GitHub yet.** `lab test` in a put.gd worktree sends the files as they are, builds the
     Fedora RPM on the cluster and runs the smoke test with it. A build starts from the last one, so it only compiles
     what changed. Builds and desktops spread over the workers, and each worker keeps its own build cache. The command
@@ -257,9 +260,8 @@ because a new server has new certificates. That is the price of one server inste
     fields a test asks for into the cluster, with an AWS key that can read that secret and nothing else. Only the
     `desktops` namespace may ask. See [secrets.tf](../terraform/cluster/secrets.tf).
 
-  Still to do, in this order: Ubuntu 26.04 with GNOME and the DEB, starting tests by themselves for each new commit on
-  nightly, then Plasma and other distributions. Also put.gd's existing desktop checks on these containers, and k3s
-  upgrades.
+  Still to do: starting tests by themselves for each new commit on nightly, put.gd's own desktop checks on these
+  containers (part 4), and k3s upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list.
   - **aurora-amd is now `lab71`,** installed on 2026-12-24 after Patrick's go. It restarted into the stick before the
     planned one-time boot entry was set, and before the stick's checksum had been checked on that machine. The
@@ -278,7 +280,27 @@ because a new server has new certificates. That is the price of one server inste
     old system is gone, with the nightly's Aurora row and its saved Proton test session.
   - **d69 goes last.** It signs and publishes every put.gd update, and the manager thread says the nightly signing
     keys exist only there. Those jobs and keys need a new home before anyone touches it.
-- **Part 4, switching over:** run old and new checks side by side, then retire the VMs and desktop locks.
+- **Part 4, switching over:** run old and new checks side by side, then retire the VMs and desktop locks. On 2026-12-25
+  three short trials ran put.gd's own checks in these containers, on branches that were not pushed:
+
+  | Checks | Ran | Outcome |
+  | --- | --- | --- |
+  | Map recipes | about 60 runs on KDE, Mint, GNOME and Omarchy | most passed, and a deliberate break was caught |
+  | Install, update and login checks | 19 passed on Ubuntu, Fedora and KDE | a clean desktop takes seconds, a VM took minutes |
+  | Nightly check | 10 of its checks on Kubuntu, Aurora and Ubuntu | all 30 passed, with no assertion changed |
+
+  None of them found a bug in put.gd. The checks themselves mostly stay as they are. What changes is the layer that
+  started VMs, logged in over SSH and held desktop locks: a small one that talks to a container replaces it.
+
+  What a container can't do, and what to do instead:
+
+  - **The picture on a real monitor.** These screens are virtual, so nothing here tests a display cable or panel.
+  - **Changing the clock.** Containers share their machine's clock. put.gd needs a test setting for its update reminder.
+  - **Text consoles.** The one check that switches to one can run Sway without a screen instead.
+  - **Input through `/dev/uinput`,** which scrolling capture's test uses. It has to use the desktop's own remote
+    control, as the smoke test does.
+  - **Snap.** Kubuntu's Firefox is Mozilla's DEB here.
+  - **A second screen on Budgie with Wayland.** Its window manager crashes, see [images/README.md](../images/README.md).
 
 ## Sources
 
