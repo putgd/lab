@@ -151,7 +151,59 @@ class KdeInput:
         self.frame(self.ptr)
 
 
+class X11Input:
+    """Keyboard and mouse through XTEST, so Cinnamon's shortcuts and put.gd's grabs fire normally."""
+
+    def __init__(self):
+        self.x11 = ctypes.CDLL('libX11.so.6')
+        self.xtst = ctypes.CDLL('libXtst.so.6')
+        self.x11.XOpenDisplay.restype = ctypes.c_void_p
+        self.x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        self.x11.XSync.restype = ctypes.c_int
+        self.x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self.xtst.XTestQueryExtension.restype = ctypes.c_int
+        self.xtst.XTestQueryExtension.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ]
+        self.xtst.XTestFakeKeyEvent.restype = ctypes.c_int
+        self.xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        self.xtst.XTestFakeRelativeMotionEvent.restype = ctypes.c_int
+        self.xtst.XTestFakeRelativeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+        self.xtst.XTestFakeButtonEvent.restype = ctypes.c_int
+        self.xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        self.dpy = self.x11.XOpenDisplay(None)
+        if not self.dpy:
+            sys.exit('FAIL could not open X11 display')
+        ev, err, major, minor = ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        if not self.xtst.XTestQueryExtension(
+                self.dpy, ctypes.byref(ev), ctypes.byref(err), ctypes.byref(major), ctypes.byref(minor)):
+            sys.exit('FAIL XTEST extension unavailable')
+
+    def sync(self):
+        self.x11.XSync(self.dpy, 0)
+        time.sleep(0.04)
+
+    def chord(self, *keys):
+        for key in keys:
+            self.xtst.XTestFakeKeyEvent(self.dpy, key + 8, 1, 0)
+            self.sync()
+        for key in reversed(keys):
+            self.xtst.XTestFakeKeyEvent(self.dpy, key + 8, 0, 0)
+            self.sync()
+
+    def move(self, x, y):
+        self.xtst.XTestFakeRelativeMotionEvent(self.dpy, int(x), int(y), 0)
+        self.sync()
+
+    def button(self, down):
+        self.xtst.XTestFakeButtonEvent(self.dpy, 1, int(bool(down)), 0)
+        self.sync()
+
+
 def desktop_input():
+    if os.environ.get('XDG_SESSION_TYPE') == 'x11':
+        return X11Input()
     if 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'):
         return KdeInput()
     return GnomeInput()

@@ -1,0 +1,56 @@
+# Linux Mint 22.3 with a real Cinnamon login on X11 and no monitor. Its screen is on VNC port 5900.
+# Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
+# at /putgd, and lab-init installs it.
+FROM docker.io/linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369
+
+RUN set -e; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --allow-downgrades --no-install-recommends install \
+      base-files/zena ubuntu-system-adjustments \
+      systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session polkitd \
+      xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils x11-utils x11-xkb-utils \
+      xkb-data xfonts-base x11vnc xauth libxtst6 \
+      cinnamon mint-artwork mint-themes mint-y-icons mint-l-icons \
+      mint-info-cinnamon mintsystem mint-common \
+      nemo gnome-terminal xed fonts-ubuntu fonts-noto-color-emoji \
+      gnome-keyring libpam-gnome-keyring libsecret-tools \
+      xdg-desktop-portal xdg-desktop-portal-xapp xdg-desktop-portal-gtk \
+      xdg-user-dirs xdg-user-dirs-gtk dconf-cli \
+      locales libgl1-mesa-dri libegl-mesa0 libgbm1 libglx-mesa0 mesa-utils mesa-va-drivers vainfo \
+      pipewire wireplumber pipewire-pulse pipewire-bin gstreamer1.0-pipewire \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+      python3-gi gir1.2-glib-2.0 procps iproute2 fuse3 curl ca-certificates; \
+    apt-get clean
+
+COPY common/files/ /
+COPY gnome/files/etc/dconf/profile/user /etc/dconf/profile/user
+COPY gnome/files/etc/skel/ /etc/skel/
+COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
+COPY mint/files/ /
+
+RUN set -e; \
+    if id -nu 1000 >/dev/null 2>&1; then userdel -r "$(id -nu 1000)"; fi; \
+    useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    chmod -R go= /home/lab/.local; \
+    locale-gen en_US.UTF-8; \
+    ln -sf /etc/locale.conf /etc/default/locale; \
+    dconf update; \
+    systemctl set-default lab.target; \
+    systemctl add-wants lab.target lab-xorg.service lab-cinnamon@lab.service lab-vnc.service; \
+    systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service colord.service
+
+# Download what put.gd's package needs (including Recommends), but don't install it:
+# an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    [ ! -e /etc/apt/apt.conf.d/docker-clean ] || rm /etc/apt/apt.conf.d/docker-clean; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    deb=putgd-$PUTGD_VERSION-ubuntu24.04-x86_64.deb; \
+    curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"; \
+    rm "$deb"
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]

@@ -26,6 +26,11 @@ desktops = {
     image = "kubuntu:717a50a3c664"
     putgd = "putgd:26.1224.11720-nightly-ubuntu26.04"
   }
+  mint-deb = {
+    title = "Cinnamon on Linux Mint 22.3, DEB"
+    image = "mint:ef595a770d61"
+    putgd = "putgd:26.1224.11720-nightly-ubuntu24.04"
+  }
 }
 
 builders = {

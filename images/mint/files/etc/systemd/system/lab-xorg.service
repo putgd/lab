@@ -1,0 +1,8 @@
+[Unit]
+Description=Headless Xorg server on :0 with dummy video driver
+Before=lab-cinnamon@lab.service lab-vnc.service
+
+[Service]
+ExecStart=/usr/lib/xorg/Xorg :0 -config /etc/X11/xorg-lab.conf -noreset -nolisten tcp -logfile /var/log/Xorg.0.log
+Restart=always
+RestartSec=1
