@@ -50,13 +50,6 @@ function isPodReady(pod) {
   return statuses.length > 0 && statuses.every(c => c.ready);
 }
 
-function podFinishedAt(pod) {
-  const times = (pod.status?.containerStatuses ?? [])
-    .map(c => seconds(c.state?.terminated?.finishedAt))
-    .filter(t => t != null);
-  return times.length ? Math.max(...times) : seconds(pod.metadata?.creationTimestamp);
-}
-
 // Tracks container restart increments within a sliding 15-minute window so old restarts never cry wolf.
 export function trackRestarts(pods, state, now) {
   const alive = new Set();
@@ -98,7 +91,7 @@ export function trackRestarts(pods, state, now) {
   return state;
 }
 
-export function clusterStatus({ nodes = [], pods = [], stats = new Map(), restarts = new Map(), ok = false, lastOk = null, now = Date.now() / 1000 }) {
+export function clusterStatus({ nodes = [], pods = [], stats = new Map(), restarts = new Map(), ok = false, lastOk = null, failedTestsLastHour = 0, now = Date.now() / 1000 }) {
   const stale = !ok || lastOk == null || now - lastOk > STALE_SECONDS;
   if (stale) {
     return {
@@ -205,11 +198,6 @@ export function clusterStatus({ nodes = [], pods = [], stats = new Map(), restar
   const runPods = pods.filter(p => p.metadata?.namespace === 'runs');
   const activeTests = runPods.filter(p => p.metadata?.labels?.['lab.put.gd/run'] === 'desktop' && isActive(p));
   const activeBuilds = runPods.filter(p => p.metadata?.labels?.['lab.put.gd/run'] === 'build' && isActive(p));
-  const failedTestsLastHour = runPods.filter(p => {
-    if (p.metadata?.labels?.['lab.put.gd/run'] !== 'desktop' || p.status?.phase !== 'Failed') return false;
-    const finished = podFinishedAt(p);
-    return finished != null && now - finished <= 3600;
-  }).length;
 
   const workers = nodes
     .filter(n => !('node-role.kubernetes.io/control-plane' in (n.metadata?.labels ?? {})))

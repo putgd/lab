@@ -211,6 +211,7 @@ export class Cluster {
     this._status = clusterStatus({
       nodes: this.nodes, pods: this.pods, stats: this.stats, restarts: this.restarts,
       ok: this.ok, lastOk: this.lastOk, now,
+      failedTestsLastHour: this.history?.failedSince(now - 3600) ?? 0,
     });
   }
 
@@ -219,6 +220,7 @@ export class Cluster {
       return clusterStatus({
         nodes: this.nodes, pods: this.pods, stats: this.stats, restarts: this.restarts,
         ok: this.ok, lastOk: this.lastOk, now,
+      failedTestsLastHour: this.history?.failedSince(now - 3600) ?? 0,
       });
     }
     return this._status;

@@ -127,7 +127,7 @@ test('cluster status reports all good and ignores failed tests, busy builds, nor
     clusterPod('gpu-1', 'gpu', { created: now - 7200, restarts: 4, finishedAt: now - 3600 }), // old restarts (>15m ago)
   ];
   const restarts = trackRestarts(pods, new Map(), now);
-  const s = clusterStatus({ nodes, pods, stats, restarts, ok: true, lastOk: now - 2, now });
+  const s = clusterStatus({ nodes, pods, stats, restarts, ok: true, lastOk: now - 2, now, failedTestsLastHour: 1 });
   assert.equal(s.state, 'good');
   assert.deepEqual(s.problems, []);
   assert.equal(s.failedTestsLastHour, 1);
@@ -248,8 +248,9 @@ test('cluster status caps at three worst problems and flags stale or unreachable
   assert.equal(down.age, 10);
 });
 
-const testRunPod = (uid, { image = 'localhost:30500/gnome:tag1', putgd = 'localhost:30500/putgd:p1', phase = 'Succeeded', nodeName = 'lab71', startedAt, finishedAt } = {}) => ({
-  metadata: { uid, name: `test-${uid}`, namespace: 'runs', labels: { 'lab.put.gd/run': 'desktop' }, creationTimestamp: iso(startedAt) },
+const testRunPod = (uid, { image = 'localhost:30500/gnome:tag1', putgd = 'localhost:30500/putgd:p1', phase = 'Succeeded', nodeName = 'lab71', startedAt, finishedAt, owner = 'Job', deleted } = {}) => ({
+  metadata: { uid, name: `test-${uid}`, namespace: 'runs', ownerReferences: [{ kind: owner }],
+    ...(deleted ? { deletionTimestamp: iso(deleted), deletionGracePeriodSeconds: 30 } : {}), labels: { 'lab.put.gd/run': 'desktop' }, creationTimestamp: iso(startedAt) },
   spec: {
     nodeName,
     containers: [{ name: 'desktop', image }],
@@ -290,6 +291,19 @@ test('run history counts each run once across a restart, keeps runs from downtim
   assert.deepEqual(stats.byTag.get('gnome:tag1').d30, { total: 2, passed: 1, failed: 1 });
   assert.deepEqual(stats.byTag.get('putgd:p1').d30, { total: 1, passed: 1, failed: 0 });
   assert.deepEqual(stats.byTag.get('dev/putgd:abc-fedora45').d30, { total: 1, passed: 0, failed: 1 });
+});
+
+test('only finished test jobs count, not a desktop opened by hand or a test somebody stopped', () => {
+  const now = 1_770_000_000;
+  const history = new RunHistory(null, now);
+  history.recordPods([
+    testRunPod('by-hand', { startedAt: now - 60, finishedAt: now - 5, owner: 'ReplicaSet' }),
+    testRunPod('stopped', { startedAt: now - 60, finishedAt: now - 8, phase: 'Failed', deleted: now - 10 + 30 }),
+    testRunPod('removed-after', { startedAt: now - 60, finishedAt: now - 20, phase: 'Failed', deleted: now - 10 + 30 }),
+    testRunPod('old-fail', { startedAt: now - 7300, finishedAt: now - 7200, phase: 'Failed' }),
+  ], now);
+  assert.deepEqual(history.records.map(r => r.uid), ['removed-after', 'old-fail']);
+  assert.equal(history.failedSince(now - 3600), 1);
 });
 
 test('a broken half-written last line does not break run history', t => {

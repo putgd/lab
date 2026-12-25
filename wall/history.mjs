@@ -31,6 +31,8 @@ export function podRunRecord(pod, now = Date.now() / 1000) {
   if (phase !== 'Succeeded' && phase !== 'Failed') return null;
   const kind = pod.metadata?.labels?.['lab.put.gd/run'];
   if (kind === 'build') return null;
+  // `./lab test` runs a Job. A desktop somebody opened by hand is not a test.
+  if (!pod.metadata?.ownerReferences?.some(owner => owner.kind === 'Job')) return null;
 
   const container = (pod.spec?.containers ?? []).find(c => parseLocalRef(c.image)) ?? pod.spec?.containers?.[0];
   const imageRef = parseLocalRef(container?.image);
@@ -47,6 +49,9 @@ export function podRunRecord(pod, now = Date.now() / 1000) {
   const term = cs?.state?.terminated ?? cs?.lastState?.terminated;
   const start = seconds(term?.startedAt) ?? seconds(pod.status?.startTime) ?? seconds(pod.metadata?.creationTimestamp) ?? now;
   const end = seconds(term?.finishedAt) ?? now;
+  // A test somebody stopped neither passed nor failed. deletionTimestamp is the request plus the grace period.
+  const deleted = seconds(pod.metadata?.deletionTimestamp);
+  if (deleted != null && end >= deleted - (pod.metadata?.deletionGracePeriodSeconds ?? 0)) return null;
   return {
     uid,
     image: imageRef?.ref ?? null,
@@ -185,6 +190,8 @@ export class RunHistory {
       }
     }
   }
+
+  failedSince(time) { return this.records.filter(r => !r.passed && r.end >= time).length; }
 
   stats(now = Date.now() / 1000) {
     const emptyWindow = () => ({ total: 0, passed: 0, failed: 0 });
