@@ -214,7 +214,8 @@ def check_tray():
         return False, 'IsStatusNotifierHostRegistered is False'
     items = dbus_prop(bus, *w, 'RegisteredStatusNotifierItems')
     for item in items:
-        dest, path = (item.split('/', 1)[0], '/' + item.split('/', 1)[1]) if '/' in item else (item, '/StatusNotifierItem')
+        # Ubuntu 24.04's AppIndicator extension formats entries as ":1.75@/StatusNotifierItem".
+        dest, path = (item.split('/', 1)[0].rstrip('@'), '/' + item.split('/', 1)[1]) if '/' in item else (item, '/StatusNotifierItem')
         try:
             sni_id = str(dbus_prop(bus, dest, path, 'org.kde.StatusNotifierItem', 'Id'))
             title = str(dbus_prop(bus, dest, path, 'org.kde.StatusNotifierItem', 'Title'))
