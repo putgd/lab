@@ -52,7 +52,8 @@ RUN set -e; \
     systemctl add-wants lab.target lab-budgie@lab.service; \
     systemctl --global enable lab-vnc.service; \
     systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
-      rtkit-daemon.service colord.service tpm-udev.path tpm-udev.service
+      rtkit-daemon.service colord.service bluetooth.service netplan-configure.service \
+      tpm-udev.path tpm-udev.service
 
 # Download what put.gd's package needs (including Recommends), but don't install it:
 # an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
