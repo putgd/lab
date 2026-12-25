@@ -1,12 +1,13 @@
 {
   "registry": "192.168.68.72:30500",
   "desktops": {
-    "gnome": { "image": "gnome:a7a0d9e7725c", "package": "fedora45" },
+    "gnome": { "image": "gnome:efd02f613354", "package": "fedora45" },
     "kde": { "image": "kde:734d71631182", "package": "fedora45" },
     "ubuntu": { "image": "ubuntu:da8266047531", "package": "ubuntu26.04" },
     "kubuntu": { "image": "kubuntu:33eb3b105c45", "package": "ubuntu26.04" },
     "mint": { "image": "mint:ef595a770d61", "package": "ubuntu24.04" },
-    "aurora": { "image": "aurora:04ed6eaee5b9", "package": "appimage" }
+    "aurora": { "image": "aurora:04ed6eaee5b9", "package": "appimage" },
+    "omarchy": { "image": "omarchy:80ea8d314b3e", "package": "archlinux" }
   },
   "packages": {
     "fedora45": {
