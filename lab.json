@@ -19,7 +19,7 @@
     "budgie-ubuntu": { "image": "budgie-ubuntu:3a65d84344de", "package": "ubuntu26.04" },
     "budgie-x11": { "image": "budgie-x11:23b21de5dd4e", "package": "ubuntu24.04" },
     "nixos-plasma": { "image": "nixos:42f5631e73dc", "package": "nix" },
-    "nixos-hyprland": { "image": "nixos:2563d7b2e084", "package": "nix", "checks": "nixos-hyprland-wayland" }
+    "nixos-hyprland": { "image": "nixos:b32295b45a3f", "package": "nix", "checks": "nixos-hyprland-wayland" }
   },
   "nightly": [
     ["ubuntu", "ubuntu26.04"],
