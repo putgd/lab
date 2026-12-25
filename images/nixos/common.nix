@@ -179,6 +179,11 @@ in
     [Service]
     Environment=PATH=/home/lab/.local/bin:/home/lab/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/run/wrappers/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin PYTHONUNBUFFERED=1
   '';
+  systemd.units."lab-network-files.service".text = (builtins.readFile ./common/etc/systemd/system/lab-network-files.service) + ''
+
+    [Service]
+    Environment=PATH=/run/current-system/sw/bin
+  '';
   environment.etc."xdg/autostart/putgd-lab.desktop".source = ./common/etc/xdg/autostart/putgd-lab.desktop;
 
   # Wait until the desktop owns the StatusNotifier tray host so put.gd starts quietly in the tray

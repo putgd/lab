@@ -77,6 +77,7 @@
       ExecStartPre=${pkgs.glib.bin}/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop "" "['yes']"
       ExecStart=${pkgs.kdePackages.krfb}/bin/krfb --nodialog
       ExecStartPost=${pkgs.coreutils}/bin/timeout 3 ${pkgs.bash}/bin/sh -c "until ${pkgs.pipewire}/bin/pw-cli ls Node | ${pkgs.gnugrep}/bin/grep -q 'krfb'; do sleep 0.2; done"
+      TimeoutStopSec=5
       Restart=always
       RestartSec=1
     '';
@@ -96,6 +97,7 @@
       ExecStartPre=${pkgs.bash}/bin/sh -c "until ${pkgs.pipewire}/bin/pw-cli ls Node | ${pkgs.gnugrep}/bin/grep -q 'krfb'; do sleep 0.2; done"
       ExecStart=${pkgs.x11vnc}/bin/x11vnc -reflect 127.0.0.1:5901 -rfbport 5900 -shared -forever -nopw -quiet
       ExecStartPost=/usr/local/bin/lab-vnc-check
+      TimeoutStopSec=5
       Restart=always
       RestartSec=1
     '';
