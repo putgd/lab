@@ -1,0 +1,19 @@
+[Unit]
+Description=Headless KDE Plasma X11 session for %i
+Requires=lab-xorg.service
+After=lab-xorg.service systemd-user-sessions.service dbus.service
+
+[Service]
+User=%i
+PAMName=lab-plasma
+Environment=DISPLAY=:0
+Environment=XDG_SESSION_TYPE=x11
+Environment=XDG_SESSION_CLASS=user
+Environment=XDG_SESSION_DESKTOP=KDE
+Environment=XDG_CURRENT_DESKTOP=KDE
+Environment=DESKTOP_SESSION=plasmax11
+Environment=USER=%i
+ExecStartPre=/bin/sh -c "until [ -S /tmp/.X11-unix/X0 ]; do sleep 0.1; done"
+ExecStart=/usr/bin/startplasma-x11
+Restart=always
+RestartSec=1
