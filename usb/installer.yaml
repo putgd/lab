@@ -1,0 +1,2 @@
+# The installer only runs by itself when it finds a settings file. pick.sh adds the one that names a disk.
+architecture: x86_64

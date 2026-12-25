@@ -1,0 +1,64 @@
+# What a machine is: applied once, on its first boot.
+variant: fcos
+version: 1.5.0
+passwd:
+  users:
+    - name: core
+      ssh_authorized_keys: ["${ssh_key}"]
+storage:
+  files:
+    - path: /etc/hostname
+      mode: 0644
+      contents:
+        inline: ${name}
+    - path: /etc/ssh/ssh_host_ed25519_key
+      mode: 0600
+      contents:
+        inline: ${jsonencode(host_key)}
+    - path: /usr/local/bin/k3s
+      mode: 0755
+      contents:
+        source: ${k3s_url}
+        verification:
+          hash: sha256-${k3s_sha256}
+    - path: /etc/rancher/k3s/config.yaml
+      mode: 0600
+      contents:
+        inline: ${jsonencode(k3s_config)}
+    - path: /etc/zincati/config.d/55-updates-strategy.toml
+      mode: 0644
+      contents:
+        inline: |
+          [updates]
+          strategy = "periodic"
+          [[updates.periodic.window]]
+          days = [ "${update_day}" ]
+          start_time = "20:00"
+          length_minutes = 120
+systemd:
+  units:
+    # k3s's own service file, without its installer's extras.
+    - name: k3s.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Lightweight Kubernetes (${role})
+        Documentation=https://k3s.io
+        After=network-online.target
+        Wants=network-online.target
+
+        [Service]
+        Type=notify
+        ExecStart=/usr/local/bin/k3s ${role}
+        KillMode=process
+        Delegate=yes
+        LimitNOFILE=1048576
+        LimitNPROC=infinity
+        LimitCORE=infinity
+        TasksMax=infinity
+        TimeoutStartSec=0
+        Restart=always
+        RestartSec=5s
+
+        [Install]
+        WantedBy=multi-user.target

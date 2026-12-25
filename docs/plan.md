@@ -1,6 +1,7 @@
 # Lab plan, part 1: from two old installs to a k3s cluster
 
-Status: draft, 2026-12-24. Only the state bucket exists. No machine has been changed.
+Status: draft, 2026-12-24. The state bucket exists and the USB installer has passed its
+rehearsal in virtual machines. No real machine has been changed.
 
 This part ends with one USB stick that installs k72 as the k3s server and nixos66 as the first worker, with
 everything described in this repository. What runs on the cluster comes in part 2.
@@ -54,11 +55,11 @@ Terraform ──> one config per machine ──> USB image ──> k72 installs 
 ```
 terraform/
   state/       the private bucket that holds Terraform's state (exists)
-  machines/    machine list, tokens, host keys, and the config each machine boots with
+  machines/    machine list, tokens, host keys, and the config each machine boots with (written)
   cluster/     what runs on Kubernetes (part 2)
 usb/
-  build.sh     runs the official CoreOS tool to make the image
-  pick.sh      runs on the stick: which machine is this?
+  build.sh     runs the official CoreOS tool to make the image (written)
+  pick.sh      runs on the stick: which machine is this? (written)
 docs/
 ```
 
@@ -77,7 +78,7 @@ shouldn't be able to touch another.
 
 ### What a machine's config contains
 
-A draft of this compiles for both machines with Terraform 1.17.3. The main parts:
+The whole file is [machine.bu](../terraform/machines/machine.bu). The main parts:
 
 ```yaml
 variant: fcos
@@ -98,7 +99,7 @@ systemd:
 ```
 
 It also sets the machine's name, SSH key, SSH host key and update window. Adding a machine later means one more
-entry in the machine list.
+entry in the [machine list](../terraform/machines/lab.auto.tfvars).
 
 - **Server:** jobs are kept off it with the standard control-plane taint. Traefik and k3s's load balancer are off,
   because nothing here serves web traffic.
@@ -120,6 +121,8 @@ This repository is public, so these never go in it:
   bucket with Terraform's built-in locking.
 - **The USB image and the stick.** They contain the same secrets. The image is built in an ignored folder. Erase the
   stick when both machines are up.
+- **Network card addresses.** Not secret, but nobody else needs them. They are in `macs.auto.tfvars` on the
+  workstation. `ip link` on a machine shows its address if the file is lost.
 - **The cluster login (kubeconfig).** It is copied once from k72 over SSH to the workstation.
 
 Pull requests from the public must never run on this cluster. GitHub's own runners keep that job.
@@ -138,7 +141,7 @@ One stick does both machines.
 5. Otherwise it erases the disk, installs, and reboots into the new system.
 6. First boot downloads k3s, checks it and starts it. k72 becomes the server; nixos66 joins it.
 
-`pick.sh` is the only custom logic in the install, about 15 lines. It uses a documented hook of the CoreOS
+`pick.sh` is the only custom logic in the install, about 30 lines with its comments. It uses a documented hook of the CoreOS
 installer (`--pre-install`).
 
 ### Making it
@@ -171,12 +174,12 @@ nixos66 without asking. nixos66 starts from its own disk first, but the stick is
 
 Patrick gives the go for each machine separately. Not yet: other work is still wrapping up.
 
-- [ ] **VM master images.** The put.gd manager thread is comparing checksums across the lab and making the missing
-      copies. The rule is two other verified copies of each. By file size, everything on k72 and nixos66 exists
-      elsewhere except `debian13-cloud-9027`, which looks like a stock Debian download.
+- [ ] **VM master images.** The put.gd manager thread compared checksums; the rule is two other verified copies of
+      each. k72: complete. nixos66: `map-debian13`, `fg27-9027` and `ug27-9027` had one other copy, and second ones
+      are being made. Wait for its word before erasing nixos66.
 - [ ] **Unsaved work.** The manager thread reports it saved both machines' evidence and recordings to d69, in
-      `~/archives/from-builders-20261225`, and is still copying k72's uncommitted edits and unpushed branches. Check
-      that archive before erasing.
+      `~/archives/from-builders-20261225`, and k72's uncommitted edits and unpushed branches too. Check that archive
+      before erasing.
 - [ ] **Nightly checks.** Patrick has agreed that they may break. When k72 goes, the Kubuntu row and the weekly
       stress run stop. When nixos66 goes, the NixOS rows stop. Take those rows out of the nightly at that moment, not
       before.
@@ -188,13 +191,17 @@ Patrick gives the go for each machine separately. Not yet: other work is still w
 
 1. **State bucket.** Done: `terraform/state`.
 2. **Machine configs and USB image.** Write the code for `terraform/machines` and `usb/`.
-3. **Rehearse in virtual machines.** Boot the exact image in two throwaway VMs on f44 or aurora-amd, not on d69,
-   with their network cards added to a test copy of the machine list. This is the only use of VMs in the new lab. It
-   must show:
-   - an unknown machine is refused and its disk is untouched
-   - the server installs with no key pressed, and the worker joins
-   - a second boot from the stick doesn't reinstall
-   - both machines come back after a reboot
+3. **Rehearse in virtual machines.** Done on 2026-12-24, on f44, with three throwaway VMs and the same code:
+
+   | Check | Result |
+   | --- | --- |
+   | A machine that isn't in the list | refused with a message; its disk was byte for byte the same afterwards |
+   | Server and worker | both installed with no key pressed |
+   | Stick left in after the install | refused on the second boot, no reinstall |
+   | First boot without the stick | both nodes ready after about a minute, SSH host keys as expected |
+   | Six test jobs | all ran on the worker, none on the server; cluster DNS, internet and the API answered |
+   | Restart of both machines at once | both came back, and six more jobs ran |
+
 4. **k72.** Finish its checklist, then install.
 5. **nixos66.** Finish its checklist, then install.
 6. **Prove it.** Run a test job. It must land on nixos66 and not on k72. Then open the GPU from a container on nixos66.
@@ -204,10 +211,7 @@ because a new server has new certificates. That is the price of one server inste
 
 ## Not proven yet
 
-- The whole USB flow. The machine configs compile, but no image has been built or booted.
-- Whether the installer starts by itself when only `pick.sh` chooses the disk. Its documentation suggests it needs
-  one installer config file present as well. The rehearsal settles it.
-- CoreOS on the real hardware, GPUs included.
+- CoreOS on the real hardware: the firmware's boot order, the network cards and the GPUs.
 - Desktop containers under k3s. GNOME and Plasma work in plain Podman, with systemd and the GPU. Kubernetes handles
   both differently, and part 2 starts there.
 

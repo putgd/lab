@@ -13,3 +13,6 @@ crash.*.log
 
 # Cluster logins
 kubeconfig*
+
+# Network card addresses: this repository is public
+macs.auto.tfvars

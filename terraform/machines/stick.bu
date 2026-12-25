@@ -1,0 +1,18 @@
+# What the USB stick carries: for each machine, the installer's settings and the machine's own config.
+# usb/pick.sh chooses between them.
+variant: fcos
+version: 1.5.0
+storage:
+  files:
+%{ for card, m in machines ~}
+    - path: /etc/lab/${card}.yaml
+      mode: 0600
+      contents:
+        inline: |
+          dest-device: ${m.disk}
+          ignition-file: /etc/lab/${card}.ign
+    - path: /etc/lab/${card}.ign
+      mode: 0600
+      contents:
+        inline: ${jsonencode(m.config)}
+%{ endfor ~}
