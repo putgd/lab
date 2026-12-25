@@ -437,6 +437,7 @@ def check_two_screens():
                 ['hyprctl', 'eval', 'hl.monitor({ output = "PARITY2", mode = "1280x800@60", position = "1920x0", scale = 1 })'],
                 check=True, env=henv, timeout=10,
             )
+            time.sleep(1.5)
         elif IS_BUDGIE:
             subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--pos', '0,0',
                             '--output', 'HEADLESS-2', '--on', '--custom-mode', '1280x800', '--pos', '1920,0'],
