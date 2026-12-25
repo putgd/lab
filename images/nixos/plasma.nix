@@ -1,6 +1,8 @@
 # NixOS 26.11 KDE Plasma 6 Wayland headless desktop.
-{ lib, pkgs, ... }:
+{ lib, pkgs, krfbWholeScreen, ... }:
 {
+  # What this adds to krfb is explained in the file itself.
+  _module.args.krfbWholeScreen = pkgs.runCommandCC "krfb-whole-screen.so" { } "cc -shared -fPIC -O2 -o $out ${./krfb-whole-screen.c}";
   services.desktopManager.plasma6 = {
     enable = true;
     enableQt5Integration = false;
@@ -75,7 +77,7 @@
       [Service]
       ExecStartPre=${pkgs.glib.bin}/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop org.kde.krfb "['yes']"
       ExecStartPre=${pkgs.glib.bin}/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop "" "['yes']"
-      ExecStart=${pkgs.kdePackages.krfb}/bin/krfb --nodialog
+      ExecStart=${pkgs.coreutils}/bin/env LD_PRELOAD=${krfbWholeScreen} ${pkgs.kdePackages.krfb}/bin/krfb --nodialog
       ExecStartPost=${pkgs.coreutils}/bin/timeout 3 ${pkgs.bash}/bin/sh -c "until ${pkgs.pipewire}/bin/pw-cli ls Node | ${pkgs.gnugrep}/bin/grep -q 'krfb'; do sleep 0.2; done"
       TimeoutStopSec=5
       Restart=always

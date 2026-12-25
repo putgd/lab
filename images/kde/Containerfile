@@ -1,5 +1,10 @@
 # Fedora with a real KDE Plasma Wayland login and no monitor. Its screen is on VNC port 5900. Nothing in it waits for a person.
 # put.gd isn't in it: a pod mounts the package it wants to test at /putgd, and lab-init installs it.
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS krfb-fix
+RUN apk add --no-cache gcc musl-dev
+COPY kde/krfb-whole-screen.c /
+RUN gcc -shared -fPIC -O2 -nostdlib -o /krfb-whole-screen.so /krfb-whole-screen.c
+
 FROM registry.fedoraproject.org/fedora:45
 
 RUN dnf -y --setopt=install_weak_deps=False install \
@@ -27,6 +32,7 @@ RUN rpm --import https://dl.google.com/linux/linux_signing_key.pub \
 
 COPY common/files/ /
 COPY kde/files/ /
+COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
 RUN useradd --create-home --uid 1000 lab \
     && chmod -R go= /home/lab/.local \
     && systemctl set-default lab.target \

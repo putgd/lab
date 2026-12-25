@@ -1,6 +1,11 @@
 # Kubuntu 26.04 with a real KDE Plasma Wayland login and no monitor. Its screen is on VNC port 5900.
 # Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
 # at /putgd, and lab-init installs it.
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS krfb-fix
+RUN apk add --no-cache gcc musl-dev
+COPY kde/krfb-whole-screen.c /
+RUN gcc -shared -fPIC -O2 -nostdlib -o /krfb-whole-screen.so /krfb-whole-screen.c
+
 FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
 
 # Kubuntu's desktop packages, taken from kubuntu-desktop (26.04 has no kubuntu-desktop-minimal),
@@ -72,6 +77,7 @@ RUN set -e; \
 
 COPY common/files/ /
 COPY kde/files/ /
+COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
 COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
 COPY kubuntu/files/ /
 

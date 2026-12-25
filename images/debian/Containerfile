@@ -1,6 +1,11 @@
 # Debian 13 with a real KDE Plasma Wayland login and no monitor. Its screen is on VNC port 5900.
 # Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
 # at /putgd, and lab-init installs it.
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS krfb-fix
+RUN apk add --no-cache gcc musl-dev
+COPY kde/krfb-whole-screen.c /
+RUN gcc -shared -fPIC -O2 -nostdlib -o /krfb-whole-screen.so /krfb-whole-screen.c
+
 FROM debian:13@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
 
 # Debian's installer KDE desktop (task-kde-desktop -> kde-standard -> kde-plasma-desktop, plus
@@ -49,6 +54,7 @@ RUN set -e; \
 
 COPY common/files/ /
 COPY kde/files/ /
+COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
 COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
 COPY debian/files/ /
 

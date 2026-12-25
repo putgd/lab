@@ -3,6 +3,11 @@
 # put.gd isn't in it: a pod mounts the AppImage it wants to test at /putgd, and lab-init installs it.
 #
 # Base image: ghcr.io/ublue-os/aurora:stable, version 45.20261222.1 (Fedora 45, Plasma and KWin 6.8.4).
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS krfb-fix
+RUN apk add --no-cache gcc musl-dev
+COPY kde/krfb-whole-screen.c /
+RUN gcc -shared -fPIC -O2 -nostdlib -o /krfb-whole-screen.so /krfb-whole-screen.c
+
 FROM ghcr.io/ublue-os/aurora:stable@sha256:2efe6af6acf1821d2f7d77f5e369c34f31754bf9213aa6e7300e4807caa063a4
 
 # Packages added on top of Aurora (not shipped by Aurora itself):
@@ -46,6 +51,7 @@ RUN set -e; \
 
 COPY common/files/ /
 COPY kde/files/ /
+COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
 
 # /home links to /var/home and /var starts nearly empty in this bootc image, so create /var/home
 # and /var/log before creating user lab or running lab-init.

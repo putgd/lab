@@ -3,6 +3,11 @@
 # put.gd isn't in it: a pod mounts the AppImage it wants to test at /putgd, and lab-init installs it.
 # Pass BASE=... to images/build.sh to build neon-unstable from the same Containerfile.
 ARG BASE=invent-registry.kde.org/neon/docker-images/plasma:user@sha256:4f7fe31fa7f26bed4ed7ac6ac492638b1a6fb3dd975fc42cee0a0ac057cc8272
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS krfb-fix
+RUN apk add --no-cache gcc musl-dev
+COPY kde/krfb-whole-screen.c /
+RUN gcc -shared -fPIC -O2 -nostdlib -o /krfb-whole-screen.so /krfb-whole-screen.c
+
 FROM ${BASE}
 
 # The upstream neon image runs as user "neon" with DISPLAY/HOME/XDG_RUNTIME_DIR preset for a bare
@@ -32,6 +37,7 @@ RUN set -e; \
 
 COPY common/files/ /
 COPY kde/files/ /
+COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
 COPY neon/files/ /
 
 RUN set -e; \

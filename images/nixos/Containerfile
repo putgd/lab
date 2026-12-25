@@ -8,6 +8,7 @@ ARG DESKTOP=plasma
 COPY nixos/ /src/
 COPY common/files/ /src/common/
 COPY kde/files/ /src/kde/
+COPY kde/krfb-whole-screen.c /src/
 
 # Assemble the rootfs directly from the NixOS toplevel and closureInfo instead of packing and
 # unpacking an 8 GB tarball, then garbage-collect the builder's /nix/store to keep the stage small.

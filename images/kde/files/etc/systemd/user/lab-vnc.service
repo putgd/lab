@@ -8,7 +8,8 @@ StartLimitIntervalSec=0
 # Pre-authorize krfb in KDE's portal permission store so it shares the screen without a dialog.
 ExecStartPre=/usr/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop org.kde.krfb "['yes']"
 ExecStartPre=/usr/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop "" "['yes']"
-ExecStart=/usr/bin/krfb --nodialog
+# What this adds to krfb is explained in images/kde/krfb-whole-screen.c.
+ExecStart=/usr/bin/env LD_PRELOAD=/usr/local/lib/krfb-whole-screen.so /usr/bin/krfb --nodialog
 # krfb misses the portal's answer when it comes fast, about one start in three, and then never shows a picture.
 # Start it again when it has no stream of the screen.
 ExecStartPost=/usr/bin/timeout 3 sh -c "until pw-cli ls Node | grep -q '\"krfb\"'; do sleep 0.2; done"
