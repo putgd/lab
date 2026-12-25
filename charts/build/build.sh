@@ -77,16 +77,20 @@ fi
 
 step "Compiling"
 ccache --zero-stats > /dev/null
+fast=()
+# Compress quickly: this package only travels across the lab.
+case $FORMAT in
+  RPM) echo '%_binary_payload w1T0.zstdio' > ~/.rpmmacros ;;
+  DEB) fast=(-DCPACK_DEBIAN_COMPRESSION_TYPE=zstd -DCPACK_THREADS=0) ;;
+esac
 # shellcheck disable=SC2086 # several options
 cmake --preset release -DPUTGD_OCR=ON -DBUILD_TESTING=OFF -DPUTGD_LAB_FIXTURE=OFF -DPUTGD_PHYSICAL_BENCHMARKS=OFF \
-  -DPUTGD_RELEASE_TAG= -DPUTGD_BUNDLE_PROTON=ON -DCMAKE_INSTALL_PREFIX=/usr -DPUTGD_PACKAGE_TARGET="$PACKAGE" $OPTIONS \
-  "${extra_cmake[@]}"
+  -DPUTGD_RELEASE_TAG= -DPUTGD_BUNDLE_PROTON=ON -DCMAKE_INSTALL_PREFIX=/usr -DPUTGD_PACKAGE_TARGET="$PACKAGE" \
+  "${fast[@]}" $OPTIONS "${extra_cmake[@]}"
 cmake --build --preset release --parallel "$(nproc)"
 ccache --show-stats
 
 step "Packaging"
-# Compress quickly: this package only travels across the lab.
-[ "$FORMAT" != RPM ] || echo '%_binary_payload w1T0.zstdio' > ~/.rpmmacros
 drop build/release-packages
 python3 tools/releases/native.py --build build/release --format "$FORMAT" --output "$src/build/release-packages" \
   --proton-manifest build/dependencies/proton-runtime/manifest.json --require-proton "${extra_native[@]}" \
