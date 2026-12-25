@@ -9,7 +9,7 @@ RUN set -e; \
       systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session polkitd \
       xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils x11-utils x11-xkb-utils \
       xkb-data xfonts-base x11vnc xauth libxtst6 \
-      cinnamon mint-artwork mint-themes mint-y-icons mint-l-icons mint-backgrounds-zena \
+      cinnamon mint-artwork mint-themes mint-y-icons mint-l-icons \
       mint-info-cinnamon mintsystem mint-common \
       nemo gnome-terminal xed fonts-ubuntu fonts-noto-color-emoji \
       gnome-keyring libpam-gnome-keyring libsecret-tools \
