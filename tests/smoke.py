@@ -71,11 +71,11 @@ class KdeInput:
     CAP_POINTER, CAP_KEYBOARD, CAP_BUTTON = 1, 4, 32
 
     def __init__(self):
-        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-        reply, fds = bus.call_with_unix_fd_list_sync(
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        reply, fds = self.bus.call_with_unix_fd_list_sync(
             'org.kde.KWin', '/org/kde/KWin/EIS/RemoteDesktop', 'org.kde.KWin.EIS.RemoteDesktop', 'connectToEIS',
             GLib.Variant('(i)', (7,)), GLib.VariantType('(hi)'), 0, -1, None, None)
-        fd = fds.get(reply.unpack()[0])
+        fd = os.dup(fds.get(reply.unpack()[0]))
         self.lib = lib = ctypes.CDLL('libei.so.1')
         for name, restype, argtypes in [
             ('ei_new_sender', ctypes.c_void_p, [ctypes.c_void_p]),

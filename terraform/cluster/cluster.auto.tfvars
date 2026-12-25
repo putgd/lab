@@ -11,6 +11,11 @@ desktops = {
     image = "gnome:9f03115e05fe"
     putgd = "putgd:26.1224.11720-nightly-appimage"
   }
+  kde-rpm = {
+    title = "KDE Plasma on Fedora 45, RPM"
+    image = "kde:92924831f672"
+    putgd = "putgd:26.1224.11720-nightly-fedora45"
+  }
 }
 
 builders = {
