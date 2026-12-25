@@ -13,7 +13,7 @@ ENV HOME=/root
 
 RUN set -e; \
     DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update; \
-    DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -y --no-install-recommends install \
+    DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -y --allow-downgrades --no-install-recommends install \
       systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session dbus-x11 polkitd locales \
       xdg-desktop-portal-kde xdg-desktop-portal-gtk xdg-user-dirs xdg-utils desktop-file-utils \
       plasma-pa fonts-noto-color-emoji \
