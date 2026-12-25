@@ -280,6 +280,11 @@ because a new server has new certificates. That is the price of one server inste
     old system is gone, with the nightly's Aurora row and its saved Proton test session.
   - **d69 goes last.** It signs and publishes every put.gd update, and the manager thread says the nightly signing
     keys exist only there. Those jobs and keys need a new home before anyone touches it.
+- **Parity check, 2026-12-25:** the smoke test and the ten checks in `tests/parity.py` ran on all 19 desktops, on both
+  machines. 75 of the 76 runs passed. Budgie on Ubuntu failed on `lab66`, because its window manager crashes when a
+  second screen is added. The whole set takes about seven minutes per machine.
+- **Still to do for the disks:** nothing removes old image layers from `lab66`'s build storage yet. A night of rebuilds
+  filled its disk to 80 percent.
 - **Part 4, switching over:** run old and new checks side by side, then retire the VMs and desktop locks. On 2026-12-25
   three short trials ran put.gd's own checks in these containers, on branches that were not pushed:
 
