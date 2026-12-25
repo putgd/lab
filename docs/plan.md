@@ -254,7 +254,9 @@ because a new server has new certificates. That is the price of one server inste
     from the stick before Patrick says yes.
   - Checked on 2026-12-24: its unsaved code is old test copies for issues that are closed. The `fg27-9027` and
     `ug27-9027` images are Fedora 44 and Ubuntu 26.04 desktops for the old VM tests; f44 has a copy of each. Patrick
-    doesn't need either kept there. `~/work/map-suite` was still in use that day, so look again first.
+    doesn't need either kept there. The results and
+    scripts of its `~/work/map-suite` (map tests) are saved on f44 in
+    `~/archives/aurora-amd-map-suite-20261224.tar.zst`. The folder was in use that day, so look for newer files first.
   - Erasing it ends the nightly's Aurora row and its saved Proton test session.
   - Its network link runs at 100 Mbit. Its card offers gigabit and the other end offers only 10 and 100, so check
     the cable first, then the switch or router port.
