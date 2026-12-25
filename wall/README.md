@@ -9,11 +9,14 @@ kubectl --context lab -n wall get secret wall -o jsonpath='{.data.password}' | b
 
 | Page | Shows |
 | --- | --- |
-| Desktops | every VNC screen in the lab: test pods, the old build machines, and the VMs running on those |
+| Desktops | a one-line cluster summary and every VNC screen in the lab: test pods, the old build machines, and the VMs running on those |
 | Health | CPU, memory and disk of each machine, with ten minutes of history |
 | Cluster | machines, pods, what they use, and recent warnings |
+| Images | the lab registry's images and tags, their on-disk size, where they run now, and 30-day test run history |
 
-It only reads the cluster and can't change it. Desktops are view only until someone turns control on.
+It only reads the cluster and registry and can't change them. Finished test runs in `runs` are remembered in a small
+1 GiB volume (`runs.jsonl`, trimmed to 90 days) because Kubernetes deletes completed test pods after 24 hours. Desktops
+are view only until someone turns control on.
 
 ## Put a pod on the wall
 

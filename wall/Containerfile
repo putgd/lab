@@ -11,6 +11,6 @@ RUN apk add --no-cache openssh-client
 WORKDIR /wall
 COPY --from=build /wall/node_modules node_modules
 COPY --from=build /wall/public public
-COPY --from=build /wall/server.mjs /wall/cluster.mjs /wall/builders.mjs /wall/package.json ./
+COPY --from=build /wall/server.mjs /wall/cluster.mjs /wall/status.mjs /wall/history.mjs /wall/registry.mjs /wall/builders.mjs /wall/package.json ./
 USER node
 CMD ["node", "server.mjs"]
