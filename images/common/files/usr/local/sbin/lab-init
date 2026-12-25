@@ -37,8 +37,9 @@ if [ -f /putgd/nix-package ]; then
 fi
 
 # A test writes here. systemd takes over the container's own output, so pass it on for "kubectl logs".
+# tail looks once a second by default, and the container ends half a second after its test.
 touch /var/log/lab-test.log && chown lab /var/log/lab-test.log
-tail -n +1 -F /var/log/lab-test.log 2>/dev/null &
+tail -n +1 -s 0.1 -F /var/log/lab-test.log 2>/dev/null &
 
 export container=kubernetes # tells systemd that it may end with a test's exit code
 [ -x /sbin/init ] && exec /sbin/init

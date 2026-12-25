@@ -227,6 +227,9 @@ def test(desktop, putgd, script, node, title):
     pod(name, what)
     say(what, 'desktop started')
     passed = follow(name, log, lambda line: False)
+    whole = subprocess.run([*KUBECTL, 'logs', f'job/{name}'], capture_output=True)  # following can miss the last lines
+    if whole.returncode == 0:
+        log.write_bytes(whole.stdout)
     remove(name)
     say(what, ('passed' if passed else 'FAILED') + f', log: {log}\n' + tail(log, 10 if passed else 60))
     return passed
