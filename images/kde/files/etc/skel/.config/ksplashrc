@@ -1,0 +1,4 @@
+# On a busy machine the desktop is ready before the loading screen is gone, and tests would see that instead.
+[KSplash]
+Engine=none
+Theme=None

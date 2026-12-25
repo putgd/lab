@@ -45,7 +45,7 @@ RUN set -e; \
 
 COPY common/files/ /
 COPY kde/files/etc/pam.d/lab-plasma /etc/pam.d/lab-plasma
-COPY kde/files/etc/skel/.config/kscreenlockerrc kde/files/etc/skel/.config/ksmserverrc kde/files/etc/skel/.config/kwalletrc kde/files/etc/skel/.config/plasma-welcomerc /etc/skel/.config/
+COPY kde/files/etc/skel/.config/kscreenlockerrc kde/files/etc/skel/.config/ksmserverrc kde/files/etc/skel/.config/ksplashrc kde/files/etc/skel/.config/kwalletrc kde/files/etc/skel/.config/plasma-welcomerc /etc/skel/.config/
 COPY kde/files/etc/skel/.local/ /etc/skel/.local/
 COPY kde/files/usr/local/bin/lab-vnc-check /usr/local/bin/lab-vnc-check
 COPY mint/files/etc/X11/xorg-lab.conf /etc/X11/xorg-lab.conf

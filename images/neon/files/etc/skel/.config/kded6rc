@@ -27,3 +27,7 @@ autoload=false
 
 [Module-freespacenotifier]
 autoload=false
+
+# Asks a root helper about the disks and keeps the tray service waiting for the answer, up to 40 seconds.
+[Module-smart]
+autoload=false
