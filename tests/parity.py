@@ -14,6 +14,7 @@ CLI = [str(APPIMAGE), '--cli'] if APPIMAGE.exists() else ['putgd-cli']
 IS_X11 = os.environ.get('XDG_SESSION_TYPE') == 'x11'
 DESKTOPS = set(os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'))
 IS_KDE, IS_GNOME, IS_CINNAMON = 'KDE' in DESKTOPS, 'GNOME' in DESKTOPS, bool(DESKTOPS & {'X-Cinnamon', 'Cinnamon'})
+IS_HYPRLAND = 'Hyprland' in DESKTOPS
 
 HW_ENCODERS = {'vah264lpenc', 'vah264enc', 'vaapih264enc'}
 # Distributions whose stock VA-API driver omits H.264 encoding for a GPU family:
@@ -67,19 +68,32 @@ def known_no_gpu_h264(driver):
     return None
 
 
-def run_recording(audio, seconds=3, play_cmd=None, save_path=None):
+def start_tone(hz, sink=None, seconds=15):
+    """Play a clean sine wave into PulseAudio via pacat (starts immediately, unlike gst-launch-1.0)."""
+    wave = array.array('h', (round(9000 * math.sin(math.tau * hz * n / 48000)) for n in range(48000)))
+    raw = wave.tobytes() * seconds
+    cmd = ['pacat', '--format=s16le', '--rate=48000', '--channels=1'] + (['-d', sink] if sink else [])
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def feed():
+        try:
+            proc.stdin.write(raw)
+            proc.stdin.close()
+        except OSError:
+            pass
+    threading.Thread(target=feed, daemon=True).start()
+    return proc
+
+
+def run_recording(audio, seconds=3, tone=None, save_path=None):
     rec_id = cli('recording.prepare', target={'kind': 'desktop'}, format='mp4', fps=30, audio=audio)['recordingId']
     state = lambda: (r := cli('recording.inspect', id=rec_id)).get('state') or r.get('recording', {}).get('state')
     player = None
     try:
         if not wait_for(lambda: state() == 'ready', 25):
             raise RuntimeError(f'recording never became ready (state={state()})')
-        if play_cmd:
-            inputs = lambda: len(subprocess.run(['pactl', 'list', 'short', 'sink-inputs'],
-                                                capture_output=True, text=True, timeout=5).stdout.splitlines())
-            before_inputs = inputs()
-            player = subprocess.Popen(play_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            wait_for(lambda: inputs() > before_inputs, 10)
+        if tone:
+            player = start_tone(*tone)
+            time.sleep(0.3)
         cli('recording.start', id=rec_id)
         time.sleep(seconds)
         stop_proc(player)
@@ -135,8 +149,7 @@ def check_sound():
         return False, f'no default PulseAudio sink ({sink!r})'
     sys_mp4 = HOME / 'parity-sys.mp4'
     sys_mp4.unlink(missing_ok=True)
-    run_recording({'system': True, 'microphone': False}, seconds=3, save_path=sys_mp4,
-                  play_cmd=['gst-launch-1.0', '-q', 'audiotestsrc', 'freq=440', 'volume=0.3', '!', 'audioconvert', '!', 'pulsesink'])
+    run_recording({'system': True, 'microphone': False}, seconds=3, tone=(440,), save_path=sys_mp4)
     sys_peak, sys_rms = audio_level(sys_mp4)
     if sys_peak < 1000 or sys_rms < 200:
         return False, f'system audio too quiet: peak={sys_peak}, rms={sys_rms:.0f}'
@@ -153,21 +166,20 @@ def check_sound():
         load('module-null-sink', 'sink_name=parity_drain', 'sink_properties=device.description=ParityDrain')
         # PipeWire 1.0.5 (Mint 22) can wire a fresh module-remap-source silently; verify our synthetic
         # microphone carries sound before handing it to put.gd, matching put.gd's virtual_mic.py.
-        for _ in range(5):
+        for _ in range(6):
             src_mod = load('module-remap-source', 'master=parity_mic_sink.monitor', 'source_name=parity_mic',
                            'source_properties=device.description=ParityMic')
-            loop_mod = load('module-loopback', 'source=parity_mic', 'sink=parity_drain')
-            tone = subprocess.Popen(['gst-launch-1.0', '-q', 'audiotestsrc', 'freq=1000', 'volume=0.3', '!',
-                                     'audioconvert', '!', 'pulsesink', 'device=parity_mic_sink'],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            loop_mod = load('module-loopback', 'source=parity_mic', 'sink=parity_drain', 'latency_msec=100')
+            tone = start_tone(1000, 'parity_mic_sink', seconds=4)
             try:
                 time.sleep(0.4)
-                rec = subprocess.Popen(['parec', '--device=parity_mic', '--rate=48000', '--channels=1', '--format=s16le'],
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                pcm = rec.stdout.read(48000)
-                stop_proc(rec, 2)
+                try:
+                    heard = subprocess.run(['parec', '-d', 'parity_mic', '--format=s16le', '--rate=48000',
+                                            '--channels=1', '--latency-msec=50'], capture_output=True, timeout=1.5).stdout
+                except subprocess.TimeoutExpired as exc:
+                    heard = exc.stdout or b''
                 samples = array.array('h')
-                samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+                samples.frombytes(heard[: len(heard) - len(heard) % 2])
                 if samples and max(abs(s) for s in samples) > 500:
                     break
             finally:
@@ -175,14 +187,15 @@ def check_sound():
             for m in (loop_mod, src_mod):
                 subprocess.run(['pactl', 'unload-module', m], capture_output=True, timeout=10)
                 mods.remove(m)
+        else:
+            return False, 'virtual microphone passed no sound after 6 attempts'
         subprocess.run(['pactl', 'set-default-source', 'parity_mic'], check=True, timeout=10)
         if not wait_for(lambda: cli('recording.microphones').get('available'), 10):
             return False, f"virtual mic not seen by recording.microphones: {cli('recording.microphones')}"
         mic_mp4 = HOME / 'parity-mic.mp4'
         mic_mp4.unlink(missing_ok=True)
-        run_recording({'system': False, 'microphone': True, 'microphoneDevice': 'parity_mic'}, seconds=3, save_path=mic_mp4,
-                      play_cmd=['gst-launch-1.0', '-q', 'audiotestsrc', 'freq=880', 'volume=0.3', '!', 'audioconvert',
-                                '!', 'pulsesink', 'device=parity_mic_sink'])
+        run_recording({'system': False, 'microphone': True, 'microphoneDevice': 'parity_mic'}, seconds=3,
+                      tone=(880, 'parity_mic_sink'), save_path=mic_mp4)
         mic_peak, mic_rms = audio_level(mic_mp4)
         if mic_peak < 1000 or mic_rms < 200:
             return False, f'virtual mic audio too quiet: peak={mic_peak}, rms={mic_rms:.0f}'
@@ -243,6 +256,9 @@ def check_file_manager():
     elif IS_KDE:
         fm, entries = 'dolphin', [pathlib.Path('/usr/share/kio/servicemenus/putgd-upload.desktop'),
                                   HOME / '.local/share/kio/servicemenus/putgd-upload.desktop']
+    elif IS_HYPRLAND and shutil.which('folio'):
+        fm, entries = 'folio', [pathlib.Path('/usr/share/folio/plugins/putgd/manifest.json'),
+                                HOME / '.local/share/folio/plugins/putgd/manifest.json']
     else:
         fm, entries = 'nemo', [pathlib.Path('/usr/share/nemo/actions/putgd-upload.nemo_action'),
                                HOME / '.local/share/nemo/actions/putgd-upload.nemo_action']
@@ -304,26 +320,28 @@ def check_firefox():
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    proc = None
     try:
         with tempfile.TemporaryDirectory(prefix='parity-ff-') as profile:
             proc = subprocess.Popen(['firefox', '--new-instance', '--no-remote', '--profile', profile, f'http://127.0.0.1:{port}/'],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if not wait_for(lambda: hits, 35):
-                return False, 'Firefox did not request the local page'
-            def ff_win():
-                Atspi, desktop = atspi_desktop()
-                for i in range(desktop.get_child_count()):
-                    app = desktop.get_child_at_index(i)
-                    if app and 'firefox' in (app.get_name() or '').lower():
-                        for j in range(app.get_child_count()):
-                            win = app.get_child_at_index(j)
-                            if win and token in (win.get_name() or '') and win.get_state_set().contains(Atspi.StateType.SHOWING):
-                                return win.get_name()
-            win = wait_for(ff_win, 25, 0.5)
-            return (bool(win), f'loaded http://127.0.0.1:{port}/, window={win!r}' if win else 'no showing Firefox window in AT-SPI')
+            try:
+                if not wait_for(lambda: hits, 35):
+                    return False, 'Firefox did not request the local page'
+                def ff_win():
+                    Atspi, desktop = atspi_desktop()
+                    for i in range(desktop.get_child_count()):
+                        app = desktop.get_child_at_index(i)
+                        if app and 'firefox' in (app.get_name() or '').lower():
+                            for j in range(app.get_child_count()):
+                                win = app.get_child_at_index(j)
+                                if win and token in (win.get_name() or '') and win.get_state_set().contains(Atspi.StateType.SHOWING):
+                                    return win.get_name()
+                win = wait_for(ff_win, 25, 0.5)
+                return (bool(win), f'loaded http://127.0.0.1:{port}/, window={win!r}' if win else 'no showing Firefox window in AT-SPI')
+            finally:
+                stop_proc(proc, 8)
     finally:
-        stop_proc(proc, 8); server.shutdown(); server.server_close()
+        server.shutdown(); server.server_close()
 
 
 def check_atspi_putgd():
@@ -404,6 +422,19 @@ def check_two_screens():
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             cleanup.append(lambda: stop_proc(gst))
             time.sleep(2.5)
+        elif IS_HYPRLAND:
+            sig = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+            if not sig:
+                inst = json.loads(subprocess.check_output(['hyprctl', 'instances', '-j'], text=True, timeout=10))
+                sig = inst[0]['instance']
+            henv = dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE=sig)
+            subprocess.run(['hyprctl', 'output', 'create', 'headless', 'PARITY2'], check=True, env=henv, timeout=10)
+            cleanup.append(lambda: subprocess.run(['hyprctl', 'output', 'remove', 'PARITY2'], env=henv, capture_output=True))
+            subprocess.run(
+                ['hyprctl', 'eval', 'hl.monitor({ output = "PARITY2", mode = "1280x800@60", position = "1920x0", scale = 1 })'],
+                check=True, env=henv, timeout=10,
+            )
+            time.sleep(1.5)
         else:
             return False, f'unsupported desktop for two screens: {DESKTOPS}'
         if wait_for(lambda: s if (s := capture_desktop_size()) == (3200, 1080) else None, 15, 1) != (3200, 1080):
@@ -487,6 +518,8 @@ def check_relogin():
                            check=True, capture_output=True, timeout=15)
         elif IS_CINNAMON:
             subprocess.run(['cinnamon-session-quit', '--logout', '--no-prompt'], check=True, timeout=15)
+        elif IS_HYPRLAND:
+            subprocess.run(['uwsm', 'stop'], check=True, timeout=15)
         else:
             return False, f'unknown logout command for {DESKTOPS}'
         if not wait_for(lambda: not (putgd_pids() & before), 30, 0.5):

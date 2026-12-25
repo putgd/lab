@@ -14,6 +14,8 @@ for package in /putgd/*; do
         -o Dir::Bin::Methods::http=/bin/false -o Dir::Bin::Methods::https=/bin/false install "$package" \
         || { DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y install "$package"; } \
         || exit 1 ;;
+    *.pkg.tar.zst) # Its dependencies were downloaded into the image. A newer package may need more: then use the network.
+      pacman --noconfirm -U "$package" || { pacman --noconfirm -Sy && pacman --noconfirm -U "$package"; } || exit 1 ;;
     *.AppImage)
       install -d -o lab -g lab /home/lab/.local/bin
       install -o lab -g lab -m 755 "$package" /home/lab/.local/bin/putgd.AppImage || exit 1 ;;
