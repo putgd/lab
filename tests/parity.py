@@ -4,34 +4,16 @@
 Runs inside a desktop container via `./lab test tests/parity.py --desktop NAME --putgd TAG`.
 Runs all ten checks before exiting, prints one `ok` or `FAIL` line per point, and exits 1 if any failed.
 """
-import array
-import http.server
-import json
-import math
-import os
-import pathlib
-import re
-import shutil
-import socket
-import struct
-import subprocess
-import sys
-import tempfile
-import threading
-import time
-
+import array, http.server, json, math, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, threading, time
 import gi
 from gi.repository import Gio, GLib
 
 HOME = pathlib.Path.home()
 APPIMAGE = HOME / '.local/bin/putgd.AppImage'
 CLI = [str(APPIMAGE), '--cli'] if APPIMAGE.exists() else ['putgd-cli']
-SESSION_TYPE = os.environ.get('XDG_SESSION_TYPE', '')
+IS_X11 = os.environ.get('XDG_SESSION_TYPE') == 'x11'
 DESKTOPS = set(os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'))
-IS_X11 = SESSION_TYPE == 'x11'
-IS_KDE = 'KDE' in DESKTOPS
-IS_GNOME = 'GNOME' in DESKTOPS
-IS_CINNAMON = 'X-Cinnamon' in DESKTOPS or 'Cinnamon' in DESKTOPS
+IS_KDE, IS_GNOME, IS_CINNAMON = 'KDE' in DESKTOPS, 'GNOME' in DESKTOPS, bool(DESKTOPS & {'X-Cinnamon', 'Cinnamon'})
 IS_HYPRLAND = 'Hyprland' in DESKTOPS
 
 HW_ENCODERS = {'vah264lpenc', 'vah264enc', 'vaapih264enc'}
@@ -41,15 +23,6 @@ NO_GPU_H264 = [
     ('fedora', 'aurora', 'radeonsi', 'Fedora stock mesa-va-drivers omits H.264/HEVC encoding on AMD'),
     ('fedora', 'aurora', 'intel ihd', 'Fedora stock libva-intel-media-driver omits H.264/HEVC encoding on Intel'),
 ]
-
-results = []
-
-
-def record(num, name, ok, detail=''):
-    results.append((num, name, ok, detail))
-    tag = 'ok  ' if ok else 'FAIL'
-    suffix = f' ({detail})' if detail else ''
-    print(f'{tag} {num:2d}. {name}{suffix}', flush=True)
 
 
 def cli(method, timeout=60, **params):
@@ -65,55 +38,68 @@ def cli(method, timeout=60, **params):
 def wait_for(check, seconds=25, step=0.25):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        value = check()
-        if value:
+        if value := check():
             return value
         time.sleep(step)
     return None
 
 
-def os_release():
-    info = {}
-    for line in pathlib.Path('/etc/os-release').read_text().splitlines():
-        if '=' in line:
-            k, v = line.split('=', 1)
-            info[k.lower()] = v.strip().strip('"').lower()
-    return info
+def stop_proc(proc, timeout=5):
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def dbus_prop(bus, dest, path, iface, name):
+    return bus.call_sync(dest, path, 'org.freedesktop.DBus.Properties', 'Get',
+                         GLib.Variant('(ss)', (iface, name)), GLib.VariantType('(v)'), 0, 10000).unpack()[0]
 
 
 def known_no_gpu_h264(driver):
-    info = os_release()
-    os_id = info.get('id', '')
-    variant = info.get('variant_id', '')
+    info = {k.lower(): v.strip().strip('"').lower()
+            for line in pathlib.Path('/etc/os-release').read_text().splitlines() if '=' in line
+            for k, v in [line.split('=', 1)]}
     for dist, excl_variant, drv_sub, reason in NO_GPU_H264:
-        if os_id == dist and (not excl_variant or variant != excl_variant) and drv_sub in driver.lower():
+        if info.get('id') == dist and (not excl_variant or info.get('variant_id') != excl_variant) and drv_sub in driver.lower():
             return reason
     return None
 
 
-def rec_state(rec_id):
-    reply = cli('recording.inspect', id=rec_id)
-    return reply.get('state') or reply.get('recording', {}).get('state')
+def start_tone(hz, sink=None, seconds=15):
+    """Play a clean sine wave into PulseAudio via pacat (starts immediately, unlike gst-launch-1.0)."""
+    wave = array.array('h', (round(9000 * math.sin(math.tau * hz * n / 48000)) for n in range(48000)))
+    raw = wave.tobytes() * seconds
+    cmd = ['pacat', '--format=s16le', '--rate=48000', '--channels=1'] + (['-d', sink] if sink else [])
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def feed():
+        try:
+            proc.stdin.write(raw)
+            proc.stdin.close()
+        except OSError:
+            pass
+    threading.Thread(target=feed, daemon=True).start()
+    return proc
 
 
-def run_recording(audio, seconds=3, play_cmd=None, save_path=None):
-    """Run one desktop recording, optionally playing a command during it and saving an MP4 copy."""
+def run_recording(audio, seconds=3, tone=None, save_path=None):
     rec_id = cli('recording.prepare', target={'kind': 'desktop'}, format='mp4', fps=30, audio=audio)['recordingId']
+    state = lambda: (r := cli('recording.inspect', id=rec_id)).get('state') or r.get('recording', {}).get('state')
     player = None
     try:
-        if not wait_for(lambda: rec_state(rec_id) == 'ready', 25):
-            raise RuntimeError(f'recording never became ready (state={rec_state(rec_id)})')
+        if not wait_for(lambda: state() == 'ready', 25):
+            raise RuntimeError(f'recording never became ready (state={state()})')
+        if tone:
+            player = start_tone(*tone)
+            time.sleep(0.3)
         cli('recording.start', id=rec_id)
-        if play_cmd:
-            player = subprocess.Popen(play_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(seconds)
-        if player and player.poll() is None:
-            player.terminate()
-            player.wait(timeout=5)
-            player = None
+        stop_proc(player)
         cli('recording.stop', id=rec_id)
-        if not wait_for(lambda: rec_state(rec_id) == 'reviewing', 25):
-            raise RuntimeError(f'recording never reached reviewing (state={rec_state(rec_id)})')
+        if not wait_for(lambda: state() == 'reviewing', 25):
+            raise RuntimeError(f'recording never reached reviewing (state={state()})')
         info = cli('recording.inspect', id=rec_id)
         if save_path:
             cli('recording.saveCopy', id=rec_id, path=str(save_path), overwrite=True)
@@ -121,12 +107,7 @@ def run_recording(audio, seconds=3, play_cmd=None, save_path=None):
                 raise RuntimeError(f'saved recording missing or invalid: {save_path}')
         return info
     finally:
-        if player and player.poll() is None:
-            player.terminate()
-            try:
-                player.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                player.kill()
+        stop_proc(player, 3)
         try:
             cli('recording.cancel', id=rec_id)
         except Exception:
@@ -134,34 +115,26 @@ def run_recording(audio, seconds=3, play_cmd=None, save_path=None):
 
 
 def audio_level(mp4_path):
-    """Decode audio stream to 48 kHz mono s16le via ffmpeg and return (peak, rms)."""
-    proc = subprocess.run(
-        ['ffmpeg', '-v', 'error', '-i', str(mp4_path), '-vn', '-ac', '1', '-ar', '48000', '-f', 's16le', 'pipe:1'],
-        capture_output=True, timeout=30,
-    )
+    proc = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(mp4_path), '-vn', '-ac', '1', '-ar', '48000',
+                           '-f', 's16le', 'pipe:1'], capture_output=True, timeout=30)
     if proc.returncode != 0 or not proc.stdout:
         raise RuntimeError(f'ffmpeg extracted no audio from {mp4_path}: {proc.stderr.decode(errors="replace").strip()}')
     samples = array.array('h')
-    samples.frombytes(proc.stdout[: len(proc.stdout) - (len(proc.stdout) % 2)])
+    samples.frombytes(proc.stdout[: len(proc.stdout) - len(proc.stdout) % 2])
     if not samples:
         return 0, 0.0
-    peak = max(abs(s) for s in samples)
-    rms = math.sqrt(sum(s * s for s in samples) / len(samples))
-    return peak, rms
+    return max(abs(s) for s in samples), math.sqrt(sum(s * s for s in samples) / len(samples))
 
 
 def check_gpu_encoder():
-    va = subprocess.run(['vainfo', '--display', 'drm', '--device', '/dev/dri/renderD128'],
-                        capture_output=True, text=True, timeout=15)
+    va = subprocess.run(['vainfo', '--display', 'drm', '--device', '/dev/dri/renderD128'], capture_output=True, text=True, timeout=15)
     va_out = va.stdout + '\n' + va.stderr
     driver = next((line.split('Driver version:', 1)[1].strip() for line in va_out.splitlines() if 'Driver version:' in line), '')
-    enc_lines = [line.strip() for line in va_out.splitlines() if 'VAEntrypointEnc' in line]
+    enc_lines = [line for line in va_out.splitlines() if 'VAEntrypointEnc' in line]
     has_h264_va = bool(re.search(r'VAProfileH264\w*\s*:\s*VAEntrypointEncSlice', va_out))
-    caps = cli('recording.capabilities')
-    usable = caps.get('gstreamer', {}).get('usableH264Encoders', [])
+    usable = cli('recording.capabilities').get('gstreamer', {}).get('usableH264Encoders', [])
     info = run_recording({'system': False, 'microphone': False}, seconds=2)
-    prog = info.get('progress') or info.get('recording', {}).get('progress') or {}
-    used = prog.get('encoder', '')
+    used = (info.get('progress') or info.get('recording', {}).get('progress') or {}).get('encoder', '')
     if has_h264_va and used in HW_ENCODERS:
         return True, f'encoder={used}, driver={driver}'
     reason = known_no_gpu_h264(driver)
@@ -176,11 +149,7 @@ def check_sound():
         return False, f'no default PulseAudio sink ({sink!r})'
     sys_mp4 = HOME / 'parity-sys.mp4'
     sys_mp4.unlink(missing_ok=True)
-    run_recording(
-        {'system': True, 'microphone': False}, seconds=3,
-        play_cmd=['gst-launch-1.0', '-q', 'audiotestsrc', 'freq=440', 'volume=0.3', '!', 'audioconvert', '!', 'pulsesink'],
-        save_path=sys_mp4,
-    )
+    run_recording({'system': True, 'microphone': False}, seconds=3, tone=(440,), save_path=sys_mp4)
     sys_peak, sys_rms = audio_level(sys_mp4)
     if sys_peak < 1000 or sys_rms < 200:
         return False, f'system audio too quiet: peak={sys_peak}, rms={sys_rms:.0f}'
@@ -188,33 +157,45 @@ def check_sound():
     prev_source = subprocess.run(['pactl', 'get-default-source'], capture_output=True, text=True, timeout=10).stdout.strip()
     mods = []
     try:
-        def load(*args):
-            out = subprocess.check_output(['pactl', 'load-module', *args], text=True, timeout=10).strip()
-            mods.append(out)
-            return out
+        def load(*spec):
+            mod = subprocess.check_output(['pactl', 'load-module', *spec], text=True, timeout=10).strip()
+            mods.append(mod)
+            return mod
 
         load('module-null-sink', 'sink_name=parity_mic_sink', 'sink_properties=device.description=ParityMicSink')
-        load('module-remap-source', 'master=parity_mic_sink.monitor', 'source_name=parity_mic',
-             'source_properties=device.description=ParityMic')
         load('module-null-sink', 'sink_name=parity_drain', 'sink_properties=device.description=ParityDrain')
-        load('module-loopback', 'source=parity_mic', 'sink=parity_drain')
+        # PipeWire 1.0.5 (Mint 22) can wire a fresh module-remap-source silently; verify our synthetic
+        # microphone carries sound before handing it to put.gd, matching put.gd's virtual_mic.py.
+        for _ in range(6):
+            src_mod = load('module-remap-source', 'master=parity_mic_sink.monitor', 'source_name=parity_mic',
+                           'source_properties=device.description=ParityMic')
+            loop_mod = load('module-loopback', 'source=parity_mic', 'sink=parity_drain', 'latency_msec=100')
+            tone = start_tone(1000, 'parity_mic_sink', seconds=4)
+            try:
+                time.sleep(0.4)
+                try:
+                    heard = subprocess.run(['parec', '-d', 'parity_mic', '--format=s16le', '--rate=48000',
+                                            '--channels=1', '--latency-msec=50'], capture_output=True, timeout=1.5).stdout
+                except subprocess.TimeoutExpired as exc:
+                    heard = exc.stdout or b''
+                samples = array.array('h')
+                samples.frombytes(heard[: len(heard) - len(heard) % 2])
+                if samples and max(abs(s) for s in samples) > 500:
+                    break
+            finally:
+                stop_proc(tone, 2)
+            for m in (loop_mod, src_mod):
+                subprocess.run(['pactl', 'unload-module', m], capture_output=True, timeout=10)
+                mods.remove(m)
+        else:
+            return False, 'virtual microphone passed no sound after 6 attempts'
         subprocess.run(['pactl', 'set-default-source', 'parity_mic'], check=True, timeout=10)
-        mic_ready = wait_for(
-            lambda: any(m.get('id') == 'parity_mic' or m.get('name') == 'parity_mic'
-                        for m in cli('recording.microphones').get('microphones', []))
-            or cli('recording.microphones').get('available'),
-            seconds=10,
-        )
-        if not mic_ready:
+        if not wait_for(lambda: cli('recording.microphones').get('available'), 10):
             return False, f"virtual mic not seen by recording.microphones: {cli('recording.microphones')}"
         mic_mp4 = HOME / 'parity-mic.mp4'
         mic_mp4.unlink(missing_ok=True)
-        run_recording(
-            {'system': False, 'microphone': True, 'microphoneDevice': 'parity_mic'}, seconds=3,
-            play_cmd=['gst-launch-1.0', '-q', 'audiotestsrc', 'freq=880', 'volume=0.3', '!', 'audioconvert', '!',
-                      'pulsesink', 'device=parity_mic_sink'],
-            save_path=mic_mp4,
-        )
+        run_recording({'system': False, 'microphone': True, 'microphoneDevice': 'parity_mic'}, seconds=3,
+                      tone=(880, 'parity_mic_sink'), save_path=mic_mp4)
         mic_peak, mic_rms = audio_level(mic_mp4)
         if mic_peak < 1000 or mic_rms < 200:
             return False, f'virtual mic audio too quiet: peak={mic_peak}, rms={mic_rms:.0f}'
@@ -228,101 +209,74 @@ def check_sound():
 
 def check_tray():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-
-    def prop(dest, path, iface, name):
-        return bus.call_sync(dest, path, 'org.freedesktop.DBus.Properties', 'Get',
-                             GLib.Variant('(ss)', (iface, name)), GLib.VariantType('(v)'), 0, 5000).unpack()[0]
-
-    hosted = prop('org.kde.StatusNotifierWatcher', '/StatusNotifierWatcher',
-                  'org.kde.StatusNotifierWatcher', 'IsStatusNotifierHostRegistered')
-    if not hosted:
+    w = ('org.kde.StatusNotifierWatcher', '/StatusNotifierWatcher', 'org.kde.StatusNotifierWatcher')
+    if not dbus_prop(bus, *w, 'IsStatusNotifierHostRegistered'):
         return False, 'IsStatusNotifierHostRegistered is False'
-    items = prop('org.kde.StatusNotifierWatcher', '/StatusNotifierWatcher',
-                 'org.kde.StatusNotifierWatcher', 'RegisteredStatusNotifierItems')
+    items = dbus_prop(bus, *w, 'RegisteredStatusNotifierItems')
     for item in items:
         dest, path = (item.split('/', 1)[0], '/' + item.split('/', 1)[1]) if '/' in item else (item, '/StatusNotifierItem')
         try:
-            sni_id = str(prop(dest, path, 'org.kde.StatusNotifierItem', 'Id'))
-            title = str(prop(dest, path, 'org.kde.StatusNotifierItem', 'Title'))
+            sni_id = str(dbus_prop(bus, dest, path, 'org.kde.StatusNotifierItem', 'Id'))
+            title = str(dbus_prop(bus, dest, path, 'org.kde.StatusNotifierItem', 'Title'))
         except Exception:
             continue
         if 'put' not in (sni_id + title).lower():
             continue
-        menu_path = prop(dest, path, 'org.kde.StatusNotifierItem', 'Menu')
-        layout = bus.call_sync(dest, menu_path, 'com.canonical.dbusmenu', 'GetLayout',
-                               GLib.Variant('(iias)', (0, -1, [])), None, 0, 5000).unpack()
-        rows = layout[1][2]  # (revision, (id, props, children))
-        if len(rows) >= 3:
-            return True, f'item={sni_id}, menu_rows={len(rows)}'
-        return False, f'put.gd tray menu has only {len(rows)} rows'
+        menu = dbus_prop(bus, dest, path, 'org.kde.StatusNotifierItem', 'Menu')
+        rows = bus.call_sync(dest, menu, 'com.canonical.dbusmenu', 'GetLayout',
+                             GLib.Variant('(iias)', (0, -1, [])), None, 0, 10000).unpack()[1][2]
+        return (len(rows) >= 3, f'item={sni_id}, menu_rows={len(rows)}')
     return False, f'put.gd not in RegisteredStatusNotifierItems: {items}'
 
 
 def check_notifications_and_keyring():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    srv = bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications',
-                        'org.freedesktop.Notifications', 'GetServerInformation', None, None, 0, 5000).unpack()
-    nid = bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications',
-                        'org.freedesktop.Notifications', 'Notify',
-                        GLib.Variant('(susssasa{sv}i)', ('putgd-parity', 0, '', 'Parity', 'check', [], {}, 1000)),
-                        GLib.VariantType('(u)'), 0, 5000).unpack()[0]
-    bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications',
-                  'org.freedesktop.Notifications', 'CloseNotification', GLib.Variant('(u)', (nid,)), None, 0, 5000)
+    n = ('org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications')
+    srv = bus.call_sync(*n, 'GetServerInformation', None, None, 0, 10000).unpack()[0]
+    nid = bus.call_sync(*n, 'Notify', GLib.Variant('(susssasa{sv}i)', ('putgd-parity', 0, '', 'Parity', 'check', [], {}, 1000)),
+                        GLib.VariantType('(u)'), 0, 10000).unpack()[0]
+    bus.call_sync(*n, 'CloseNotification', GLib.Variant('(u)', (nid,)), None, 0, 10000)
 
     secret = 'parity-secret-value-99'
     store = subprocess.run(['secret-tool', 'store', '--label=putgd-parity', 'parity_suite', 'check'],
                            input=secret, text=True, capture_output=True, timeout=10)
     if store.returncode != 0:
         return False, f'secret-tool store failed: {store.stderr.strip()}'
-    got = subprocess.run(['secret-tool', 'lookup', 'parity_suite', 'check'],
-                         text=True, capture_output=True, timeout=10)
+    got = subprocess.run(['secret-tool', 'lookup', 'parity_suite', 'check'], text=True, capture_output=True, timeout=10)
     subprocess.run(['secret-tool', 'clear', 'parity_suite', 'check'], capture_output=True, timeout=10)
     if got.returncode != 0 or got.stdout != secret:
         return False, f'secret-tool lookup mismatch: rc={got.returncode}, out={got.stdout!r}'
-    return True, f'notify={srv[0]}, keyring store/lookup ok'
+    return True, f'notify={srv}, keyring store/lookup ok'
 
 
 def check_file_manager():
     if IS_GNOME:
-        fm = 'nautilus'
-        entries = [pathlib.Path('/usr/lib64/nautilus/extensions-4/libputgd-nautilus.so'),
-                   pathlib.Path('/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libputgd-nautilus.so')]
+        fm, entries = 'nautilus', [pathlib.Path('/usr/lib64/nautilus/extensions-4/libputgd-nautilus.so'),
+                                   pathlib.Path('/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libputgd-nautilus.so')]
     elif IS_KDE:
-        fm = 'dolphin'
-        entries = [pathlib.Path('/usr/share/kio/servicemenus/putgd-upload.desktop'),
-                   HOME / '.local/share/kio/servicemenus/putgd-upload.desktop']
+        fm, entries = 'dolphin', [pathlib.Path('/usr/share/kio/servicemenus/putgd-upload.desktop'),
+                                  HOME / '.local/share/kio/servicemenus/putgd-upload.desktop']
     elif IS_HYPRLAND and shutil.which('folio'):
-        fm = 'folio'
-        entries = [pathlib.Path('/usr/share/folio/plugins/putgd/manifest.json'),
-                   HOME / '.local/share/folio/plugins/putgd/manifest.json']
+        fm, entries = 'folio', [pathlib.Path('/usr/share/folio/plugins/putgd/manifest.json'),
+                                HOME / '.local/share/folio/plugins/putgd/manifest.json']
     else:
-        fm = 'nemo'
-        entries = [pathlib.Path('/usr/share/nemo/actions/putgd-upload.nemo_action'),
-                   HOME / '.local/share/nemo/actions/putgd-upload.nemo_action']
-
+        fm, entries = 'nemo', [pathlib.Path('/usr/share/nemo/actions/putgd-upload.nemo_action'),
+                               HOME / '.local/share/nemo/actions/putgd-upload.nemo_action']
     if not shutil.which(fm):
         return False, f'{fm} not installed'
     with tempfile.TemporaryDirectory(prefix='parity-fm-') as tmpdir:
         proc = subprocess.Popen([fm, tmpdir], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             time.sleep(2.5)
-            if proc.poll() is not None and proc.returncode != 0:
+            if proc.poll() not in (None, 0):
                 return False, f'{fm} exited with {proc.returncode}'
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+            stop_proc(proc)
             subprocess.run(['pkill', '-u', str(os.getuid()), '-x', fm], capture_output=True)
-
     found = next((str(p) for p in entries if p.exists()), None)
-    if not found:
-        if APPIMAGE.exists() and fm == 'nautilus':
-            return True, f'{fm} ran (AppImage has no Nautilus .so extension)'
-        return False, f'{fm} ran, but no put.gd menu entry found in {[str(p) for p in entries]}'
-    return True, f'{fm} ran, entry={found}'
+    if not found and APPIMAGE.exists() and fm == 'nautilus':
+        return True, f'{fm} ran (AppImage has no Nautilus .so extension)'
+    return (bool(found), f'{fm} ran, entry={found}' if found else f'{fm} ran, missing menu entry in {[str(p) for p in entries]}')
 
 
 def atspi_desktop():
@@ -332,87 +286,62 @@ def atspi_desktop():
     return Atspi, Atspi.get_desktop(0)
 
 
-def find_atspi_nodes(node, predicate, depth=0, max_depth=12):
-    out = []
-    if node is None or depth > max_depth:
-        return out
+def find_atspi(node, predicate, depth=0):
+    if node is None or depth > 12:
+        return None
     try:
         if predicate(node):
-            out.append(node)
+            return node
         count = node.get_child_count()
     except Exception:
-        return out
+        return None
     for i in range(min(count, 80)):
         try:
-            child = node.get_child_at_index(i)
+            if hit := find_atspi(node.get_child_at_index(i), predicate, depth + 1):
+                return hit
         except Exception:
-            continue
-        out.extend(find_atspi_nodes(child, predicate, depth + 1, max_depth))
-    return out
+            pass
+    return None
 
 
 def check_firefox():
     if not shutil.which('firefox'):
         return False, 'firefox not installed'
-    token = f'putgd-parity-{os.getpid()}'
-    hits = []
+    token, hits = f'putgd-parity-{os.getpid()}', []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             hits.append(self.path)
-            body = f'<!doctype html><html><head><title>{token}</title></head><body style="background:#ff00aa"><h1>{token}</h1></body></html>'.encode()
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/html')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *_):
-            pass
+            body = f'<!doctype html><html><head><title>{token}</title></head><body><h1>{token}</h1></body></html>'.encode()
+            self.send_response(200); self.send_header('Content-Type', 'text/html'); self.send_header('Content-Length', str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+        def log_message(self, *_): pass
 
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    proc = None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         with tempfile.TemporaryDirectory(prefix='parity-ff-') as profile:
-            proc = subprocess.Popen(
-                ['firefox', '--new-instance', '--no-remote', '--profile', profile, f'http://127.0.0.1:{port}/'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            if not wait_for(lambda: len(hits) > 0, seconds=35):
-                return False, 'Firefox did not request the local page'
-
-            def ff_window():
-                Atspi, desktop = atspi_desktop()
-                for i in range(desktop.get_child_count()):
-                    app = desktop.get_child_at_index(i)
-                    if not app or 'firefox' not in (app.get_name() or '').lower():
-                        continue
-                    for j in range(app.get_child_count()):
-                        win = app.get_child_at_index(j)
-                        if not win:
-                            continue
-                        name = win.get_name() or ''
-                        states = win.get_state_set()
-                        if token in name and states.contains(Atspi.StateType.SHOWING):
-                            return name
-                return None
-
-            win_name = wait_for(ff_window, seconds=25, step=0.5)
-            if not win_name:
-                return False, 'Firefox loaded page, but no showing window with page title found via AT-SPI'
-            return True, f'loaded http://127.0.0.1:{port}/, window={win_name!r}'
-    finally:
-        if proc and proc.poll() is None:
-            proc.terminate()
+            proc = subprocess.Popen(['firefox', '--new-instance', '--no-remote', '--profile', profile, f'http://127.0.0.1:{port}/'],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                proc.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        server.shutdown()
-        server.server_close()
+                if not wait_for(lambda: hits, 35):
+                    return False, 'Firefox did not request the local page'
+                def ff_win():
+                    Atspi, desktop = atspi_desktop()
+                    for i in range(desktop.get_child_count()):
+                        app = desktop.get_child_at_index(i)
+                        if app and 'firefox' in (app.get_name() or '').lower():
+                            for j in range(app.get_child_count()):
+                                win = app.get_child_at_index(j)
+                                if win and token in (win.get_name() or '') and win.get_state_set().contains(Atspi.StateType.SHOWING):
+                                    return win.get_name()
+                win = wait_for(ff_win, 25, 0.5)
+                return (bool(win), f'loaded http://127.0.0.1:{port}/, window={win!r}' if win else 'no showing Firefox window in AT-SPI')
+            finally:
+                stop_proc(proc, 8)
+    finally:
+        server.shutdown(); server.server_close()
 
 
 def check_atspi_putgd():
@@ -422,27 +351,16 @@ def check_atspi_putgd():
             Atspi, desktop = atspi_desktop()
             for i in range(desktop.get_child_count()):
                 app = desktop.get_child_at_index(i)
-                if not app:
-                    continue
-                aname = (app.get_name() or '').lower()
-                if 'putgd' not in aname and 'put.gd' not in aname:
+                if not app or not any(k in (app.get_name() or '').lower() for k in ('putgd', 'put.gd')):
                     continue
                 for j in range(app.get_child_count()):
                     win = app.get_child_at_index(j)
-                    if not win or not win.get_state_set().contains(Atspi.StateType.SHOWING):
-                        continue
-                    buttons = find_atspi_nodes(
-                        win,
-                        lambda n: n.get_role() == Atspi.Role.PUSH_BUTTON and bool((n.get_name() or '').strip()),
-                    )
-                    if buttons:
-                        return (win.get_name(), buttons[0].get_name())
-            return None
-
-        found = wait_for(find_button, seconds=20, step=0.5)
-        if not found:
-            return False, 'put.gd showing window or named button not visible in AT-SPI'
-        return True, f'window={found[0]!r}, button={found[1]!r}'
+                    if win and win.get_state_set().contains(Atspi.StateType.SHOWING):
+                        btn = find_atspi(win, lambda n: n.get_role() == Atspi.Role.PUSH_BUTTON and bool((n.get_name() or '').strip()))
+                        if btn:
+                            return (win.get_name(), btn.get_name())
+        found = wait_for(find_button, 20, 0.5)
+        return (bool(found), f'window={found[0]!r}, button={found[1]!r}' if found else 'put.gd window/button not visible in AT-SPI')
     finally:
         try:
             cli('ui.history', action='close')
@@ -453,18 +371,13 @@ def check_atspi_putgd():
 def capture_desktop_size():
     before = {op['id'] for op in cli('operation.recent')['operations']}
     cli('action.invoke', action='desktop')
-
     def done():
         for op in cli('operation.recent')['operations']:
             if op['id'] not in before and op['action'] == 'desktop' and op.get('state') == 'completed':
-                data = pathlib.Path(op['items'][0]['local']['path']).read_bytes()
-                return struct.unpack('>II', data[16:24])
-        return None
-
-    size = wait_for(done, seconds=25)
-    if not size:
-        raise RuntimeError('desktop capture did not complete')
-    return size
+                return struct.unpack('>II', pathlib.Path(op['items'][0]['local']['path']).read_bytes()[16:24])
+    if size := wait_for(done, 25):
+        return size
+    raise RuntimeError('desktop capture did not complete')
 
 
 def check_two_screens():
@@ -472,63 +385,42 @@ def check_two_screens():
     try:
         if IS_X11:
             q = subprocess.check_output(['xrandr', '--query'], text=True, timeout=10)
-            connected = re.findall(r'^(\S+)\s+connected', q, re.M)
-            disconnected = re.findall(r'^(\S+)\s+disconnected', q, re.M)
-            if not connected or not disconnected:
-                return False, f'need a second dummy output in xrandr (connected={connected}, disconnected={disconnected})'
-            primary, second = connected[0], disconnected[0]
-            mode_name = '1280x800'
-            subprocess.run(['xrandr', '--addmode', second, mode_name], capture_output=True)
-            # Enabling a disconnected dummy output triggers the desktop's hotplug handler, which may reset it to
-            # its preferred 1920x1080 mode; apply 1280x800 again once connected so the layout settles at 3200x1080.
+            primary = next(iter(re.findall(r'^(\S+)\s+connected', q, re.M)), '')
+            second = next(iter(re.findall(r'^(\S+)\s+disconnected', q, re.M)), '')
+            if not primary or not second:
+                return False, f'need second dummy output in xrandr (primary={primary!r}, second={second!r})'
+            subprocess.run(['xrandr', '--addmode', second, '1280x800'], capture_output=True)
             def set_second():
-                subprocess.run(['xrandr', '--output', second, '--mode', mode_name, '--right-of', primary],
-                               capture_output=True, timeout=10)
+                subprocess.run(['xrandr', '--output', second, '--mode', '1280x800', '--right-of', primary], capture_output=True, timeout=10)
                 return 'current 3200 x 1080' in subprocess.check_output(['xrandr', '--query'], text=True, timeout=10)
-            set_second()
-            time.sleep(1.5)
-            cleanup.append(lambda: subprocess.run(['xrandr', '--output', second, '--off'], capture_output=True))
-            if not wait_for(set_second, seconds=10, step=0.5):
-                return False, f'xrandr did not settle at 3200x1080'
+            set_second(); time.sleep(1.5)
+            cleanup.append(lambda: (subprocess.run(['xrandr', '--output', second, '--off'], capture_output=True),
+                                    wait_for(lambda: 'current 1920 x 1080' in subprocess.check_output(['xrandr', '--query'], text=True, timeout=10), 10)))
+            if not wait_for(set_second, 10, 0.5):
+                return False, 'xrandr did not settle at 3200x1080'
             time.sleep(1.0)
         elif IS_KDE:
-            proc = subprocess.Popen(
-                ['krfb-virtualmonitor', '--name', 'parity2', '--resolution', '1280x800', '--port', '0', '--password', 'parity'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            cleanup.append(lambda: (proc.terminate(), proc.wait(timeout=5)))
+            proc = subprocess.Popen(['krfb-virtualmonitor', '--name', 'parity2', '--resolution', '1280x800',
+                                     '--port', '0', '--password', 'parity'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            cleanup.append(lambda: stop_proc(proc))
             time.sleep(2.5)
             if proc.poll() is not None:
                 return False, f'krfb-virtualmonitor exited early ({proc.returncode})'
         elif IS_GNOME:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION)
             sc = 'org.gnome.Mutter.ScreenCast'
-            sess = bus.call_sync(sc, '/org/gnome/Mutter/ScreenCast', sc, 'CreateSession',
-                                 GLib.Variant('(a{sv})', ({},)), GLib.VariantType('(o)'), 0, 5000).unpack()[0]
-            stream = bus.call_sync(sc, sess, sc + '.Session', 'RecordVirtual',
-                                   GLib.Variant('(a{sv})', ({'is-platform': GLib.Variant('b', False)},)),
-                                   GLib.VariantType('(o)'), 0, 5000).unpack()[0]
-            node = []
-            loop = GLib.MainLoop()
-
-            def on_added(_conn, _sender, _path, _iface, _sig, params):
-                node.append(params.unpack()[0])
-                loop.quit()
-
-            sub = bus.signal_subscribe(sc, sc + '.Stream', 'PipeWireStreamAdded', stream, None, 0, on_added)
+            sess = bus.call_sync(sc, '/org/gnome/Mutter/ScreenCast', sc, 'CreateSession', GLib.Variant('(a{sv})', ({},)), GLib.VariantType('(o)'), 0, 5000).unpack()[0]
+            stream = bus.call_sync(sc, sess, sc + '.Session', 'RecordVirtual', GLib.Variant('(a{sv})', ({'is-platform': GLib.Variant('b', False)},)), GLib.VariantType('(o)'), 0, 5000).unpack()[0]
+            node, loop = [], GLib.MainLoop()
+            sub = bus.signal_subscribe(sc, sc + '.Stream', 'PipeWireStreamAdded', stream, None, 0, lambda *a: (node.append(a[5].unpack()[0]), loop.quit()))
             bus.call_sync(sc, sess, sc + '.Session', 'Start', None, None, 0, 5000)
-            GLib.timeout_add(10000, loop.quit)
-            loop.run()
-            bus.signal_unsubscribe(sub)
+            GLib.timeout_add(10000, loop.quit); loop.run(); bus.signal_unsubscribe(sub)
             cleanup.append(lambda: bus.call_sync(sc, sess, sc + '.Session', 'Stop', None, None, 0, 5000))
             if not node:
                 return False, 'Mutter RecordVirtual never emitted PipeWireStreamAdded'
-            gst = subprocess.Popen(
-                ['gst-launch-1.0', '-q', 'pipewiresrc', f'path={node[0]}', '!',
-                 'video/x-raw,width=1280,height=800', '!', 'fakesink'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            cleanup.append(lambda: (gst.terminate(), gst.wait(timeout=5)))
+            gst = subprocess.Popen(['gst-launch-1.0', '-q', 'pipewiresrc', f'path={node[0]}', '!', 'video/x-raw,width=1280,height=800', '!', 'fakesink'],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            cleanup.append(lambda: stop_proc(gst))
             time.sleep(2.5)
         elif IS_HYPRLAND:
             sig = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
@@ -545,65 +437,48 @@ def check_two_screens():
             time.sleep(1.5)
         else:
             return False, f'unsupported desktop for two screens: {DESKTOPS}'
-
-        size = wait_for(lambda: s if (s := capture_desktop_size()) == (3200, 1080) else None, seconds=15, step=1)
-        if size != (3200, 1080):
-            actual = capture_desktop_size()
-            return False, f'expected 3200x1080 with second screen, got {actual}'
+        if wait_for(lambda: s if (s := capture_desktop_size()) == (3200, 1080) else None, 15, 1) != (3200, 1080):
+            return False, f'expected 3200x1080 with second screen, got {capture_desktop_size()}'
     finally:
         for fn in reversed(cleanup):
-            try:
-                fn()
-            except Exception:
-                pass
-
-    restored = wait_for(lambda: s if (s := capture_desktop_size()) == (1920, 1080) else None, seconds=15, step=1)
-    if restored != (1920, 1080):
+            try: fn()
+            except Exception: pass
+    time.sleep(1.0)
+    if wait_for(lambda: s if (s := capture_desktop_size()) == (1920, 1080) else None, 15, 1) != (1920, 1080):
         return False, f'after removing second screen, expected 1920x1080, got {capture_desktop_size()}'
     return True, 'added 1280x800 -> 3200x1080, removed -> 1920x1080'
 
 
 def check_clipboard():
     from PIL import Image, ImageDraw, ImageFont
-
     with tempfile.TemporaryDirectory(prefix='parity-clip-') as tmpdir:
         img_path = pathlib.Path(tmpdir) / 'text.png'
         img = Image.new('RGB', (600, 140), 'white')
-        draw = ImageDraw.Draw(img)
-        font = None
-        for candidate in [
-            '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-            '/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf',
-            '/usr/share/fonts/google-noto/NotoSans-Bold.ttf',
-            '/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf',
+        font = next((ImageFont.truetype(p, 52) for p in [
+            '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf',
+            '/usr/share/fonts/google-noto/NotoSans-Bold.ttf', '/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf',
             '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
-        ]:
-            if pathlib.Path(candidate).exists():
-                font = ImageFont.truetype(candidate, 52)
-                break
-        draw.text((30, 40), 'PUTGD PARITY 42', fill='black', font=font)
+        ] if pathlib.Path(p).exists()), None)
+        ImageDraw.Draw(img).text((30, 40), 'PUTGD PARITY 42', fill='black', font=font)
         img.save(img_path)
-
         op_id = cli('text.recognize', source='file', path=str(img_path), copy=True)['operationId']
         rec = wait_for(lambda: r if (r := cli('text.inspect', id=op_id)).get('state') in ('completed', 'failed') else None, 30)
         if not rec or rec.get('state') != 'completed' or rec.get('copyStatus') != 'copied':
             return False, f'text.recognize failed to copy: {rec}'
-
-        text_cmd = ['xclip', '-o', '-selection', 'clipboard'] if IS_X11 else ['wl-paste', '--no-newline']
-        clip_text = subprocess.run(text_cmd, capture_output=True, text=True, timeout=10).stdout
+        clip_text = subprocess.run(['xclip', '-o', '-selection', 'clipboard'] if IS_X11 else ['wl-paste', '--no-newline'],
+                                   capture_output=True, text=True, timeout=10).stdout
         if 'PUTGD' not in clip_text or '42' not in clip_text:
             return False, f'clipboard text mismatch: {clip_text!r}'
 
-    # Picture copied by put.gd: use the latest completed image in History.
     records = cli('history.list', limit=10, category='images').get('records', [])
     if not records:
         capture_desktop_size()
-        records = wait_for(lambda: cli('history.list', limit=10, category='images').get('records', []), seconds=10) or []
+        records = wait_for(lambda: cli('history.list', limit=10, category='images').get('records', []), 10) or []
     if not records:
         return False, 'no image record in History to copy'
     cli('history.copyImage', id=records[0]['id'])
-    img_cmd = ['xclip', '-o', '-selection', 'clipboard', '-target', 'image/png'] if IS_X11 else ['wl-paste', '--type', 'image/png']
-    raw = subprocess.run(img_cmd, capture_output=True, timeout=10).stdout
+    raw = subprocess.run(['xclip', '-o', '-selection', 'clipboard', '-target', 'image/png'] if IS_X11 else ['wl-paste', '--type', 'image/png'],
+                         capture_output=True, timeout=10).stdout
     if not raw.startswith(b'\x89PNG\r\n\x1a\n'):
         return False, f'clipboard PNG missing or invalid ({len(raw)} bytes)'
     w, h = struct.unpack('>II', raw[16:24])
@@ -611,9 +486,8 @@ def check_clipboard():
 
 
 def putgd_pids():
-    out = subprocess.run(['pgrep', '-u', str(os.getuid()), '-f', 'putgd'], capture_output=True, text=True).stdout
     pids = set()
-    for tok in out.split():
+    for tok in subprocess.run(['pgrep', '-u', str(os.getuid()), '-f', 'putgd'], capture_output=True, text=True).stdout.split():
         pid = int(tok)
         try:
             exe = os.path.basename(os.readlink(f'/proc/{pid}/exe'))
@@ -625,16 +499,14 @@ def putgd_pids():
 
 
 def check_relogin():
-    before_pids = putgd_pids()
-    if not before_pids:
+    before = putgd_pids()
+    if not before:
         return False, 'could not find running putgd PID before logout'
     rev = cli('settings.get')['metadata']['observedRevision']
     cli('settings.patch', expectedRevision=rev, patch={'preferences': {'launchAtLogin': True}})
     autostart = HOME / '.config/autostart/putgd.desktop'
-    if not wait_for(autostart.exists, seconds=10):
+    if not wait_for(autostart.exists, 10):
         return False, f'{autostart} was not created by preferences.launchAtLogin=true'
-
-    # Hide lab-putgd's autostart so only put.gd's own login entry can start it after re-login.
     hide_lab = HOME / '.config/autostart/putgd-lab.desktop'
     hide_lab.write_text('[Desktop Entry]\nType=Application\nHidden=true\n')
     try:
@@ -650,22 +522,17 @@ def check_relogin():
             subprocess.run(['uwsm', 'stop'], check=True, timeout=15)
         else:
             return False, f'unknown logout command for {DESKTOPS}'
-
-        if not wait_for(lambda: not (putgd_pids() & before_pids), seconds=30, step=0.5):
-            return False, f'old put.gd PIDs {before_pids} never exited after logout'
-
+        if not wait_for(lambda: not (putgd_pids() & before), 30, 0.5):
+            return False, f'old put.gd PIDs {before} never exited after logout'
         def back_up():
             try:
                 cli('settings.get', timeout=5)
                 now = putgd_pids()
-                return now if now and not (now & before_pids) else None
+                return now if now and not (now & before) else None
             except Exception:
                 return None
-
-        after_pids = wait_for(back_up, seconds=60, step=1.0)
-        if not after_pids:
-            return False, 'put.gd did not come back after re-login'
-        return True, f'old_pids={sorted(before_pids)} -> new_pids={sorted(after_pids)}'
+        after = wait_for(back_up, 60, 1.0)
+        return (bool(after), f'old_pids={sorted(before)} -> new_pids={sorted(after)}' if after else 'put.gd did not come back after re-login')
     finally:
         hide_lab.unlink(missing_ok=True)
 
@@ -683,13 +550,14 @@ CHECKS = [
     (9, 'survives logout and re-login', check_relogin),
 ]
 
+passed = 0
 for num, name, fn in CHECKS:
     try:
         ok, detail = fn()
-        record(num, name, ok, detail)
     except Exception as exc:
-        record(num, name, False, f'{type(exc).__name__}: {exc}')
+        ok, detail = False, f'{type(exc).__name__}: {exc}'
+    passed += int(bool(ok))
+    print(f"{'ok  ' if ok else 'FAIL'} {num:2d}. {name}{f' ({detail})' if detail else ''}", flush=True)
 
-passed = sum(1 for _, _, ok, _ in results if ok)
-print(f'\n{passed} of {len(results)} passed', flush=True)
-sys.exit(0 if passed == len(results) else 1)
+print(f'\n{passed} of {len(CHECKS)} passed', flush=True)
+sys.exit(0 if passed == len(CHECKS) else 1)
