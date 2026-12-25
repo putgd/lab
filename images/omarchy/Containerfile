@@ -51,13 +51,13 @@ RUN set -e; \
     systemctl enable dbus-broker.service; \
     systemctl add-wants lab.target lab-omarchy@lab.service; \
     systemctl --global enable lab-vnc.service; \
-    systemctl mask \
+    systemctl mask --force \
       greetd.service systemd-oomd.service systemd-resolved.service systemd-networkd.service \
       rtkit-daemon.service bluetooth.service cups.service avahi-daemon.service \
-      NetworkManager.service ufw.service docker.service \
+      NetworkManager.service docker.service \
       omarchy-boot-confirm.service omarchy-boot-sync.service \
       omarchy-provision-hardware.service omarchy-provision-owner.service omarchy-high-memory.service; \
-    systemctl --global mask \
+    systemctl --global mask --force \
       omarchy-browser-prewarm.service omarchy-sleep-lock.service \
       omarchy-boot-notify.service omarchy-migrate-notify.service \
       omarchy-crash-watch.service omarchy-recover-internal-monitor.service \
