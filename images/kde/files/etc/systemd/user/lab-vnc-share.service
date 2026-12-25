@@ -1,0 +1,14 @@
+[Unit]
+Description=Pass the screen on to any number of viewers, on port 5900
+PartOf=graphical-session.target
+After=graphical-session.target lab-vnc.service
+
+[Service]
+Environment=X11VNC_REFLECT_PASSWORD=lab
+ExecStartPre=/usr/bin/sh -c "until ss -Hltn | grep -q :5901; do sleep 0.2; done"
+ExecStart=/usr/bin/x11vnc -reflect 127.0.0.1:5901 -rfbport 5900 -shared -forever -nopw -quiet
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=plasma-workspace.target
