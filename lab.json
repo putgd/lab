@@ -1,16 +1,23 @@
 {
   "registry": "192.168.68.72:30500",
   "desktops": {
-    "gnome": { "image": "gnome:3c51e5bca349", "package": "fedora45" },
+    "gnome": { "image": "gnome:6ec826c3a392", "package": "fedora45" },
+    "gnome44": { "image": "gnome:8708f60a464a", "package": "fedora44" },
     "kde": { "image": "kde:d224241be841", "package": "fedora45" },
     "ubuntu": { "image": "ubuntu:36297f73dbe5", "package": "ubuntu26.04" },
+    "gnome-x11": { "image": "gnome-x11:4025d49d5ca8", "package": "ubuntu24.04" },
     "kubuntu": { "image": "kubuntu:f46093e33063", "package": "ubuntu26.04" },
+    "kde-x11": { "image": "kde-x11:9dd2171a7708", "package": "ubuntu26.04" },
     "mint": { "image": "mint:d18b8a55cb5a", "package": "ubuntu24.04" },
     "aurora": { "image": "aurora:8f5db72be2e9", "package": "appimage" },
     "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" },
     "nixos-plasma": { "image": "nixos:440ba98a60b6", "package": "nix" }
   },
   "packages": {
+    "fedora44": {
+      "format": "RPM",
+      "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON"
+    },
     "fedora45": {
       "format": "RPM",
       "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON"
