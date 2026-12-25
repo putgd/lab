@@ -240,7 +240,9 @@ because a new server has new certificates. That is the price of one server inste
     workstation, adds a cluster page, and shows every test pod that has a port named `vnc`. See
     [wall/README.md](../wall/README.md).
   - **An image registry**, on port 30500 of every machine. Anyone on the network can pull from it; pushing needs a
-    password. Packages built from a working folder go after a week without use; all other tags stay.
+    password. Packages built from a working folder go after a week without use. The registry keeps
+    [pinned and recent desktop images](../images/README.md#keeping-a-desktop-image). The release packages,
+    wall and nightly images stay.
   - **Nineteen desktops** since 2026-12-25: GNOME, KDE Plasma, Cinnamon, Budgie and Hyprland, on Fedora 44 and 45,
     Ubuntu 24.04 and 26.04, Kubuntu, Mint, Debian 13, KDE neon, Aurora, Arch with Omarchy, and NixOS, with Wayland and
     X11. See [images/README.md](../images/README.md). They ask for nothing.
@@ -255,13 +257,16 @@ because a new server has new certificates. That is the price of one server inste
     what changed. Builds and desktops spread over the workers, and each worker keeps its own build cache. The command
     uses its own login that can start jobs in one namespace and see no secrets.
   - **GPU sharing.** Up to 8 containers per worker use its GPU at once, without being privileged.
+  - **Desktop checks.** [lab checks](../tests/README.md) runs put.gd's own checks on a release with the driver
+    from a working copy. The [nightly controller](../nightly/README.md) runs the local checks on eight desktops
+    from inside the cluster. Both trials on 2026-12-25 with the corrected driver passed all 120 checks.
+    The second run took 17 minutes without a retry. The daily schedule is suspended during the trials.
 
   - **Test logins.** They are one secret in AWS Secrets Manager, `putgd-lab/test-logins`. External Secrets copies the
     fields a test asks for into the cluster, with an AWS key that can read that secret and nothing else. Only the
     `desktops` and `nightly` namespaces may ask. See [secrets.tf](../terraform/cluster/secrets.tf).
 
-  Still to do: starting tests by themselves for each new commit on nightly, put.gd's own desktop checks on these
-  containers (part 4), and k3s upgrades.
+  Still to do are checks for each new commit on nightly, the remaining desktop checks (part 4) and k3s upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list.
   - **aurora-amd is now `lab71`,** installed on 2026-12-24 after Patrick's go. It restarted into the stick before the
     planned one-time boot entry was set, and before the stick's checksum had been checked on that machine. The
