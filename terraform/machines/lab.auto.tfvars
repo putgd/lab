@@ -13,6 +13,9 @@ machines = {
   }
 }
 
+# Cleared for erasing right now. Take a machine out once it is installed.
+stick = ["lab72"]
+
 k3s = {
   version = "v1.37.4+k3s1"
   sha256  = "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"

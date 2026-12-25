@@ -34,6 +34,16 @@ variable "macs" {
   }
 }
 
+variable "stick" {
+  description = "The machines that the USB stick may erase and install. It refuses every other one."
+  type        = set(string)
+
+  validation {
+    condition     = length(var.stick) > 0 && length(setsubtract(var.stick, keys(var.machines))) == 0
+    error_message = "Name at least one machine, and only machines from the list."
+  }
+}
+
 variable "k3s" {
   description = "The k3s release, and the SHA-256 of its k3s file from sha256sum-amd64.txt."
 

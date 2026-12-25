@@ -92,7 +92,7 @@ data "butane_config" "stick" {
       for name, m in var.machines : local.card[name] => {
         disk   = m.disk
         config = data.butane_config.machine[name].rendered
-      }
+      } if contains(var.stick, name)
     }
   })
 }
