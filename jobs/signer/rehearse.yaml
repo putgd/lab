@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: signer-rehearsal
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: offline, namespace: signer-rehearsal}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: signer-6cebf69802f2, namespace: signer-rehearsal}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1200
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: signer
+        image: localhost:30500/signer:6cebf69802f2
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        resources:
+          requests: {cpu: "1", memory: 512Mi}
+          limits: {cpu: "3", memory: 2Gi}
+        volumeMounts:
+        - {name: temporary, mountPath: /tmp}
+        - {name: home, mountPath: /home/signer}
+      volumes:
+      - name: temporary
+        emptyDir: {medium: Memory, sizeLimit: 1Gi}
+      - name: home
+        emptyDir: {medium: Memory, sizeLimit: 64Mi}
