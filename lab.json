@@ -8,7 +8,8 @@
     "mint": { "image": "mint:d18b8a55cb5a", "package": "ubuntu24.04" },
     "aurora": { "image": "aurora:8f5db72be2e9", "package": "appimage" },
     "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" },
-    "budgie": { "image": "budgie:eae46fc659da", "package": "fedora45" }
+    "budgie": { "image": "budgie:eae46fc659da", "package": "fedora45" },
+    "budgie-ubuntu": { "image": "budgie-ubuntu:456638794080", "package": "ubuntu26.04" }
   },
   "packages": {
     "fedora45": {

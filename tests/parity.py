@@ -437,7 +437,8 @@ def check_two_screens():
                 check=True, env=henv, timeout=10,
             )
         elif IS_BUDGIE:
-            subprocess.run(['wlr-randr', '--output', 'HEADLESS-2', '--on', '--custom-mode', '1280x800', '--pos', '1920,0'],
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--pos', '0,0',
+                            '--output', 'HEADLESS-2', '--on', '--custom-mode', '1280x800', '--pos', '1920,0'],
                            check=True, timeout=10)
             cleanup.append(lambda: subprocess.run(['wlr-randr', '--output', 'HEADLESS-2', '--off'], capture_output=True, timeout=10))
             time.sleep(1.5)

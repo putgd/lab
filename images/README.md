@@ -13,6 +13,7 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | [aurora](aurora/Containerfile) | Aurora 45 (Universal Blue) with KDE Plasma on Wayland and one 1920x1080 screen, AppImage only |
 | [omarchy](omarchy/Containerfile) | Omarchy 4.6 (Arch Linux) with Hyprland on Wayland and one 1920x1080 screen |
 | [budgie](budgie/Containerfile) | Fedora 45 (and Fedora 44 with `FEDORA=44`) with Budgie on labwc Wayland and one 1920x1080 screen |
+| [budgie-ubuntu](budgie-ubuntu/Containerfile) | Ubuntu Budgie 26.04 with Budgie on labwc Wayland and one 1920x1080 screen |
 
 Nothing in an image may wait for a person. So the user `lab` is logged in from the start, the keyring is open, the
 screen never locks, no welcome window or permission prompt opens, GNOME starts on the desktop, and put.gd keeps its
