@@ -49,9 +49,6 @@ export function podRunRecord(pod, now = Date.now() / 1000) {
   const term = cs?.state?.terminated ?? cs?.lastState?.terminated;
   const start = seconds(term?.startedAt) ?? seconds(pod.status?.startTime) ?? seconds(pod.metadata?.creationTimestamp) ?? now;
   const end = seconds(term?.finishedAt) ?? now;
-  // A test somebody stopped neither passed nor failed. deletionTimestamp is the request plus the grace period.
-  const deleted = seconds(pod.metadata?.deletionTimestamp);
-  if (deleted != null && end >= deleted - (pod.metadata?.deletionGracePeriodSeconds ?? 0)) return null;
   return {
     uid,
     image: imageRef?.ref ?? null,
@@ -141,6 +138,8 @@ export class RunHistory {
   recordPods(pods, now = Date.now() / 1000) {
     const added = [];
     for (const pod of pods) {
+      // A test deleted while it still runs was stopped by somebody: it neither passed nor failed.
+      if (pod.metadata?.deletionTimestamp && pod.status?.phase === 'Running') this.seen.add(pod.metadata.uid);
       const record = podRunRecord(pod, now);
       if (!record || this.seen.has(record.uid)) continue;
       this.seen.add(record.uid);

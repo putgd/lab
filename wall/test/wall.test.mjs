@@ -250,7 +250,7 @@ test('cluster status caps at three worst problems and flags stale or unreachable
 
 const testRunPod = (uid, { image = 'localhost:30500/gnome:tag1', putgd = 'localhost:30500/putgd:p1', phase = 'Succeeded', nodeName = 'lab71', startedAt, finishedAt, owner = 'Job', deleted } = {}) => ({
   metadata: { uid, name: `test-${uid}`, namespace: 'runs', ownerReferences: [{ kind: owner }],
-    ...(deleted ? { deletionTimestamp: iso(deleted), deletionGracePeriodSeconds: 30 } : {}), labels: { 'lab.put.gd/run': 'desktop' }, creationTimestamp: iso(startedAt) },
+    ...(deleted ? { deletionTimestamp: iso(deleted) } : {}), labels: { 'lab.put.gd/run': 'desktop' }, creationTimestamp: iso(startedAt) },
   spec: {
     nodeName,
     containers: [{ name: 'desktop', image }],
@@ -258,7 +258,7 @@ const testRunPod = (uid, { image = 'localhost:30500/gnome:tag1', putgd = 'localh
   },
   status: {
     phase,
-    containerStatuses: [{ name: 'desktop', state: { terminated: { startedAt: iso(startedAt), finishedAt: iso(finishedAt) } } }],
+    containerStatuses: [{ name: 'desktop', state: { terminated: { startedAt: iso(startedAt), finishedAt: finishedAt && iso(finishedAt) } } }],
   },
 });
 
@@ -298,8 +298,10 @@ test('only finished test jobs count, not a desktop opened by hand or a test some
   const history = new RunHistory(null, now);
   history.recordPods([
     testRunPod('by-hand', { startedAt: now - 60, finishedAt: now - 5, owner: 'ReplicaSet' }),
-    testRunPod('stopped', { startedAt: now - 60, finishedAt: now - 8, phase: 'Failed', deleted: now - 10 + 30 }),
-    testRunPod('removed-after', { startedAt: now - 60, finishedAt: now - 20, phase: 'Failed', deleted: now - 10 + 30 }),
+    // Kubernetes moves the deletion time to the very end, after the container has finished
+    testRunPod('stopped', { startedAt: now - 60, phase: 'Running', deleted: now + 5 }),
+    testRunPod('stopped', { startedAt: now - 60, finishedAt: now - 8, phase: 'Failed', deleted: now - 1 }),
+    testRunPod('removed-after', { startedAt: now - 60, finishedAt: now - 20, phase: 'Failed', deleted: now - 10 }),
     testRunPod('old-fail', { startedAt: now - 7300, finishedAt: now - 7200, phase: 'Failed' }),
   ], now);
   assert.deepEqual(history.records.map(r => r.uid), ['removed-after', 'old-fail']);
