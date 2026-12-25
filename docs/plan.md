@@ -300,10 +300,13 @@ because a new server has new certificates. That is the price of one server inste
   What a container can't do, and what to do instead:
 
   - **The picture on a real monitor.** These screens are virtual, so nothing here tests a display cable or panel.
-  - **Changing the clock.** Containers share their machine's clock. put.gd needs a test setting for its update reminder.
+  - **Changing the clock.** Containers share their machine's clock. One check moves it 16 minutes on, past the first
+    look for an update. It can wait those minutes instead.
   - **Text consoles.** The one check that switches to one can run Sway without a screen instead.
-  - **Input through `/dev/uinput`,** which scrolling capture's test uses. It has to use the desktop's own remote
-    control, as the smoke test does.
+  - **Input through `/dev/uinput`.** Such a device belongs to the whole machine. The scrolling checks use the desktop's
+    own remote control instead, and run in containers since 2026-12-25.
+  - **Fractional scaling on X11 (Mint).** The X server's dummy display can't do it. The kernel's virtual display driver
+    (`vkms`) might.
   - **Snap.** Kubuntu's Firefox is Mozilla's DEB here.
   - **A second screen on Budgie with Wayland.** Its window manager crashes, see [images/README.md](../images/README.md).
 

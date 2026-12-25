@@ -9,6 +9,8 @@ compiled, installed or tested on this computer.
   lab test my_test.py         run your own script instead; several run at the same time
   lab test --putgd TAG        test a package that is already in the lab registry
   lab build                   only build the package
+  lab checks 26.1224.11720-nightly 'outcomes.*'
+                              run put.gd's own desktop checks, as they are in this folder, on a published version
 """
 import argparse
 import concurrent.futures
@@ -18,6 +20,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import secrets
 import signal
 import subprocess
@@ -189,7 +192,7 @@ def tail(log, lines):
     return '\n'.join([line for line in log.read_text().splitlines() if not line.startswith('[')][-lines:])
 
 
-# The two things it does
+# The three things it does
 
 def build(source, package):
     """Builds the package, unless exactly these files were built before. Returns its tag in the lab registry."""
@@ -235,6 +238,39 @@ def test(desktop, putgd, script, node, title):
     return passed
 
 
+SOURCES = ['tools', 'tests', 'schemas', 'src', 'docs/automation', 'docs/user', 'integrations', 'config', 'packaging']
+
+
+def checks(source, desktop, version, recipes, package, node, minutes):
+    """Runs put.gd's own checks on a fresh desktop and keeps their results and pictures. Returns the results."""
+    config, name = CONFIG['desktops'][desktop], f'checks-{RUN}-{secrets.token_hex(2)}'
+    folder = LOGS / f'{desktop}-{package}-{secrets.token_hex(2)}'
+    folder.mkdir()
+    start(name, 'desktop', {'image': config['image'], 'putgd': f'putgd:{version}-{package}', 'catalog': f'putgd:{version}-catalog',
+                            'test': (LAB / 'tests/checks.py').read_text(), 'node': node, 'minutes': minutes,
+                            'settings': {'profile': config['checks'], 'recipes': recipes},
+                            'title': f'{recipes} on {desktop}, {version}'})
+    where = pod(name, desktop)
+    as_lab = [*KUBECTL, 'exec', '-i', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c']
+    run(*as_lab, 'mkdir ~/repo && tar -xz -C ~/repo && touch ~/repo-sent',
+        input=run('git', '-C', source.root, 'archive', '--format=tar.gz', source.commit, *SOURCES, env=source.env))
+    results = []
+
+    def step(line):
+        if match := re.match(r' *\d+/\d+ (\S+) +(\d+)s (.*)', line):
+            say(desktop, f'{match[1]}, {match[2]} s, {match[3] if match[1] != "passed" else match[3].split(":")[0]}'[:400])
+        if line.startswith('RESULTS '):
+            results.extend(json.loads(line[8:]))
+            archive = run(*as_lab, 'tar -cz -C ~/work/map-suite/runs . && touch ~/results-taken')
+            run('tar', '-xz', '-C', folder, input=archive)
+    passed = follow(name, folder / 'log.txt', step)
+    remove(name)
+    if not passed and all(r['result'] == 'passed' for r in results):   # it ended before its last check, or could not start
+        results.append({'recipe': recipes, 'result': 'couldnt-run', 'seconds': 0, 'reason': tail(folder / 'log.txt', 5)})
+    say(desktop, f'{sum(r["result"] == "passed" for r in results)} of {len(results)} passed, all of it is in {folder}')
+    return results
+
+
 def stopped(*_):
     remove(*list(jobs))
     os._exit(130)
@@ -250,6 +286,14 @@ def main():
     testing.add_argument('--node', default='', help='the machine for the desktops, for example lab71')
     building = commands.add_parser('build', help='only build the package')
     building.add_argument('package', nargs='*', help=f"default: all of {', '.join(CONFIG['packages'])}")
+    checking = commands.add_parser('checks', help="run put.gd's own desktop checks on a published version")
+    checking.add_argument('version', help='for example 26.1224.11720-nightly; images/putgd.sh puts it into the lab registry')
+    checking.add_argument('recipes', help="which checks, for example 'outcomes.*' for the nightly's or 'scroll.*,editor.*'")
+    checking.add_argument('--desktop', action='append', choices=[d for d, c in CONFIG['desktops'].items() if 'checks' in c],
+                          help='default: each of these')
+    checking.add_argument('--package', help="another package than the desktop's own, for example appimage")
+    checking.add_argument('--node', default='', help='the machine for the desktops')
+    checking.add_argument('--minutes', type=int, default=60, help='how long they may take (60)')
     arguments = parser.parse_args()
     for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(stop, stopped)
@@ -262,6 +306,14 @@ def main():
             for tag in pool.map(lambda p: build(source, p), arguments.package or CONFIG['packages']):
                 print(tag)
             return 0
+        if arguments.command == 'checks':
+            source = Source(pathlib.Path(temporary))
+            desktops = arguments.desktop or [d for d, c in CONFIG['desktops'].items() if 'checks' in c]
+            every = pool.map(lambda d: checks(source, d, arguments.version, arguments.recipes, arguments.package or
+                                              CONFIG['desktops'][d]['package'], arguments.node, arguments.minutes), desktops)
+            every = [result for results in every for result in results]
+            say('result', f'{sum(r["result"] == "passed" for r in every)} of {len(every)} passed')
+            return 0 if every and all(r['result'] == 'passed' for r in every) else 1
         desktops = arguments.desktop or [
             d for d, cfg in CONFIG['desktops'].items() if arguments.putgd or cfg['package'] in CONFIG['packages']
         ]

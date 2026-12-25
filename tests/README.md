@@ -29,6 +29,24 @@ checks before exiting, prints one `ok` or `FAIL` line for each, and exits 1 if a
 A test script runs as the logged-in user when put.gd is ready. Exit code 0 is a pass. It should do what a user does,
 or use `putgd-cli`, so that it works for a package and for an AppImage.
 
+## put.gd's own desktop checks
+
+put.gd's repository has some hundreds of checks that use the app as a person would, in `tools/lab/map_suite`. `lab
+checks` runs them on a published version, with the tools from your checkout:
+
+```sh
+~/work/lab/lab checks 26.1224.11720-nightly 'outcomes.*'                    # what the nightly check runs, on every desktop
+~/work/lab/lab checks 26.1224.11720-nightly 'scroll.*' --desktop kubuntu --package appimage
+```
+
+Put the version into the registry first: `images/putgd.sh VERSION FORMAT` for its packages and `images/putgd.sh VERSION
+catalog` for its reference pictures. The checks of one desktop run one after another, each desktop by itself. Only the
+desktops with `checks` in [lab.json](../lab.json) can run them: it names their profile in put.gd's repository. Every
+result, log and picture ends up in `~/.cache/putgd-lab`. A check that says `couldnt-run` found something wrong with the
+desktop and not with put.gd.
+
+[checks.py](checks.py) is the part that runs on the desktop.
+
 ## Which desktops and packages
 
 [lab.json](../lab.json) lists the desktops, which package each one installs, and how that package is built. An AppImage

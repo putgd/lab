@@ -6,6 +6,7 @@ metadata:
   name: {{ .Release.Name }}
 data:
   run: {{ .Values.test | toJson }}
+  settings.json: {{ .Values.settings | toJson | quote }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -65,6 +66,9 @@ spec:
             {{- if .Values.putgd }}
             - { name: putgd, mountPath: /putgd }
             {{- end }}
+            {{- if .Values.catalog }}
+            - { name: catalog, mountPath: /catalog }
+            {{- end }}
             {{- if .Values.test }}
             - { name: test, mountPath: /lab-test }
             {{- end }}
@@ -75,6 +79,9 @@ spec:
         - { name: marks, downwardAPI: { items: [{ path: version-count-off, fieldRef: { fieldPath: metadata.name } }] } }
         {{- with .Values.putgd }}
         - { name: putgd, image: { reference: {{ printf "%s/%s" $.Values.registry . | quote }} } }
+        {{- end }}
+        {{- with .Values.catalog }}
+        - { name: catalog, image: { reference: {{ printf "%s/%s" $.Values.registry . | quote }} } }
         {{- end }}
         {{- if .Values.test }}
         - { name: test, configMap: { name: {{ .Release.Name }}, defaultMode: 0755 } }

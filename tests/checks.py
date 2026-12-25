@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Runs put.gd's own desktop checks here: tools/lab/map_suite in its repository. `lab checks` starts this.
+
+lab sends put.gd's tools as /home/lab/repo and takes the folder of results at the end. The last line has them in short.
+"""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+HOME = pathlib.Path('/home/lab')
+REPO, SUITE = HOME / 'repo', HOME / 'work/map-suite'
+WITNESS = 'putgd-lab-witness@put.gd'
+settings = json.loads(pathlib.Path('/lab-test/settings.json').read_text())
+os.environ.update(HOME=str(HOME), USER='lab')
+
+
+def wait(what, ready, seconds):
+    end = time.monotonic() + seconds
+    while not ready():
+        if time.monotonic() > end:
+            sys.exit(f'{what} did not come within {seconds} seconds')
+        time.sleep(0.3)
+
+
+def output(*command):
+    return subprocess.run(command, capture_output=True, text=True).stdout
+
+
+def add_gnome_witness():
+    """The extension that tells the checks which windows there are. GNOME loads it at the next login."""
+    folder = HOME / '.local/share/gnome-shell/extensions' / WITNESS
+    folder.mkdir(parents=True)
+    for file in (REPO / 'tools/lab/surface_driver/compositor/gnome-witness').glob('*.js*'):
+        shutil.copy(file, folder)
+    # In a process of its own: GLib ends every process that has used the session's bus when a logout closes it.
+    subprocess.run([sys.executable, '-c', f"""from gi.repository import Gio
+shell = Gio.Settings.new('org.gnome.shell')
+shell.set_strv('enabled-extensions', [*shell.get_strv('enabled-extensions'), '{WITNESS}'])
+Gio.Settings.sync()"""], check=True)
+    ready, before = pathlib.Path('/run/user/1000/lab-ready'), output('pgrep', '-x', 'gnome-shell')
+    ready.unlink()
+    subprocess.run(['gnome-session-quit', '--logout', '--no-prompt'], check=True)
+    wait('The next login', lambda: ready.exists() and ready.stat().st_size and output('pgrep', '-x', 'gnome-shell') != before
+         and 'ACTIVE' in output('gnome-extensions', 'info', WITNESS), 90)
+
+
+wait("put.gd's tools", (HOME / 'repo-sent').exists, 120)
+package = next(path for path in pathlib.Path('/putgd').iterdir() if path.name.startswith('putgd'))
+tag = 'v' + re.match(r'putgd-([\d.]+(-nightly)?)-', package.name)[1]
+kind = next(kind for end, kind in (('.deb', 'deb'), ('.rpm', 'rpm'), ('.pkg.tar.zst', 'arch'), ('.AppImage', 'appimage'))
+            if package.name.endswith(end))
+(SUITE / 'builds' / tag).mkdir(parents=True)
+(SUITE / 'runs').mkdir()
+(SUITE / 'builds' / tag / 'catalog').symlink_to('/catalog')
+if '-gnome-' in settings['profile']:
+    add_gnome_witness()
+if '-hyprland-' in settings['profile']:
+    # A screen without a monitor has no pointer of its own: Hyprland draws it into the screen, and so into what put.gd captures.
+    os.environ['HYPRLAND_INSTANCE_SIGNATURE'] = next(pathlib.Path('/run/user/1000/hypr').iterdir()).name
+    subprocess.run(['hyprctl', 'eval', 'hl.config({cursor={invisible=true}})'], check=True)
+subprocess.run([sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'], '--package', kind,
+                '--recipes', settings['recipes'], '--parked', '--in-a-row', '99'], cwd=REPO, stderr=subprocess.STDOUT)
+runs = list((SUITE / 'runs').glob('*/results.json'))
+results = json.loads(runs[0].read_text())['results'] if runs else []
+planned = len(json.loads((runs[0].parent / 'run.json').read_text())['recipes']) if runs else 0
+print('RESULTS ' + json.dumps([{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]), flush=True)
+wait('Someone to take the results', (HOME / 'results-taken').exists, 120)
+sys.exit(0 if results and len(results) == planned and all(r['result'] == 'passed' for r in results) else 1)
