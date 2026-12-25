@@ -1,1 +1,1 @@
-{"uuid": "lab@put.gd", "name": "Lab", "description": "Start on the desktop, not in the overview", "shell-version": ["51"]}
+{"uuid": "lab@put.gd", "name": "Lab", "description": "Start on the desktop, not in the overview", "shell-version": ["50", "51"]}

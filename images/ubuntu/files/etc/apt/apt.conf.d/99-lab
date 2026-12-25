@@ -1,0 +1,2 @@
+# Never prompt about changed conffiles when lab-init installs a package.
+DPkg::Options { "--force-confdef"; "--force-confold"; };
