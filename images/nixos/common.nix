@@ -170,7 +170,7 @@ in
   '';
 
   # Reuse common lab systemd units and autostart entry directly.
-  systemd.defaultUnit = "lab.target";
+  systemd.defaultUnit = lib.mkForce "lab.target";
   systemd.units."lab.target".text = builtins.readFile ./common/etc/systemd/system/lab.target;
   systemd.units."lab-test.service".text = (builtins.readFile ./common/etc/systemd/system/lab-test.service) + ''
 
