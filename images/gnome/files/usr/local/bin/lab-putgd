@@ -15,10 +15,11 @@ fi
 
 putgd --background &
 for _ in $(seq 150); do
-  revision=$(cli settings.get | grep -o '"observedRevision":"[^"]*"' | cut -d'"' -f4)
-  [ -n "$revision" ] && break
+  settings=$(cli settings.get)
+  case $settings in *'"ok":true'*) break ;; esac
   sleep 0.2
 done
+revision=$(echo "$settings" | grep -o '"observedRevision":"[^"]*"' | cut -d'"' -f4) # empty before the first change
 # A new put.gd has no upload destination, and would ask where to put a capture.
 cli settings.patch "{\"expectedRevision\":\"$revision\",\"patch\":{\"archive\":{\"keepUploads\":true}}}"
 
