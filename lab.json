@@ -7,7 +7,7 @@
     "kubuntu": { "image": "kubuntu:f46093e33063", "package": "ubuntu26.04" },
     "mint": { "image": "mint:d18b8a55cb5a", "package": "ubuntu24.04" },
     "aurora": { "image": "aurora:8f5db72be2e9", "package": "appimage" },
-    "omarchy": { "image": "omarchy:80ea8d314b3e", "package": "archlinux" }
+    "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" }
   },
   "packages": {
     "fedora45": {
