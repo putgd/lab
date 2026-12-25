@@ -23,7 +23,7 @@ desktops = {
   }
   mint-deb = {
     title = "Cinnamon on Linux Mint 22.3, DEB"
-    image = "mint:b24c43a5f913"
+    image = "mint:ef595a770d61"
     putgd = "putgd:26.1224.11720-nightly-ubuntu24.04"
   }
 }

@@ -4,7 +4,7 @@
     "gnome": { "image": "gnome:219d61539c69", "package": "fedora45" },
     "kde": { "image": "kde:92924831f672", "package": "fedora45" },
     "ubuntu": { "image": "ubuntu:5570a3368309", "package": "ubuntu26.04" },
-    "mint": { "image": "mint:b24c43a5f913", "package": "ubuntu24.04" }
+    "mint": { "image": "mint:ef595a770d61", "package": "ubuntu24.04" }
   },
   "packages": {
     "fedora45": {
