@@ -9,8 +9,8 @@ FROM docker.io/library/archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3
 COPY omarchy/files/etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist
 COPY omarchy/files/etc/pacman.conf /etc/pacman.conf
 
-# Bootstrap Omarchy's signing key before requiring signatures on [omarchy], then sync the base image
-# to Omarchy's pinned mirror and install the full Omarchy desktop, headless parent, VNC and test tools.
+# Split installs into smaller layers so each blob uploads cleanly to the lab registry.
+# 1. Bootstrap Omarchy's signing key, sync base packages to Omarchy's pinned mirror, and install Omarchy itself.
 RUN set -e; \
     sed -i '/^\[omarchy\]/a SigLevel = Optional TrustAll' /etc/pacman.conf; \
     pacman-key --init; \
@@ -20,20 +20,29 @@ RUN set -e; \
     sed -i '/^SigLevel = Optional TrustAll$/d' /etc/pacman.conf; \
     pacman -Syuu --noconfirm; \
     pacman -S --noconfirm --needed \
-      systemd dbus-broker-units polkit sudo iproute2 procps-ng \
-      omarchy folio foot xdg-terminal-exec \
+      systemd dbus-broker-units polkit sudo iproute2 procps-ng omarchy; \
+    rm -f /var/cache/pacman/pkg/*
+
+# 2. Omarchy desktop apps, headless parent compositor (kwin_wayland), VNC server and graphics drivers.
+RUN set -e; \
+    pacman -S --noconfirm --needed \
+      folio foot xdg-terminal-exec \
       xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-utils \
       pipewire-pulse pipewire-alsa gst-plugin-pipewire libpulse \
       qt6-multimedia qt6-shadertools qt6-imageformats qtengine \
       adwaita-cursors gnome-themes-extra noto-fonts noto-fonts-emoji woff2-font-awesome maplemono-nf-cn-basic \
-      grim slurp wl-clipboard xclip wayvnc \
-      kwin \
-      mesa mesa-utils libva-utils intel-media-driver \
+      grim slurp wl-clipboard wayvnc kwin \
+      mesa mesa-utils libva-utils intel-media-driver fuse3; \
+    rm -f /var/cache/pacman/pkg/*
+
+# 3. Shared test tools (see images/README.md) and locale generation.
+RUN set -e; \
+    pacman -S --noconfirm --needed \
       firefox ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-plugin-gtk \
       at-spi2-core python-atspi python-dbus python-gobject \
-      zbar zxing-cpp tesseract-data-eng tesseract-data-deu tesseract-data-fra tesseract \
+      xclip zbar zxing-cpp tesseract-data-eng tesseract-data-deu tesseract-data-fra tesseract \
       python-pillow python-pyqt6 python-cairo gtk3 gtk4 qtkeychain-qt6 \
-      xdotool xorg-xprop xorg-xwininfo xorg-xrandr glib2 libnotify libsecret fuse3; \
+      xdotool xorg-xprop xorg-xwininfo xorg-xrandr glib2 libnotify libsecret; \
     sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen; \
     locale-gen; \
     rm -f /var/cache/pacman/pkg/*
