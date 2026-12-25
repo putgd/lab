@@ -1,14 +1,14 @@
 {
   "registry": "192.168.68.72:30500",
   "desktops": {
-    "gnome": { "image": "gnome:c63851613079", "package": "fedora45" },
+    "gnome": { "image": "gnome:85d1108d9955", "package": "fedora45" },
     "gnome44": { "image": "gnome:9e0a984728d8", "package": "fedora44" },
-    "kde": { "image": "kde:734d71631182", "package": "fedora45" },
-    "ubuntu": { "image": "ubuntu:da8266047531", "package": "ubuntu26.04" },
-    "kubuntu": { "image": "kubuntu:33eb3b105c45", "package": "ubuntu26.04" },
+    "kde": { "image": "kde:d224241be841", "package": "fedora45" },
+    "ubuntu": { "image": "ubuntu:36297f73dbe5", "package": "ubuntu26.04" },
+    "kubuntu": { "image": "kubuntu:f46093e33063", "package": "ubuntu26.04" },
     "kde-x11": { "image": "kde-x11:9dd2171a7708", "package": "ubuntu26.04" },
-    "mint": { "image": "mint:ef595a770d61", "package": "ubuntu24.04" },
-    "aurora": { "image": "aurora:04ed6eaee5b9", "package": "appimage" }
+    "mint": { "image": "mint:d18b8a55cb5a", "package": "ubuntu24.04" },
+    "aurora": { "image": "aurora:8f5db72be2e9", "package": "appimage" }
   },
   "packages": {
     "fedora44": {
