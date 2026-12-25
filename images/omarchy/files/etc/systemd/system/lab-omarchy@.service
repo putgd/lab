@@ -1,0 +1,17 @@
+[Unit]
+Description=Headless Omarchy Hyprland Wayland session for %i
+After=systemd-user-sessions.service dbus.service
+
+[Service]
+User=%i
+PAMName=lab-omarchy
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_CLASS=user
+Environment=XDG_SEAT=seat0
+Environment=XDG_SESSION_DESKTOP=Hyprland
+Environment=XDG_CURRENT_DESKTOP=Hyprland
+Environment=OMARCHY_PATH=/usr/share/omarchy
+Environment=USER=%i
+ExecStart=/bin/sh -c 'systemctl --user daemon-reload 2>/dev/null || true; exec /usr/share/omarchy/default/splash/login-session'
+Restart=always
+RestartSec=1
