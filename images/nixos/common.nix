@@ -235,6 +235,7 @@ in
     labVncCheck
     pythonEnv
     libsecret
+    chromium
     glib
     dbus
     libnotify

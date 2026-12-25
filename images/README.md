@@ -43,6 +43,7 @@ Aurora ship H.264 VA-API encoding on both Intel and AMD.
 | --- | --- | --- | --- | --- | --- |
 | VA-API drivers | `vainfo`, Intel & AMD drivers | `libva-utils`, `libva-intel-media-driver`, `mesa-dri-drivers` (`mesa-va-drivers` on F44) | `vainfo`, `intel-media-va-driver`, `mesa-va-drivers` | `libva-utils`, `intel-media-driver`, `mesa` | `libva-utils`, `intel-media-driver`, `mesa` |
 | Browser | `firefox` | `firefox` | `firefox` (Mint/Debian) or Mozilla `.deb` (Ubuntu/Kubuntu) | `firefox` | `firefox` |
+| Second browser, on the seven desktops the scrolling checks use | `google-chrome-stable` or `chromium` | Google's `.rpm` | Google's `.deb` | `chromium` | `chromium` |
 | Audio | `pactl`, `parec` | `pulseaudio-utils` | `pulseaudio-utils` | `libpulse` | `pulseaudio` |
 | Media grading | `ffmpeg`, `ffprobe`, `gst-launch-1.0`, `gtksink` | `ffmpeg-free`, `gstreamer1-plugins-good-gtk` | `ffmpeg`, `gstreamer1.0-tools`, `gstreamer1.0-gtk3`, `gir1.2-gstreamer-1.0` | `ffmpeg`, `gstreamer`, `gst-plugins-base`, `gst-plugins-good`, `gst-plugin-gtk` | `ffmpeg`, `gst_all_1.gstreamer`, `gst_all_1.gst-plugins-base`, `gst_all_1.gst-plugins-good` |
 | Accessibility | `org.a11y.Bus`, `pyatspi`, `Atspi`, `dbus` | `at-spi2-core`, `gobject-introspection`, `python3-pyatspi`, `python3-dbus`, `python3-gobject` | `at-spi2-core`, `gir1.2-atspi-2.0`, `python3-pyatspi`, `python3-dbus`, `python3-gi` | `at-spi2-core`, `python-atspi`, `python-dbus`, `python-gobject` | `at-spi2-core`, `python3Packages.pyatspi`, `python3Packages.dbus-python`, `python3Packages.pygobject3` |

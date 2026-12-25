@@ -19,6 +19,12 @@ RUN dnf -y --setopt=install_weak_deps=False install \
       krfb x11vnc gnome-keyring libei procps-ng iproute egl-utils libsecret fuse3 \
     && dnf clean all
 
+# Chrome, because the scrolling checks read pages in it too.
+RUN rpm --import https://dl.google.com/linux/linux_signing_key.pub \
+    && dnf -y --setopt=install_weak_deps=False install https://dl.google.com/linux/direct/google-chrome-stable_current_x86_64.rpm \
+    && rm -f /etc/yum.repos.d/google-chrome.repo \
+    && dnf clean all
+
 COPY common/files/ /
 COPY kde/files/ /
 RUN useradd --create-home --uid 1000 lab \

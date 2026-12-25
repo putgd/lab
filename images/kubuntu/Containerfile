@@ -62,6 +62,14 @@ RUN set -e; \
     rm /etc/apt/sources.list.d/mozilla.sources /etc/apt/preferences.d/mozilla /etc/apt/keyrings/packages.mozilla.org.asc; \
     apt-get clean
 
+# Chrome, because the scrolling checks read pages in it too. Its package list goes, so apt never waits for Google.
+RUN set -e; \
+    curl -fsSLo /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install /tmp/chrome.deb; \
+    rm /tmp/chrome.deb /etc/apt/sources.list.d/google-chrome*; \
+    apt-get clean
+
 COPY common/files/ /
 COPY kde/files/ /
 COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab

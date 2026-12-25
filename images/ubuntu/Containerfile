@@ -34,7 +34,7 @@ RUN set -e; \
       pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils gstreamer1.0-pipewire \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-tools gstreamer1.0-gtk3 gstreamer1.0-x gir1.2-gstreamer-1.0 \
       ffmpeg at-spi2-core gir1.2-atspi-2.0 python3-gi python3-gi-cairo python3-pyatspi python3-dbus \
-      python3-pil python3-pyqt6 gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 \
+      python3-pil python3-pyqt6 gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 libqt6waylandclient6 \
       wl-clipboard xclip zbar-tools zxing-cpp-tools tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
       xdotool x11-utils x11-xserver-utils libglib2.0-bin libnotify-bin \
       procps iproute2 libsecret-tools x11vnc fuse3 \
@@ -49,6 +49,14 @@ RUN set -e; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install firefox; \
     rm /etc/apt/sources.list.d/mozilla.sources /etc/apt/preferences.d/mozilla /etc/apt/keyrings/packages.mozilla.org.asc; \
+    apt-get clean
+
+# Chrome, because the scrolling checks read pages in it too. Its package list goes, so apt never waits for Google.
+RUN set -e; \
+    curl -fsSLo /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install /tmp/chrome.deb; \
+    rm /tmp/chrome.deb /etc/apt/sources.list.d/google-chrome*; \
     apt-get clean
 
 COPY --from=grd-vnc /tmp/build/src/gnome-remote-desktop-daemon /usr/libexec/gnome-remote-desktop-daemon

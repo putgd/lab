@@ -27,6 +27,14 @@ RUN set -e; \
       procps iproute2 fuse3 curl ca-certificates; \
     apt-get clean
 
+# Chrome, because the scrolling checks read pages in it too. Its package list goes, so apt never waits for Google.
+RUN set -e; \
+    curl -fsSLo /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install /tmp/chrome.deb; \
+    rm /tmp/chrome.deb /etc/apt/sources.list.d/google-chrome*; \
+    apt-get clean
+
 COPY common/files/ /
 COPY gnome/files/etc/dconf/profile/user /etc/dconf/profile/user
 COPY gnome/files/etc/skel/ /etc/skel/
