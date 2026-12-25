@@ -124,7 +124,9 @@ function bridge(ws, { host, port, builder }) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const settings = JSON.parse(readFileSync('/etc/wall/builders.json', 'utf8'));
-  const labDesktops = existsSync('/etc/wall/desktops.json') ? JSON.parse(readFileSync('/etc/wall/desktops.json', 'utf8')) : {};
+  const labDesktops = existsSync('/etc/wall/desktops.json')
+    ? JSON.parse(readFileSync('/etc/wall/desktops.json', 'utf8'))
+    : (process.env.LAB_DESKTOPS ? JSON.parse(process.env.LAB_DESKTOPS) : {});
   const builders = settings.map(b => new Builder(b, { key: '/etc/wall-ssh/key', knownHosts: '/etc/wall/known_hosts', sockets: '/tmp' }));
   const history = new RunHistory(process.env.HISTORY_FILE || '/var/lib/wall/runs.jsonl');
   const cluster = new Cluster({ history });

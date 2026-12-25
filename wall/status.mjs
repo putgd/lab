@@ -36,6 +36,12 @@ function waitDuration(secs) {
   return rem ? `${hours}h ${rem}m` : `${hours}h`;
 }
 
+function hasVncPort(pod) {
+  return [...(pod.spec?.initContainers ?? []), ...(pod.spec?.containers ?? [])]
+    .flatMap(c => c.ports ?? [])
+    .some(p => /^vnc(-?\d+)?$/.test(p.name ?? '') && (p.protocol ?? 'TCP') === 'TCP');
+}
+
 function isPodReady(pod) {
   if (pod.status?.phase !== 'Running') return false;
   const cond = (pod.status?.conditions ?? []).find(c => c.type === 'Ready');
@@ -194,6 +200,7 @@ export function clusterStatus({ nodes = [], pods = [], stats = new Map(), restar
   const readyNodes = nodes.filter(n => (n.status?.conditions ?? []).some(c => c.type === 'Ready' && c.status === 'True')).length;
   const activeDesktops = pods.filter(p => p.metadata?.namespace === 'desktops' && isActive(p));
   const readyDesktops = activeDesktops.filter(isPodReady).length;
+  const desktopsRunning = pods.filter(p => p.status?.phase === 'Running' && !p.metadata?.deletionTimestamp && hasVncPort(p)).length;
 
   const runPods = pods.filter(p => p.metadata?.namespace === 'runs');
   const activeTests = runPods.filter(p => p.metadata?.labels?.['lab.put.gd/run'] === 'desktop' && isActive(p));
@@ -220,6 +227,7 @@ export function clusterStatus({ nodes = [], pods = [], stats = new Map(), restar
     counts: {
       machines: { ready: readyNodes, total: nodes.length },
       desktops: { ready: readyDesktops, total: activeDesktops.length },
+      desktopsRunning,
       tests: {
         running: activeTests.filter(p => p.status?.phase === 'Running').length,
         waiting: activeTests.filter(p => p.status?.phase === 'Pending').length,

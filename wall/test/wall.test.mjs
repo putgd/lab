@@ -94,9 +94,9 @@ const nodeStats = (entries) => new Map(entries.map(([name, { cpu = 10, memPct = 
     disks: [{ mount: '/var', used: diskPct, total: 100 }],
   },
 }]));
-const clusterPod = (name, namespace, { uid = name, phase = 'Running', ready = true, created, readySince, labels = {}, waiting, restarts = 0, finishedAt, nodeName = 'lab66', scheduled } = {}) => ({
+const clusterPod = (name, namespace, { uid = name, phase = 'Running', ready = true, created, readySince, labels = {}, waiting, restarts = 0, finishedAt, nodeName = 'lab66', scheduled, ports = [] } = {}) => ({
   metadata: { uid, name, namespace, labels, creationTimestamp: iso(created) },
-  spec: { nodeName, containers: [{ name: 'main' }] },
+  spec: { nodeName, containers: [{ name: 'main', ports }] },
   status: {
     phase,
     conditions: [
@@ -121,7 +121,7 @@ test('cluster status reports all good and ignores failed tests, busy builds, nor
     clusterPod('wall-1', 'wall', { created: now - 3600, labels: { app: 'wall' } }),
     clusterPod('registry-1', 'registry', { created: now - 3600, labels: { app: 'registry' } }),
     clusterPod('build-1', 'runs', { created: now - 120, labels: { 'lab.put.gd/run': 'build' } }),
-    clusterPod('test-run', 'runs', { created: now - 30, labels: { 'lab.put.gd/run': 'desktop' } }),
+    clusterPod('test-run', 'runs', { created: now - 30, labels: { 'lab.put.gd/run': 'desktop' }, ports: [{ name: 'vnc', containerPort: 5900 }] }),
     clusterPod('test-fail', 'runs', { created: now - 500, phase: 'Failed', ready: false, finishedAt: now - 400, labels: { 'lab.put.gd/run': 'desktop' } }),
     clusterPod('test-old-fail', 'runs', { created: now - 7200, phase: 'Failed', ready: false, finishedAt: now - 7000, labels: { 'lab.put.gd/run': 'desktop' } }),
     clusterPod('gpu-1', 'gpu', { created: now - 7200, restarts: 4, finishedAt: now - 3600 }), // old restarts (>15m ago)
@@ -133,9 +133,17 @@ test('cluster status reports all good and ignores failed tests, busy builds, nor
   assert.equal(s.failedTestsLastHour, 1);
   assert.deepEqual(s.counts.machines, { ready: 3, total: 3 });
   assert.deepEqual(s.counts.desktops, { ready: 1, total: 2 });
+  assert.equal(s.counts.desktopsRunning, 1);
   assert.deepEqual(s.counts.tests, { running: 1, waiting: 0 });
   assert.deepEqual(s.counts.builds, { running: 1, waiting: 0 });
   assert.deepEqual(s.workers, [{ name: 'lab66', cpu: 99, memory: 60 }, { name: 'lab71', cpu: 5, memory: 25 }]);
+
+  // Zero always-on desktops and zero running desktops is normal and never a problem.
+  const quiet = clusterStatus({ nodes, pods: [clusterPod('wall-1', 'wall', { created: now - 3600, labels: { app: 'wall' } })], stats, ok: true, lastOk: now, now });
+  assert.equal(quiet.state, 'good');
+  assert.deepEqual(quiet.problems, []);
+  assert.deepEqual(quiet.counts.desktops, { ready: 0, total: 0 });
+  assert.equal(quiet.counts.desktopsRunning, 0);
 });
 
 test('cluster status detects each kind of problem and links machine resources to Health', () => {

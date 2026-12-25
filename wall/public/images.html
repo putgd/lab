@@ -77,7 +77,7 @@ td .p{display:block;color:var(--muted);font-size:11px;margin-top:2px;white-space
 <div class="toolbar">
   <div class="controls">
     <input type="search" id="find" placeholder="Find an image or tag" aria-label="Find an image or tag">
-    <label>Show <select id="filter"><option value="">All images</option><option value="running">Running now</option><option value="unused">Unused (30d)</option></select></label>
+    <label>Show <select id="filter"><option value="">All images</option><option value="running">Running now</option><option value="current">Current (lab.json)</option><option value="unused">Unused (30d)</option></select></label>
   </div>
   <div class="controls">
     <button id="toggle-all" type="button">Expand all</button>
@@ -123,6 +123,7 @@ function repoActiveBadges(repo){
   if(a.test)out.push(`<span class="badge test">${a.test} ${a.test===1?'test':'tests'}</span>`);
   if(a.build)out.push(`<span class="badge build">${a.build} ${a.build===1?'build':'builds'}</span>`);
   if(a.pod)out.push(`<span class="badge live">${a.pod} running</span>`);
+  if(repo.labJsonCount)out.push(`<span class="badge lab">current</span>`);
   if(repo.unusedCount)out.push(`<span class="badge unused">${repo.unusedCount} unused</span>`);
   return out.join('');
 }
@@ -157,7 +158,8 @@ function draw(){
   for(const repo of s.repos){
     const repoMatch=!q||repo.name.toLowerCase().includes(q);
     const matchingTags=repo.tags.filter(t=>{
-      if(mode==='running'&&t.whereNow.length===0&&t.labJson.length===0)return false;
+      if(mode==='running'&&t.whereNow.length===0)return false;
+      if(mode==='current'&&t.labJson.length===0)return false;
       if(mode==='unused'&&!t.unused)return false;
       return repoMatch||t.tag.toLowerCase().includes(q)||t.whereNow.some(w=>w.label.toLowerCase().includes(q));
     });
@@ -174,9 +176,10 @@ function draw(){
       const runsSummary=repo.runs.d30.total?`${repo.runs.h24.total} / ${repo.runs.d7.total} / ${repo.runs.d30.total} runs (24h/7d/30d)`:'0 runs (30d)';
       const rows=open?`<div class="repo-body"><p class="size-hint">Image disk size (${bytes(repo.diskBytes)}) counts shared layers once. Each tag size below includes layers shared with other tags.</p><div class="wrap"><table><thead><tr><th>Tag</th><th>Pushed</th><th class="num">Tag size</th><th class="num">Downloads</th><th>Where now</th><th class="num">Runs (24h / 7d / 30d)</th><th>Last run</th></tr></thead><tbody>${
         tags.map(t=>{
+          const curLabel=t.labJson.length===1&&t.labJson[0]===repo.name?'current':`current (${t.labJson.join(', ')})`;
           const badges=[
             whereBadges(t.whereNow),
-            t.labJson.length?`<span class="badge lab">lab.json: ${esc(t.labJson.join(', '))}</span>`:'',
+            t.labJson.length?`<span class="badge lab">${esc(curLabel)}</span>`:'',
             t.unused?'<span class="badge unused">unused</span>':'',
           ].filter(Boolean).join('');
           const runDetail=t.runs.d30.total?`<span class="p"><span class="pass">${t.runs.d30.passed} passed</span>${t.runs.d30.failed?` · <span class="fail">${t.runs.d30.failed} failed</span>`:''}</span>`:'';
@@ -185,7 +188,7 @@ function draw(){
             :'<span class="muted">Never</span>';
           const where=t.whereNow.length||t.labJson.length
             ?[...t.whereNow.map(w=>w.kind==='always-on'?`Always-on (${w.label})`:w.kind==='wall'?'Always on the wall':w.count>1?`${w.kind[0].toUpperCase()+w.kind.slice(1)} (${w.count})`:w.kind[0].toUpperCase()+w.kind.slice(1)),
-              ...(t.labJson.length?[`lab.json (${t.labJson.join(', ')})`]:[])].map(esc).join('<br>')
+              ...(t.labJson.length?[`Current in lab.json (${t.labJson.join(', ')})`]:[])].map(esc).join('<br>')
             :'–';
           return `<tr>`+
             `<td class="tagcell"><a class="taglink" href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.tag)}</a>${badges?`<div class="tags-badges">${badges}</div>`:''}</td>`+

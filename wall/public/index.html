@@ -12,10 +12,13 @@
 .tldr-verdict .prob.bad{color:#f49797}.tldr-verdict .prob.warn{color:#f7c966}
 .tldr-facts{color:#aebbd0;font-weight:400}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:#8193ad;vertical-align:1px;flex:none}
-.dot.good{background:#0ca30c}.dot.warn{background:#fab219;border-radius:1px;transform:rotate(45deg)}.dot.bad,.dot.unreachable{background:#d03b3b;border-radius:1px}</style></head><body><nav aria-label="Pages"><a href="/" aria-current=page>Desktops</a><a href="/health">Health</a><a href="/cluster">Cluster</a><a href="/images">Images</a></nav>
+.dot.good{background:#0ca30c}.dot.warn{background:#fab219;border-radius:1px;transform:rotate(45deg)}.dot.bad,.dot.unreachable{background:#d03b3b;border-radius:1px}
+#no-containers{margin:0 0 16px;font-size:13px;color:#95a4bb;line-height:1.6}
+#no-containers code,#empty code{font-size:12px;background:#121b2b;border:1px solid #29344a;border-radius:5px;padding:2px 6px;overflow-wrap:anywhere}</style></head><body><nav aria-label="Pages"><a href="/" aria-current=page>Desktops</a><a href="/health">Health</a><a href="/cluster">Cluster</a><a href="/images">Images</a></nav>
 <header><div><div class="eyebrow">PUT.GD LAB</div><h1>Display wall</h1><p>Live desktops, together in one place.</p></div><div class="controls"><p id="count" role="status">Looking for desktops…</p><label>Show <select id="show"><option value="">Everything</option><option value="container">Containers</option><option value="physical">Machines</option><option value="vm">VMs</option></select></label><label>Columns <select id="columns"><option value="auto">Auto</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label><button id="pause">Pause viewing</button></div></header>
 <section id="cluster-status" class="tldr" aria-label="Cluster status"><a href="/cluster" class="tldr-facts">Checking cluster…</a></section>
-<main><div id="grid"></div><div id="empty" hidden><h2>No desktops yet</h2><p>Running desktops appear here by themselves.<br>A pod is added when it has a container port named <code>vnc</code>.</p></div></main><p id="notice">Live streams · view only until you turn control on · new desktops appear within 3 seconds</p>
+<p id="no-containers" hidden>No cluster desktops are running right now — they start for tests and stop when done. To open one: <code>helm template look charts/desktop --set image=kde:TAG,putgd=PUTGD_TAG | kubectl --context lab -n runs create -f -</code></p>
+<main><div id="grid"></div><div id="empty" hidden><h2>No cluster desktops running</h2><p>Desktop containers run only while a test or session uses them.<br>To open one: <code>helm template look charts/desktop --set image=kde:TAG,putgd=PUTGD_TAG | kubectl --context lab -n runs create -f -</code></p></div></main><p id="notice">Live streams · view only until you turn control on · new desktops appear within 3 seconds</p>
 <script type="module">
 import RFB from '/novnc.js';
 // A card is one machine. A multi-head guest's heads arrive as separate streams
@@ -43,7 +46,8 @@ function renderClusterStatus(s){
     : `<a href="/cluster" class="tldr-verdict"><i class="dot good"></i>All good</a>`;
   const c=s.counts, parts=[
     `${c.machines.ready} of ${c.machines.total} machines`,
-    `${c.desktops.ready} of ${c.desktops.total} desktops`,
+    ...(c.desktops.total>0?[`${c.desktops.ready} of ${c.desktops.total} always-on desktops`]:[]),
+    `${c.desktopsRunning} ${c.desktopsRunning===1?'desktop':'desktops'} running`,
     runWord('test','tests',c.tests),
     runWord('build','builds',c.builds),
   ];
@@ -122,11 +126,14 @@ async function refresh(){if(busy)return;busy=true;try{const [response,statusRes]
 ]);if(response.status===401||statusRes?.status===401){location.href='/login';return}if(!response.ok)throw Error();
 if(statusRes?.ok)renderClusterStatus(await statusRes.json());else renderClusterStatus(null);
 const order=['container','physical','vm'],only=document.querySelector('#show').value;
-const machines=(await response.json()).filter(m=>!only||m.type===only).sort((a,b)=>order.indexOf(a.type)-order.indexOf(b.type));
+const allMachines=await response.json();
+const machines=allMachines.filter(m=>!only||m.type===only).sort((a,b)=>order.indexOf(a.type)-order.indexOf(b.type));
 const groups=new Map();for(const m of machines){const key=m.group||m.id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(m)}
 for(const list of groups.values())list.sort((a,b)=>(a.head??0)-(b.head??0));
 for(const [key,card] of cards){const list=groups.get(key);if(!list||list.map(m=>m.id).join()!==card.views.map(view=>view.machine.id).join())removeCard(key)}
 for(const [index,[key,list]] of [...groups].entries()){let card=cards.get(key);if(!card){card=makeCard(key,list);cards.set(key,card)}for(const [i,m] of list.entries()){const view=card.views[i];view.machine=m;if(!m.available)view.state=view.screen.querySelector('span').textContent='Machine unreachable';else if(!view.retry)connect(view)}card.el.querySelector('.pid').textContent=cardDetails(card);renderStatus(card);if(grid.children[index]!==card.el)grid.insertBefore(card.el,grid.children[index]||null)}
-empty.hidden=groups.size!==0;document.querySelector('#count').textContent=`${groups.size} ${groups.size===1?'desktop':'desktops'}`}catch{document.querySelector('#count').textContent='Wall server disconnected';renderClusterStatus(null)}finally{busy=false}}
+empty.hidden=groups.size!==0;
+document.querySelector('#no-containers').hidden=groups.size===0||only==='physical'||only==='vm'||allMachines.some(m=>m.type==='container');
+document.querySelector('#count').textContent=`${groups.size} ${groups.size===1?'desktop':'desktops'}`}catch{document.querySelector('#count').textContent='Wall server disconnected';renderClusterStatus(null)}finally{busy=false}}
 refresh();setInterval(refresh,3000);
 </script></body></html>
