@@ -1,0 +1,17 @@
+[org/gnome/desktop/remote-desktop/vnc]
+enable=true
+view-only=false
+auth-method='password'
+
+[org/gnome/shell]
+enabled-extensions=['putgd@put.gd']
+welcome-dialog-last-shown-version='99'
+
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+
+[org/gnome/desktop/notifications]
+show-in-lock-screen=false

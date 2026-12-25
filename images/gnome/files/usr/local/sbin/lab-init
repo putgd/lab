@@ -1,0 +1,4 @@
+#!/bin/sh
+# Kubernetes mounts the container's own control groups read-only, and systemd needs to write them.
+mount -o remount,rw /sys/fs/cgroup || exit 1
+exec /sbin/init

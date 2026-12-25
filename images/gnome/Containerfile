@@ -1,0 +1,31 @@
+# Fedora with a real GNOME login, no monitor, and put.gd. Its screen is on VNC port 5900, password "lab".
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf -y --setopt=install_weak_deps=False install \
+      systemd systemd-pam dbus-daemon dbus-tools polkit gdm gnome-session-wayland-session gnome-shell gnome-remote-desktop \
+      gnome-keyring gnome-keyring-pam gnome-settings-daemon xdg-desktop-portal-gnome xdg-user-dirs-gtk \
+      nautilus gnome-text-editor ptyxis gnome-backgrounds adwaita-icon-theme google-noto-color-emoji-fonts \
+      glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils \
+      pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer \
+      gstreamer1-plugins-base gstreamer1-plugins-good openh264 gstreamer1-plugin-openh264 \
+      python3-gobject procps-ng iproute egl-utils \
+    && dnf clean all
+
+COPY files/ /
+RUN useradd --create-home --uid 1000 lab \
+    && dconf update \
+    && systemctl set-default lab.target \
+    && systemctl enable gnome-headless-session@lab.service \
+    && systemctl --global enable lab-vnc.service \
+    && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service gdm.service
+
+# Last, because it changes most often.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    rpm=putgd-$PUTGD_VERSION-fedora45-x86_64.rpm; \
+    curl -fsSLO $url/$rpm; curl -fsSL $url/SHA256SUMS | grep " .*$rpm\$" | sha256sum -c; \
+    dnf -y --setopt=install_weak_deps=False install ./$rpm; dnf clean all; rm $rpm
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]
