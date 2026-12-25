@@ -7,6 +7,8 @@ After=graphical-session.target
 # Its port, 5901, is in dconf (00-lab): the --vnc-port option loses to the setting now and then.
 # GNOME insists on a password. It is no secret: the next service passes the screen on without one.
 Environment=GNOME_REMOTE_DESKTOP_TEST_VNC_PASSWORD=lab
+# Its stream ends when a display changes. Without this, it would then be joined to the next capture anyone starts.
+Environment="PIPEWIRE_PROPS={ node.dont-reconnect = true }"
 ExecStart=/usr/libexec/gnome-remote-desktop-daemon
 Restart=always
 RestartSec=1
