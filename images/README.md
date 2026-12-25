@@ -45,8 +45,13 @@ it from the network.
 ## Use one
 
 The chart [charts/desktop](../charts/desktop/values.yaml) describes a desktop: which image, which put.gd, and
-optionally a test to run. [Tests](../tests/README.md) use it, and so do the desktops that are always on the wall. Those
-are listed under `desktops` in [cluster.auto.tfvars](../terraform/cluster/cluster.auto.tfvars).
+optionally a test to run. [Tests](../tests/README.md) use it. A desktop runs only while something uses it, so there are no
+permanent ones. To look around on one, start it, open [the wall](../wall/README.md), and delete it afterwards:
+
+```sh
+helm template look charts/desktop --set image=kde:TAG,putgd=PUTGD_TAG | kubectl --context lab -n runs create -f -
+kubectl --context lab -n runs delete deployment look
+```
 
 A test login: add an `ExternalSecret` that names the fields it needs. Only the `desktops` namespace may ask.
 
