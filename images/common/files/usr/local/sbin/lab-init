@@ -7,6 +7,10 @@ for package in /putgd/*; do
   case $package in
     *.rpm) # Its dependencies were downloaded into the image. A newer package may need more: then use the network.
       dnf -y --cacheonly install "$package" || dnf -y install "$package" || exit 1 ;;
+    *.deb) # Its dependencies and recommends were downloaded into the image. Use the network only if more are needed.
+      DEBIAN_FRONTEND=noninteractive apt-get -y --no-download install "$package" \
+        || { DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y install "$package"; } \
+        || exit 1 ;;
     *.AppImage)
       install -d -o lab -g lab /home/lab/.local/bin
       install -o lab -g lab -m 755 "$package" /home/lab/.local/bin/putgd.AppImage || exit 1 ;;
