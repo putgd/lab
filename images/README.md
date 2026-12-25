@@ -16,6 +16,39 @@ Nothing in an image may wait for a person. So the user `lab` is logged in from t
 screen never locks, no welcome window or permission prompt opens, GNOME starts on the desktop, and put.gd keeps its
 captures in `~/Documents/put.gd` because it has no upload destination.
 
+## Tools and drivers in every image
+
+Every desktop image includes these tools and drivers so tests never download anything at run time. Copy
+`common/files/` so Firefox gets `/etc/firefox/policies/policies.json` (no first-run page, default-browser prompt or
+telemetry notice) and `lab-putgd` enables AT-SPI before put.gd starts.
+
+Take Firefox from the distribution where it ships as a native package. Where the distribution only provides Firefox as a
+Snap or Flatpak (Ubuntu, Kubuntu, Aurora), install Mozilla's own Linux package instead (Mozilla's `.deb` on Ubuntu and
+Kubuntu; Mozilla's `.tar.xz` archive on Aurora).
+
+Fedora's stock VA-API drivers (`libva-intel-media-driver` on Intel and `mesa-dri-drivers` / `mesa-va-drivers` on AMD)
+omit patent-encumbered H.264/HEVC encoding, so put.gd falls back to `openh264enc` there. Ubuntu, Kubuntu, Mint and
+Aurora ship H.264 VA-API encoding on both Intel and AMD.
+
+| Need | Commands / modules | Fedora (`dnf`) | Debian / Ubuntu / Mint (`apt`) | Arch (`pacman`) | NixOS (`nixpkgs`) |
+| --- | --- | --- | --- | --- | --- |
+| VA-API drivers | `vainfo`, Intel & AMD drivers | `libva-utils`, `libva-intel-media-driver`, `mesa-dri-drivers` (`mesa-va-drivers` on F44) | `vainfo`, `intel-media-va-driver`, `mesa-va-drivers` | `libva-utils`, `intel-media-driver`, `mesa` | `libva-utils`, `intel-media-driver`, `mesa` |
+| Browser | `firefox` | `firefox` | `firefox` (Mint/Debian) or Mozilla `.deb` (Ubuntu/Kubuntu) | `firefox` | `firefox` |
+| Audio | `pactl`, `parec` | `pulseaudio-utils` | `pulseaudio-utils` | `libpulse` | `pulseaudio` |
+| Media grading | `ffmpeg`, `ffprobe`, `gst-launch-1.0`, `gtksink` | `ffmpeg-free`, `gstreamer1-plugins-good-gtk` | `ffmpeg`, `gstreamer1.0-tools`, `gstreamer1.0-gtk3`, `gir1.2-gstreamer-1.0` | `ffmpeg`, `gstreamer`, `gst-plugins-base`, `gst-plugins-good`, `gst-plugin-gtk` | `ffmpeg`, `gst_all_1.gstreamer`, `gst_all_1.gst-plugins-base`, `gst_all_1.gst-plugins-good` |
+| Accessibility | `org.a11y.Bus`, `pyatspi`, `Atspi`, `dbus` | `at-spi2-core`, `gobject-introspection`, `python3-pyatspi`, `python3-dbus`, `python3-gobject` | `at-spi2-core`, `gir1.2-atspi-2.0`, `python3-pyatspi`, `python3-dbus`, `python3-gi` | `at-spi2-core`, `python-atspi`, `python-dbus`, `python-gobject` | `at-spi2-core`, `python3Packages.pyatspi`, `python3Packages.dbus-python`, `python3Packages.pygobject3` |
+| Clipboard | `wl-copy`, `wl-paste`, `xclip` | `wl-clipboard`, `xclip` | `wl-clipboard`, `xclip` | `wl-clipboard`, `xclip` | `wl-clipboard`, `xclip` |
+| Barcodes | `zbarimg`, `ZXingReader` / `zxingcpp` | `zbar`, `python3-zxing-cpp` | `zbar-tools`, `zxing-cpp-tools` | `zbar`, `zxing-cpp` | `zbar`, `zxing-cpp` |
+| OCR (en/de/fr) | `tesseract` | `tesseract`, `tesseract-langpack-deu`, `tesseract-langpack-fra` | `tesseract-ocr`, `tesseract-ocr-deu`, `tesseract-ocr-fra` | `tesseract`, `tesseract-data-eng`, `tesseract-data-deu`, `tesseract-data-fra` | `tesseract` (`eng`, `deu`, `fra`) |
+| Python UI & imaging | `PIL`, `PyQt6.QtGui`, `cairo`, `Gtk` 3 & 4 | `python3-pillow`, `python3-pyqt6`, `python3-gobject`, `gtk3`, `gtk4` | `python3-pil`, `python3-pyqt6`, `python3-gi-cairo`, `gir1.2-gtk-3.0`, `gir1.2-gtk-4.0`, `libqt6keychain1` | `python-pillow`, `python-pyqt6`, `python-cairo`, `gtk3`, `gtk4`, `qtkeychain-qt6` | `python3Packages.pillow`, `python3Packages.pyqt6`, `python3Packages.pycairo`, `gtk3`, `gtk4`, `qt6Packages.qtkeychain` |
+| Window & session tools | `xdotool`, `xprop`, `xwininfo`, `xrandr`, `gdbus`, `notify-send`, `secret-tool` | `xdotool`, `xprop`, `xwininfo`, `xrandr`, `glib2`, `dbus-tools`, `libnotify`, `libsecret` | `xdotool`, `x11-utils`, `x11-xserver-utils`, `libglib2.0-bin`, `libnotify-bin`, `libsecret-tools` | `xdotool`, `xorg-xprop`, `xorg-xwininfo`, `xorg-xrandr`, `glib2`, `libnotify`, `libsecret` | `xdotool`, `xorg.xprop`, `xorg.xwininfo`, `xorg.xrandr`, `glib`, `libnotify`, `libsecret` |
+
+Desktop-specific requirements:
+
+- **Fedora GNOME** installs `gnome-shell-extension-appindicator` and enables `appindicatorsupport@rgcjonas.gmail.com` in dconf so put.gd has a tray host.
+- **KDE Plasma** ensures `pipewire-pulse.service` runs at login (via `plasma-pa` and/or `systemctl --global enable pipewire-pulse.service`) so PipeWire's Dummy Output sink exists before any test connects to PulseAudio.
+- **Wayland wlroots desktops** (Hyprland, Budgie) also include `grim` (and `wlr-randr` on Budgie).
+
 ## Which put.gd
 
 A desktop image holds no put.gd. Each version is a small image of its own with one package in it, and the desktop

@@ -21,6 +21,10 @@ is on [the wall](../wall/README.md) while a test runs, and is gone afterwards.
 | Script | What it checks |
 | --- | --- |
 | [smoke.py](smoke.py) | whole screen and a dragged region by keyboard shortcut, and a screen recording |
+| [parity.py](parity.py) | ten desktop-readiness checks: GPU video encoding, system sound and virtual microphone, tray host and menu, notifications and keyring, file manager integration, Firefox on screen, AT-SPI, two screens, logout/login survival, and clipboard |
+
+Run `parity.py` against a desktop image with `./lab test tests/parity.py --desktop NAME --putgd TAG`. It runs all ten
+checks before exiting, prints one `ok` or `FAIL` line for each, and exits 1 if any failed.
 
 A test script runs as the logged-in user when put.gd is ready. Exit code 0 is a pass. It should do what a user does,
 or use `putgd-cli`, so that it works for a package and for an AppImage.

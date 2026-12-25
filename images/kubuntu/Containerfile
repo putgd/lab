@@ -41,11 +41,25 @@ RUN set -e; \
       xkb-data xsettingsd x11-utils at-spi2-core libglib2.0-bin libnotify-bin \
       fontconfig fonts-dejavu-core fonts-ubuntu fonts-ibm-plex fonts-noto-core \
       fonts-noto-color-emoji fonts-liberation \
-      libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers vainfo \
-      pipewire wireplumber pipewire-pulse pipewire-bin gstreamer1.0-pipewire \
-      gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+      libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
+      pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils gstreamer1.0-pipewire \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-tools gstreamer1.0-gtk3 gir1.2-gstreamer-1.0 \
+      ffmpeg gir1.2-atspi-2.0 python3-gi python3-gi-cairo python3-pyatspi python3-dbus \
+      python3-pil python3-pyqt6 gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 \
+      wl-clipboard xclip zbar-tools zxing-cpp-tools tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
+      xdotool x11-xserver-utils \
       krfb x11vnc gnome-keyring libpam-gnome-keyring libsecret-tools \
-      libei1 python3-gi gir1.2-glib-2.0 procps iproute2 fuse3 curl ca-certificates; \
+      libei1 procps iproute2 fuse3 curl ca-certificates; \
+    # Ubuntu's firefox package is a Snap that cannot run in this container; install Mozilla's own .deb instead.
+    install -d -m 0755 /etc/apt/keyrings; \
+    curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg -o /etc/apt/keyrings/packages.mozilla.org.asc; \
+    printf 'Types: deb\nURIs: https://packages.mozilla.org/apt\nSuites: mozilla\nComponents: main\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n' \
+      > /etc/apt/sources.list.d/mozilla.sources; \
+    printf 'Package: firefox\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' \
+      > /etc/apt/preferences.d/mozilla; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install firefox; \
+    rm /etc/apt/sources.list.d/mozilla.sources /etc/apt/preferences.d/mozilla /etc/apt/keyrings/packages.mozilla.org.asc; \
     apt-get clean
 
 COPY common/files/ /
@@ -61,7 +75,7 @@ RUN set -e; \
     ln -sf /etc/locale.conf /etc/default/locale; \
     systemctl set-default lab.target; \
     systemctl add-wants lab.target lab-plasma@lab.service; \
-    systemctl --global enable lab-vnc.service lab-vnc-share.service; \
+    systemctl --global enable lab-vnc.service lab-vnc-share.service pipewire-pulse.service; \
     systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
       rtkit-daemon.service colord.service packagekit.service tpm-udev.path tpm-udev.service; \
     systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
