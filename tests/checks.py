@@ -47,6 +47,9 @@ Gio.Settings.sync()"""], check=True)
     subprocess.run(['gnome-session-quit', '--logout', '--no-prompt'], check=True)
     wait('The next login', lambda: ready.exists() and ready.stat().st_size and output('pgrep', '-x', 'gnome-shell') != before
          and 'ACTIVE' in output('gnome-extensions', 'info', WITNESS), 90)
+    # The pointer starts in the corner that opens GNOME's overview. The barrier there stops the first jump away in one direction.
+    subprocess.run([sys.executable, '-c', 'import time; from tools.lab import rfb; screen = rfb.RFB(5900)\n'
+                    'for x in 900, 960: screen.pointer(x, 540); time.sleep(0.2)'], cwd=REPO, check=True)
 
 
 wait("put.gd's tools", (HOME / 'repo-sent').exists, 120)
