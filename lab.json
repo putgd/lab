@@ -1,7 +1,8 @@
 {
   "registry": "192.168.68.72:30500",
   "desktops": {
-    "gnome": { "image": "gnome:a7a0d9e7725c", "package": "fedora45" },
+    "gnome": { "image": "gnome:c63851613079", "package": "fedora45" },
+    "gnome44": { "image": "gnome:9e0a984728d8", "package": "fedora44" },
     "kde": { "image": "kde:734d71631182", "package": "fedora45" },
     "ubuntu": { "image": "ubuntu:da8266047531", "package": "ubuntu26.04" },
     "kubuntu": { "image": "kubuntu:33eb3b105c45", "package": "ubuntu26.04" },
@@ -9,6 +10,10 @@
     "aurora": { "image": "aurora:04ed6eaee5b9", "package": "appimage" }
   },
   "packages": {
+    "fedora44": {
+      "format": "RPM",
+      "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON"
+    },
     "fedora45": {
       "format": "RPM",
       "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=ON"

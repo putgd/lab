@@ -5,7 +5,7 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 
 | Image | What is in it |
 | --- | --- |
-| [gnome](gnome/Containerfile) | Fedora 45 with GNOME on Wayland and one 1920x1080 screen |
+| [gnome](gnome/Containerfile) | Fedora 45 (or 44 with `FEDORA_VERSION=44`) with GNOME on Wayland and one 1920x1080 screen |
 | [kde](kde/Containerfile) | Fedora 45 with KDE Plasma on Wayland and one 1920x1080 screen |
 | [ubuntu](ubuntu/Containerfile) | Ubuntu 26.04 with its GNOME desktop on Wayland and one 1920x1080 screen |
 | [kubuntu](kubuntu/Containerfile) | Kubuntu 26.04 with KDE Plasma on Wayland and one 1920x1080 screen |
