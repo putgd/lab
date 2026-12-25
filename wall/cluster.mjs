@@ -1,5 +1,6 @@
 // Reads the cluster through the Kubernetes API and each node's kubelet. It never changes anything.
 import https from 'node:https';
+import readline from 'node:readline';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { clusterStatus, trackRestarts } from './status.mjs';
@@ -83,9 +84,14 @@ export class Cluster {
   usage = new Map(); // pod uid -> cpu and memory in use
   stats = new Map(); // node name -> latest sample and history
   restarts = new Map(); // podUid/container -> recent restart timestamps
+  registryVolume = null;
   ok = false;
   lastOk = null;
   _status = null;
+
+  constructor({ history = null } = {}) {
+    this.history = history;
+  }
 
   start() {
     const every = (time, work) => {
@@ -95,6 +101,51 @@ export class Cluster {
     every(3000, this.readObjects);
     every(5000, this.readUsage);
     every(10000, this.readEvents);
+    if (this.history) this.watchRuns();
+  }
+
+  async watchRuns() {
+    // Watching `runs` pods catches short-lived test pods even if `./lab test` deletes the job right after it ends.
+    const host = process.env.KUBERNETES_SERVICE_HOST;
+    const port = process.env.KUBERNETES_SERVICE_PORT || 443;
+    try {
+      const [ca, token] = await Promise.all([readFile(`${account}/ca.crt`), readFile(`${account}/token`, 'utf8')]);
+      const status = await new Promise((resolve, reject) => {
+        const req = https.get({
+          host, port, path: '/api/v1/namespaces/runs/pods?watch=1&timeoutSeconds=300',
+          ca, headers: { Authorization: `Bearer ${token}` },
+        }, res => {
+          if (res.statusCode !== 200) {
+            res.resume();
+            return resolve(res.statusCode);
+          }
+          const lines = readline.createInterface({ input: res });
+          lines.on('line', line => {
+            if (!line) return;
+            try {
+              const ev = JSON.parse(line);
+              if (ev?.object?.metadata?.uid) this.history.recordPods([ev.object]);
+            } catch {}
+          });
+          res.on('end', () => resolve(200));
+          res.on('error', reject);
+        });
+        req.on('error', reject);
+      });
+      if (status === 403) {
+        console.error('runs pod watch forbidden; falling back to fast polling');
+        const poll = () => api('/api/v1/namespaces/runs/pods')
+          .then(list => this.history.recordPods(list.items ?? []))
+          .catch(() => {})
+          .finally(() => setTimeout(poll, 500));
+        poll();
+        return;
+      }
+      setTimeout(() => this.watchRuns(), status === 200 ? 1000 : 5000);
+    } catch (error) {
+      console.error(`runs watch: ${error.message}`);
+      setTimeout(() => this.watchRuns(), 5000);
+    }
   }
 
   async readObjects() {
@@ -105,6 +156,7 @@ export class Cluster {
       this.pods = pods.items;
       this.ok = true;
       this.lastOk = now;
+      this.history?.recordPods(this.pods, now);
       trackRestarts(this.pods, this.restarts, now);
       this.recomputeStatus(now);
     } catch (error) {
@@ -122,6 +174,7 @@ export class Cluster {
     const names = new Set(this.nodes.map(node => node.metadata.name));
     for (const name of this.stats.keys()) if (!names.has(name)) this.stats.delete(name);
     const usage = new Map();
+    let registryVolume = null;
     await Promise.all(this.nodes.map(async node => {
       const name = node.metadata.name;
       const ip = node.status.addresses.find(a => a.type === 'InternalIP')?.address;
@@ -129,8 +182,15 @@ export class Cluster {
       const entry = this.stats.get(name);
       try {
         const summary = await get(ip, 10250, '/stats/summary');
-        for (const pod of summary.pods ?? [])
+        for (const pod of summary.pods ?? []) {
           usage.set(pod.podRef.uid, { cpu: pod.cpu?.usageNanoCores / 1e9 || 0, memory: pod.memory?.workingSetBytes ?? 0 });
+          if (pod.podRef?.namespace === 'registry') {
+            const vol = (pod.volume ?? []).find(v => (v.pvcRef?.namespace === 'registry' && v.pvcRef?.name === 'images') || v.name === 'images');
+            if (vol?.availableBytes != null && vol?.capacityBytes != null) {
+              registryVolume = { availableBytes: vol.availableBytes, capacityBytes: vol.capacityBytes, node: name };
+            }
+          }
+        }
         entry.data = nodeSample(node, summary.node, (summary.pods ?? []).reduce((n, pod) => n + pod.containers.length, 0));
         entry.last = Date.now() / 1000;
         entry.state = 'live';
@@ -143,6 +203,7 @@ export class Cluster {
       }
     }));
     this.usage = usage;
+    if (registryVolume) this.registryVolume = registryVolume;
     this.recomputeStatus();
   }
 

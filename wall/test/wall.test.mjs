@@ -1,11 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import http from 'node:http';
+import { mkdtempSync, rmSync, appendFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { createServer } from '../server.mjs';
 import { amount, podMachines, podStatus } from '../cluster.mjs';
 import { clusterStatus, trackRestarts } from '../status.mjs';
+import { RunHistory } from '../history.mjs';
+import { Registry } from '../registry.mjs';
 
 const pod = (ports, status = {}, metadata = {}) => ({
   metadata: { uid: 'u1', name: 'gnome-1', namespace: 'tests', ...metadata },
@@ -43,7 +49,8 @@ test('nothing opens without the password, and a stream reaches the pod with it',
   await once(vnc, 'listening');
   const machines = podMachines([pod([{ name: 'vnc', containerPort: vnc.address().port }])]);
   const cluster = { machines: () => machines, hosts: () => [], overview: () => ({}), status: () => ({ ok: true, state: 'good', problems: [] }) };
-  const server = createServer({ password: 'right', cluster, builders: [] }).listen(0, '127.0.0.1');
+  const registry = { overview: async () => ({ ok: true, repos: [] }) };
+  const server = createServer({ password: 'right', cluster, builders: [], registry }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); vnc.close(); });
   const origin = `http://127.0.0.1:${server.address().port}`, stream = `${origin.replace('http', 'ws')}/vnc/${machines[0].id}`;
@@ -51,8 +58,8 @@ test('nothing opens without the password, and a stream reaches the pod with it',
   const login = (password, from = origin) => ask('/login', { method: 'POST', headers: { Origin: from }, body: new URLSearchParams({ password }) });
 
   assert.equal((await ask('/healthz')).status, 200);
-  for (const path of ['/', '/health', '/cluster', '/novnc.js']) assert.equal((await ask(path)).headers.get('location'), '/login');
-  for (const path of ['/api/machines', '/api/status', '/api/health', '/api/cluster']) assert.equal((await ask(path)).status, 401);
+  for (const path of ['/', '/health', '/cluster', '/images', '/novnc.js']) assert.equal((await ask(path)).headers.get('location'), '/login');
+  for (const path of ['/api/machines', '/api/status', '/api/health', '/api/cluster', '/api/images']) assert.equal((await ask(path)).status, 401);
   assert.equal((await login('wrong')).headers.get('set-cookie'), null);
   assert.equal((await login('right', 'http://elsewhere.example')).headers.get('set-cookie'), null);
   const Cookie = (await login('right')).headers.get('set-cookie').split(';')[0];
@@ -60,6 +67,8 @@ test('nothing opens without the password, and a stream reaches the pod with it',
   assert.equal(listed.available, true);
   assert.equal('endpoint' in listed, false);
   assert.equal((await (await ask('/api/status', { headers: { Cookie } })).json()).state, 'good');
+  assert.equal((await ask('/images', { headers: { Cookie } })).status, 200);
+  assert.equal((await (await ask('/api/images', { headers: { Cookie } })).json()).ok, true);
 
   for (const headers of [{ Origin: origin }, { Origin: 'http://elsewhere.example', Cookie }])
     await assert.rejects(once(new WebSocket(stream, { headers }), 'open'));
@@ -229,4 +238,190 @@ test('cluster status caps at three worst problems and flags stale or unreachable
   assert.equal(down.stale, true);
   assert.equal(down.state, 'unreachable');
   assert.equal(down.age, 10);
+});
+
+const testRunPod = (uid, { image = 'localhost:30500/gnome:tag1', putgd = 'localhost:30500/putgd:p1', phase = 'Succeeded', nodeName = 'lab71', startedAt, finishedAt } = {}) => ({
+  metadata: { uid, name: `test-${uid}`, namespace: 'runs', labels: { 'lab.put.gd/run': 'desktop' }, creationTimestamp: iso(startedAt) },
+  spec: {
+    nodeName,
+    containers: [{ name: 'desktop', image }],
+    volumes: putgd ? [{ name: 'putgd', image: { reference: putgd } }] : [],
+  },
+  status: {
+    phase,
+    containerStatuses: [{ name: 'desktop', state: { terminated: { startedAt: iso(startedAt), finishedAt: iso(finishedAt) } } }],
+  },
+});
+
+test('run history counts each run once across a restart, keeps runs from downtime, and trims past 90 days', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wall-hist-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'runs.jsonl');
+  const now = 1_770_000_000;
+
+  const h1 = new RunHistory(file, now - 100 * 86400);
+  const oldPod = testRunPod('old', { startedAt: now - 95 * 86400, finishedAt: now - 95 * 86400 + 30 });
+  const passPod = testRunPod('u-pass', { startedAt: now - 600, finishedAt: now - 560, phase: 'Succeeded' });
+  const failPod = testRunPod('u-fail', { startedAt: now - 300, finishedAt: now - 280, phase: 'Failed', putgd: 'localhost:30500/dev/putgd:abc-fedora45' });
+  const buildPod = {
+    metadata: { uid: 'u-build', name: 'build-1', namespace: 'runs', labels: { 'lab.put.gd/run': 'build' } },
+    spec: { containers: [{ name: 'build', image: 'ghcr.io/putgd/putgd-ci:x' }] },
+    status: { phase: 'Succeeded' },
+  };
+  assert.equal(h1.recordPods([oldPod, passPod, buildPod], now), 2);
+  assert.equal(h1.recordPods([passPod], now), 0); // already seen
+
+  // Simulate wall restart: failPod finished while down, passPod is still in the cluster, oldPod is > 90 days old.
+  const h2 = new RunHistory(file, now);
+  assert.equal(h2.records.length, 1); // oldPod trimmed on reload, passPod kept
+  assert.equal(h2.recordPods([passPod, failPod], now), 1); // only failPod is new
+
+  const stats = h2.stats(now);
+  assert.equal(stats.covers30Days, true); // started timestamp preserved across trim
+  assert.equal(stats.runs24h, 2);
+  assert.deepEqual(stats.byTag.get('gnome:tag1').d30, { total: 2, passed: 1, failed: 1 });
+  assert.deepEqual(stats.byTag.get('putgd:p1').d30, { total: 1, passed: 1, failed: 0 });
+  assert.deepEqual(stats.byTag.get('dev/putgd:abc-fedora45').d30, { total: 1, passed: 0, failed: 1 });
+});
+
+test('a broken half-written last line does not break run history', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wall-broken-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'runs.jsonl');
+  const now = 1_770_000_000;
+
+  const h1 = new RunHistory(file, now - 3600);
+  h1.recordPods([testRunPod('good1', { startedAt: now - 200, finishedAt: now - 150 })], now);
+  // Corrupt the tail with a half-written JSON line and no trailing newline.
+  appendFileSync(file, '{"uid":"half","image":"gnome:ta', 'utf8');
+
+  const h2 = new RunHistory(file, now);
+  assert.equal(h2.records.length, 1);
+  assert.equal(h2.records[0].uid, 'good1');
+  assert.equal(h2.recordPods([testRunPod('good2', { startedAt: now - 60, finishedAt: now - 20 })], now), 1);
+
+  const lines = readFileSync(file, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 3); // started header + 2 valid runs
+  for (const line of lines) assert.doesNotThrow(() => JSON.parse(line));
+});
+
+test('reads Zot GraphQL answers, deduplicates shared layers, joins cluster use, and enforces the 30-day unused rule', async t => {
+  const now = 1_770_000_000;
+  let calls = 0;
+  const zot = http.createServer(async (req, res) => {
+    calls++;
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { query, variables } = JSON.parse(body);
+    res.setHeader('Content-Type', 'application/json');
+    if (query.includes('RepoListWithNewestImage')) {
+      return res.end(JSON.stringify({
+        data: {
+          RepoListWithNewestImage: {
+            Page: { TotalCount: 3, ItemCount: 3 },
+            Results: [
+              { Name: 'gnome', Size: '1500', LastUpdated: iso(now - 60), DownloadCount: 5 },
+              { Name: 'kde', Size: '1200', LastUpdated: iso(now - 3600), DownloadCount: 2 },
+              { Name: 'dev/putgd', Size: '400', LastUpdated: iso(now - 40 * 86400), DownloadCount: 1 },
+            ],
+          },
+        },
+      }));
+    }
+    const byRepo = {
+      gnome: [
+        { Tag: 'new', Digest: 'sha256:1', Size: '1000', DownloadCount: 3, PushTimestamp: iso(now - 60), LastPullTimestamp: iso(now - 30), Manifests: [{ Layers: [{ Digest: 'sha256:base', Size: '700' }, { Digest: 'sha256:g1', Size: '300' }] }] },
+        { Tag: 'old-unused', Digest: 'sha256:2', Size: '900', DownloadCount: 1, PushTimestamp: iso(now - 45 * 86400), LastPullTimestamp: iso(now - 45 * 86400), Manifests: [{ Layers: [{ Digest: 'sha256:base', Size: '700' }, { Digest: 'sha256:g0', Size: '200' }] }] },
+      ],
+      kde: [
+        { Tag: 'old-ran', Digest: 'sha256:3', Size: '1200', DownloadCount: 2, PushTimestamp: iso(now - 45 * 86400), LastPullTimestamp: iso(now - 40 * 86400), Manifests: [{ Layers: [{ Digest: 'sha256:base', Size: '700' }, { Digest: 'sha256:k1', Size: '500' }] }] },
+      ],
+      'dev/putgd': [
+        { Tag: 'old-dev', Digest: 'sha256:4', Size: '400', DownloadCount: 1, PushTimestamp: iso(now - 45 * 86400), LastPullTimestamp: iso(now - 45 * 86400), Manifests: [{ Layers: [{ Digest: 'sha256:d1', Size: '400' }] }] },
+      ],
+    };
+    const Results = byRepo[variables.repo] ?? [];
+    res.end(JSON.stringify({ data: { ImageList: { Page: { TotalCount: Results.length, ItemCount: Results.length }, Results } } }));
+  }).listen(0, '127.0.0.1');
+  await once(zot, 'listening');
+  t.after(() => zot.close());
+
+  const cluster = {
+    registryVolume: { availableBytes: 100_000, capacityBytes: 200_000, node: 'lab72' },
+    pods: [
+      { metadata: { uid: 'd1', name: 'gnome-rpm-1', namespace: 'desktops', labels: { app: 'gnome-rpm' } }, spec: { containers: [{ name: 'desktop', image: 'localhost:30500/gnome:new' }], volumes: [] }, status: { phase: 'Running' } },
+      { metadata: { uid: 'b1', name: 'build-1', namespace: 'runs', labels: { 'lab.put.gd/run': 'build' } }, spec: { containers: [{ name: 'build', image: 'ghcr.io/x:y', env: [{ name: 'TAG', value: 'dev/putgd:old-dev' }] }] }, status: { phase: 'Running' } },
+    ],
+  };
+
+  // First: history covers only 10 days -> nothing may be marked unused yet.
+  let coversDays = 10;
+  const history = {
+    stats: () => ({
+      start: now - coversDays * 86400, days: coversDays, covers30Days: coversDays >= 30,
+      runs24h: 1, runs7d: 1, runs30d: 1,
+      byTag: new Map([['kde:old-ran', { h24: { total: 1, passed: 1, failed: 0 }, d7: { total: 1, passed: 1, failed: 0 }, d30: { total: 1, passed: 1, failed: 0 }, lastRun: { at: now - 100, passed: true, desktop: 'kde', machine: 'lab71' } }]]),
+    }),
+  };
+
+  const reg = new Registry({
+    url: `http://127.0.0.1:${zot.address().port}`,
+    publicUrl: 'http://192.168.68.72:30500',
+    cluster, history,
+    labDesktops: { gnome: { image: 'gnome:new' } },
+    cacheMs: 30000,
+  });
+
+  const first = await reg.overview(now);
+  assert.equal(first.ok, true);
+  assert.equal(calls, 4); // 1 repo list + 3 tag lists
+  // Cross-repo shared layer (700) counted once: (1500 + 1200 + 400) - 700 = 2400
+  assert.equal(first.totals.diskBytes, 2400);
+  assert.equal(first.totals.volume.availableBytes, 100_000);
+  const gnome1 = first.repos.find(r => r.name === 'gnome');
+  assert.equal(gnome1.diskBytes, 1500);
+  assert.equal(gnome1.tags[0].tag, 'new');
+  assert.deepEqual(gnome1.tags[0].labJson, ['gnome']);
+  assert.equal(gnome1.tags[0].whereNow[0].kind, 'always-on');
+  assert.equal(gnome1.tags[1].unused, false); // history < 30 days
+  assert.equal(first.repos.find(r => r.name === 'dev/putgd').url, 'http://192.168.68.72:30500/image/dev%2Fputgd');
+
+  // Second call within cache TTL reuses Zot answer without hitting Zot again, while reflecting 35-day history.
+  coversDays = 35;
+  const second = await reg.overview(now + 5);
+  assert.equal(calls, 4);
+  const gnome2 = second.repos.find(r => r.name === 'gnome');
+  const kde2 = second.repos.find(r => r.name === 'kde');
+  const dev2 = second.repos.find(r => r.name === 'dev/putgd');
+  assert.equal(gnome2.tags[0].unused, false); // running & recent
+  assert.equal(gnome2.tags[1].unused, true);  // >30d old, outside dev/, 0 runs, history >= 30d
+  assert.equal(kde2.tags[0].unused, false);   // ran in last 30d
+  assert.equal(dev2.tags[0].unused, false);   // dev/ excluded
+  assert.equal(dev2.tags[0].whereNow[0].kind, 'build');
+});
+
+test('a down registry returns an error payload while the rest of the wall keeps working', async t => {
+  const cluster = { machines: () => [], hosts: () => [], overview: () => ({ ok: true, nodes: [], pods: [], events: [] }), status: () => ({ ok: true, state: 'good', problems: [] }), pods: [], registryVolume: null };
+  const registry = new Registry({
+    url: 'http://127.0.0.1:1',
+    publicUrl: 'http://192.168.68.72:30500',
+    cluster,
+    fetchImpl: async () => { throw Error('connect ECONNREFUSED'); },
+  });
+  const server = createServer({ password: 'right', cluster, builders: [], registry }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(`${origin}/login`, { method: 'POST', redirect: 'manual', headers: { Origin: origin }, body: new URLSearchParams({ password: 'right' }) });
+  const Cookie = login.headers.get('set-cookie').split(';')[0];
+
+  const imgRes = await fetch(`${origin}/api/images`, { headers: { Cookie } });
+  assert.equal(imgRes.status, 200);
+  const imgData = await imgRes.json();
+  assert.equal(imgData.ok, false);
+  assert.match(imgData.error, /ECONNREFUSED/);
+
+  for (const path of ['/api/machines', '/api/status', '/api/health', '/api/cluster']) {
+    assert.equal((await fetch(`${origin}${path}`, { headers: { Cookie } })).status, 200);
+  }
 });

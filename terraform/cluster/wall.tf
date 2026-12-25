@@ -14,6 +14,7 @@ resource "tls_private_key" "wall" {
 locals {
   wall_config = {
     "builders.json" = jsonencode([for id, b in var.builders : { id = id, name = b.name, host = b.ip, user = b.user, vnc = b.vnc }])
+    "desktops.json" = jsonencode(jsondecode(file("${path.module}/../../lab.json")).desktops)
     known_hosts     = join("", [for b in var.builders : "${b.ip} ssh-ed25519 ${b.host_key}\n"])
   }
 }
@@ -52,8 +53,13 @@ resource "kubernetes_cluster_role_v1" "wall" {
   metadata { name = "wall" }
   rule {
     api_groups = [""]
-    resources  = ["nodes", "pods", "events"]
+    resources  = ["nodes", "events"]
     verbs      = ["get", "list"]
+  }
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = ["get", "list", "watch"]
   }
   rule {
     api_groups = [""]
@@ -76,6 +82,18 @@ resource "kubernetes_cluster_role_binding_v1" "wall" {
   }
 }
 
+resource "kubernetes_persistent_volume_claim_v1" "wall_history" {
+  metadata {
+    name      = "history"
+    namespace = kubernetes_namespace_v1.wall.metadata[0].name
+  }
+  spec {
+    access_modes = ["ReadWriteOnce"]
+    resources { requests = { storage = "1Gi" } }
+  }
+  wait_until_bound = false # it binds when the pod starts
+}
+
 resource "kubernetes_deployment_v1" "wall" {
   metadata {
     name      = "wall"
@@ -83,6 +101,7 @@ resource "kubernetes_deployment_v1" "wall" {
   }
   spec {
     replicas = 1
+    strategy { type = "Recreate" }
     selector { match_labels = { app = "wall" } }
     template {
       metadata {
@@ -156,6 +175,10 @@ resource "kubernetes_deployment_v1" "wall" {
             name       = "tmp"
             mount_path = "/tmp"
           }
+          volume_mount {
+            name       = "history"
+            mount_path = "/var/lib/wall"
+          }
         }
         volume {
           name = "config"
@@ -175,6 +198,10 @@ resource "kubernetes_deployment_v1" "wall" {
         volume {
           name = "tmp"
           empty_dir {}
+        }
+        volume {
+          name = "history"
+          persistent_volume_claim { claim_name = kubernetes_persistent_volume_claim_v1.wall_history.metadata[0].name }
         }
       }
     }

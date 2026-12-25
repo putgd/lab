@@ -2,17 +2,20 @@
 import http from 'node:http';
 import net from 'node:net';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Builder } from './builders.mjs';
 import { Cluster } from './cluster.mjs';
+import { RunHistory } from './history.mjs';
+import { Registry } from './registry.mjs';
 
 const pages = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/health': ['health.html', 'text/html; charset=utf-8'],
   '/cluster': ['cluster.html', 'text/html; charset=utf-8'],
+  '/images': ['images.html', 'text/html; charset=utf-8'],
   '/common.css': ['common.css', 'text/css'],
   '/novnc.js': ['novnc.js', 'text/javascript'],
 };
@@ -24,7 +27,7 @@ const LIMIT = 4 * 1024 * 1024;
 const publicFile = name => new URL(`public/${name}`, import.meta.url);
 const same = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-export function createServer({ password, cluster, builders }) {
+export function createServer({ password, cluster, builders, registry = null }) {
   if (!password) throw Error('A password is required');
   const digest = text => createHmac('sha256', password).update(text).digest('hex');
   const session = digest('session'); // stays valid across restarts, ends when the password changes
@@ -58,6 +61,7 @@ export function createServer({ password, cluster, builders }) {
       if (path === '/api/status') return json(cluster.status());
       if (path === '/api/health') return json({ now: Date.now() / 1000, historySeconds: 600, hosts: [...cluster.hosts(), ...builders.map(b => b.health())] });
       if (path === '/api/cluster') return json(cluster.overview());
+      if (path === '/api/images') return json(registry ? await registry.overview() : { ok: false, error: 'Registry not configured', repos: [] });
       if (Object.hasOwn(pages, path)) return send(200, await readFile(publicFile(pages[path][0])), { 'Content-Type': pages[path][1] });
       return send(404);
     } catch (error) {
@@ -120,10 +124,17 @@ function bridge(ws, { host, port, builder }) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const settings = JSON.parse(readFileSync('/etc/wall/builders.json', 'utf8'));
+  const labDesktops = existsSync('/etc/wall/desktops.json') ? JSON.parse(readFileSync('/etc/wall/desktops.json', 'utf8')) : {};
   const builders = settings.map(b => new Builder(b, { key: '/etc/wall-ssh/key', knownHosts: '/etc/wall/known_hosts', sockets: '/tmp' }));
-  const cluster = new Cluster();
+  const history = new RunHistory(process.env.HISTORY_FILE || '/var/lib/wall/runs.jsonl');
+  const cluster = new Cluster({ history });
+  const registry = new Registry({
+    url: process.env.REGISTRY_URL || 'http://registry.registry.svc:5000',
+    publicUrl: process.env.REGISTRY_PUBLIC_URL || 'http://192.168.68.72:30500',
+    cluster, history, labDesktops,
+  });
   cluster.start();
   for (const builder of builders) builder.start();
-  createServer({ password: process.env.WALL_PASSWORD, cluster, builders }).listen(8080, () => console.log('Lab wall on port 8080'));
+  createServer({ password: process.env.WALL_PASSWORD, cluster, builders, registry }).listen(8080, () => console.log('Lab wall on port 8080'));
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => process.exit(0));
 }

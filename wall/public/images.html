@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>put.gd lab · Images</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141b28'/%3E%3Cpath d='M6 10l10-5 10 5-10 5zm0 6l10 5 10-5M6 21l10 5 10-5' fill='none' stroke='%237bb4ff' stroke-width='2.2' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/common.css"><style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0b1019;color:#e8eef8;
+--surface:#141c29;--raised:#192335;--border:#29344a;--ink:#e8eef8;--ink2:#aebbd0;--muted:#8193ad;--grid:#232e42;--axis:#35445d;
+--accent:#7bb4ff;--warn:#fab219;--crit:#d03b3b;--good:#0ca30c}
+*{box-sizing:border-box}body{margin:0;padding:32px;background:#0b1019}
+header.top{display:flex;justify-content:space-between;gap:24px;align-items:center;margin-bottom:20px}
+h1{font-size:26px;font-weight:600;letter-spacing:-.8px;margin:8px 0}p{color:#95a4bb;margin:0;font-size:14px}
+.eyebrow{font:11px monospace;letter-spacing:2px;color:var(--accent)}
+.fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:18px}
+.fleet div{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
+.fleet span{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+.fleet strong{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.fleet small{display:block;color:var(--ink2);font-size:12px;margin-top:4px}
+.note{font-size:13px;color:var(--ink2);margin:0 0 18px;line-height:1.5}
+.alert{border:1px solid #6b2a2a;background:#1c1419;border-radius:10px;padding:14px 18px;margin-bottom:18px;color:#f4b4b4;font-size:14px;line-height:1.5}
+.alert strong{color:#fff;display:block;margin-bottom:4px}
+.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.toolbar .controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+input[type=search],select,button{background:var(--raised);border:1px solid var(--axis);border-radius:7px;color:var(--ink);padding:8px 12px;font:inherit;font-size:13px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+label{font-size:13px;color:var(--ink2)}
+#repos{display:grid;gap:12px}
+article.repo{border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden;min-width:0}
+.repo-head{display:flex;justify-content:space-between;align-items:center;gap:10px 14px}
+.repo-head:hover{background:#182233}
+.repo-toggle{flex:1;min-width:0;background:none;border:0;color:inherit;text-align:left;padding:14px 12px 14px 18px;display:flex;justify-content:space-between;align-items:center;gap:12px 20px;flex-wrap:wrap;cursor:pointer;font:inherit;border-radius:0}
+.repo-id{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.chev{display:inline-block;width:14px;color:var(--muted);font-size:12px;flex:none}
+.repo-name{font-size:16px;font-weight:600;color:var(--ink);word-break:break-word}
+.ext{font-size:12px;color:var(--accent);text-decoration:none;white-space:nowrap;padding:8px 16px 8px 4px;flex:none}
+.ext:hover{text-decoration:underline}
+.repo-meta{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.repo-meta b{color:var(--ink);font-weight:600}
+.repo-meta .muted{color:var(--muted)}
+.badge{display:inline-block;padding:2px 7px;border-radius:20px;font-size:11px;font-weight:500;white-space:nowrap;border:1px solid var(--axis);color:var(--ink2);background:var(--raised)}
+.badge.live{border-color:#1f6f3b;background:#12291c;color:#7ee09b}
+.badge.test{border-color:#2b5d99;background:#13253c;color:#93c5ff}
+.badge.build{border-color:#7d5c1a;background:#292212;color:#f8cf70}
+.badge.lab{border-color:#445577;background:#1a2438;color:#c2d4f0}
+.badge.unused{border-color:#705324;background:#261e12;color:#f5c56b}
+.badge.dev{border-color:#3a4863;color:var(--muted)}
+.repo-body{border-top:1px solid var(--border);padding:12px 18px 16px}
+.size-hint{font-size:12px;color:var(--muted);margin:0 0 10px}
+.wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+th{text-align:left;font-weight:500;color:var(--muted);padding:6px 16px 8px 0;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 16px 9px 0;border-bottom:1px solid var(--grid);vertical-align:top;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td.num,th.num{text-align:right}
+td.tagcell{white-space:normal;min-width:170px}
+.taglink{font:12px monospace;color:var(--ink);text-decoration:none;word-break:break-all}
+.taglink:hover{color:var(--accent);text-decoration:underline}
+.tags-badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+td .p{display:block;color:var(--muted);font-size:11px;margin-top:2px;white-space:normal}
+.pass{color:#7ee09b}.fail{color:#f49797}
+.none{font-size:13px;color:var(--muted);padding:18px 0;text-align:center}
+#notice{margin-top:20px;font-size:12px;color:#74859f}
+@media(max-width:650px){
+  body{padding:20px 16px}
+  header.top{align-items:flex-start;flex-direction:column;gap:8px}
+  .fleet{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .repo-head{align-items:flex-start}
+  .repo-toggle{padding:12px 8px 12px 14px;gap:8px}
+  .ext{padding:12px 12px 12px 4px}
+  .repo-meta{font-size:12px;gap:6px 12px}
+  .repo-body{padding:10px 14px 14px}
+  input[type=search]{width:100%}
+}
+</style></head><body><nav aria-label="Pages"><a href="/">Desktops</a><a href="/health">Health</a><a href="/cluster">Cluster</a><a href="/images" aria-current=page>Images</a></nav>
+<header class="top"><div><div class="eyebrow">PUT.GD LAB</div><h1>Images</h1><p>What is in the lab registry and how much each tag is really used.</p></div><p id="count" role="status">Loading…</p></header>
+<div id="down" class="alert" role="alert" hidden></div>
+<section class="fleet" id="fleet" aria-label="Registry summary"></section>
+<p class="note">A download is not a use: a worker downloads an image once and then runs its copy many times. <code>dev/putgd</code> tags go after 7 days without use; everything else stays.</p>
+<div class="toolbar">
+  <div class="controls">
+    <input type="search" id="find" placeholder="Find an image or tag" aria-label="Find an image or tag">
+    <label>Show <select id="filter"><option value="">All images</option><option value="running">Running now</option><option value="unused">Unused (30d)</option></select></label>
+  </div>
+  <div class="controls">
+    <button id="toggle-all" type="button">Expand all</button>
+  </div>
+</div>
+<main id="repos"></main>
+<p id="notice">Refreshes every 10 seconds · registry answers are cached for 30 seconds · read only</p>
+<script>
+const $=id=>document.getElementById(id);
+const expanded=new Set();
+let snapshot=null, busy=false;
+
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function bytes(n){
+  if(n==null)return '–';
+  if(n>=2**30)return +(n/2**30).toFixed(n>=100*2**30?0:1)+' GiB';
+  if(n>=2**20)return +(n/2**20).toFixed(n>=10*2**20?0:1)+' MiB';
+  if(n>=2**10)return Math.round(n/2**10)+' KiB';
+  return n+' B';
+}
+function span(s){
+  if(s==null||!Number.isFinite(s))return '–';
+  const a=Math.max(0,Math.floor(s));
+  const d=Math.floor(a/86400),h=Math.floor(a%86400/3600),m=Math.floor(a%3600/60);
+  return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${a}s`;
+}
+function ago(ts,now){return ts==null?'never':`${span(now-ts)} ago`}
+function iso(ts){return ts==null?'':new Date(ts*1000).toLocaleString()}
+
+function whereBadges(list){
+  return list.map(w=>{
+    const cls=w.kind==='test'?'test':w.kind==='build'?'build':'live';
+    const text=w.kind==='always-on'?`always-on: ${w.label}`:w.kind==='wall'?'wall':w.count>1?`${w.kind} ×${w.count}`:w.kind;
+    return `<span class="badge ${cls}">${esc(text)}</span>`;
+  }).join('');
+}
+
+function repoActiveBadges(repo){
+  const out=[];
+  const a=repo.activeKinds||{};
+  if(a['always-on'])out.push(`<span class="badge live">${a['always-on']} always-on</span>`);
+  if(a.wall)out.push(`<span class="badge live">wall</span>`);
+  if(a.test)out.push(`<span class="badge test">${a.test} ${a.test===1?'test':'tests'}</span>`);
+  if(a.build)out.push(`<span class="badge build">${a.build} ${a.build===1?'build':'builds'}</span>`);
+  if(a.pod)out.push(`<span class="badge live">${a.pod} running</span>`);
+  if(repo.unusedCount)out.push(`<span class="badge unused">${repo.unusedCount} unused</span>`);
+  return out.join('');
+}
+
+function renderSummary(s){
+  const t=s.totals||{}, h=s.history, v=t.volume;
+  const histNote=h?(h.covers30Days?`history covers ${Math.floor(h.days)} days`:`history started ${span(s.now-h.start)} ago · unused marks wait for 30d`):'no run history yet';
+  const diskSub=t.repoSumBytes!=null&&t.diskBytes!=null&&t.repoSumBytes>t.diskBytes?`shared layers once (${bytes(t.repoSumBytes)} by image)`:'shared layers counted once';
+  $('fleet').innerHTML=
+    `<div><span>Images</span><strong>${s.ok?t.repos:'–'}</strong><small>${s.ok?`${t.tags} tags in registry`:'registry unavailable'}</small></div>`+
+    `<div><span>Disk used by registry</span><strong>${s.ok?bytes(t.diskBytes):'–'}</strong><small>${s.ok?diskSub:'–'}</small></div>`+
+    `<div><span>Free on registry volume</span><strong>${v?bytes(v.availableBytes):'–'}</strong><small>${v?`of ${bytes(v.capacityBytes)} on ${esc(v.node)}`:'volume stats unavailable'}</small></div>`+
+    `<div><span>Tags running now</span><strong>${s.ok?t.runningTags:'–'}</strong><small>always-on, tests and builds</small></div>`+
+    `<div><span>Recorded runs (30d)</span><strong>${h?h.runs30d:'–'}</strong><small>${esc(histNote)}</small></div>`;
+}
+
+function draw(){
+  const s=snapshot; if(!s)return;
+  renderSummary(s);
+
+  if(!s.ok){
+    $('down').hidden=false;
+    $('down').innerHTML=`<strong>Can't reach the registry right now.</strong>${esc(s.error||'No answer from the registry.')} The other wall pages still work as usual.`;
+    $('repos').innerHTML='';
+    $('count').textContent=`Registry unreachable · checked ${new Date(s.now*1000).toLocaleTimeString()}`;
+    return;
+  }
+  $('down').hidden=true;
+
+  const q=$('find').value.trim().toLowerCase(), mode=$('filter').value;
+  const shown=[];
+  for(const repo of s.repos){
+    const repoMatch=!q||repo.name.toLowerCase().includes(q);
+    const matchingTags=repo.tags.filter(t=>{
+      if(mode==='running'&&t.whereNow.length===0&&t.labJson.length===0)return false;
+      if(mode==='unused'&&!t.unused)return false;
+      return repoMatch||t.tag.toLowerCase().includes(q)||t.whereNow.some(w=>w.label.toLowerCase().includes(q));
+    });
+    if(matchingTags.length)shown.push({repo,tags:matchingTags});
+  }
+
+  $('toggle-all').textContent=shown.length&&shown.every(({repo})=>expanded.has(repo.name))?'Collapse all':'Expand all';
+
+  if(!shown.length){
+    $('repos').innerHTML=`<div class="none">${mode==='unused'&&!s.history?.covers30Days?'No tags marked unused yet: run history has not reached 30 days.':'No matching images.'}</div>`;
+  }else{
+    $('repos').innerHTML=shown.map(({repo,tags})=>{
+      const open=expanded.has(repo.name)||Boolean(q);
+      const runsSummary=repo.runs.d30.total?`${repo.runs.h24.total} / ${repo.runs.d7.total} / ${repo.runs.d30.total} runs (24h/7d/30d)`:'0 runs (30d)';
+      const rows=open?`<div class="repo-body"><p class="size-hint">Image disk size (${bytes(repo.diskBytes)}) counts shared layers once. Each tag size below includes layers shared with other tags.</p><div class="wrap"><table><thead><tr><th>Tag</th><th>Pushed</th><th class="num">Tag size</th><th class="num">Downloads</th><th>Where now</th><th class="num">Runs (24h / 7d / 30d)</th><th>Last run</th></tr></thead><tbody>${
+        tags.map(t=>{
+          const badges=[
+            whereBadges(t.whereNow),
+            t.labJson.length?`<span class="badge lab">lab.json: ${esc(t.labJson.join(', '))}</span>`:'',
+            t.unused?'<span class="badge unused">unused</span>':'',
+          ].filter(Boolean).join('');
+          const runDetail=t.runs.d30.total?`<span class="p"><span class="pass">${t.runs.d30.passed} passed</span>${t.runs.d30.failed?` · <span class="fail">${t.runs.d30.failed} failed</span>`:''}</span>`:'';
+          const last=t.runs.lastRun
+            ?`<span class="${t.runs.lastRun.passed?'pass':'fail'}">${t.runs.lastRun.passed?'Passed':'Failed'}</span> · <span title="${esc(iso(t.runs.lastRun.at))}">${ago(t.runs.lastRun.at,s.now)}</span><span class="p">${esc([t.runs.lastRun.desktop,t.runs.lastRun.machine].filter(Boolean).join(' · '))}</span>`
+            :'<span class="muted">Never</span>';
+          const where=t.whereNow.length||t.labJson.length
+            ?[...t.whereNow.map(w=>w.kind==='always-on'?`Always-on (${w.label})`:w.kind==='wall'?'Always on the wall':w.count>1?`${w.kind[0].toUpperCase()+w.kind.slice(1)} (${w.count})`:w.kind[0].toUpperCase()+w.kind.slice(1)),
+              ...(t.labJson.length?[`lab.json (${t.labJson.join(', ')})`]:[])].map(esc).join('<br>')
+            :'–';
+          return `<tr>`+
+            `<td class="tagcell"><a class="taglink" href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.tag)}</a>${badges?`<div class="tags-badges">${badges}</div>`:''}</td>`+
+            `<td title="${esc(iso(t.pushedAt))}">${ago(t.pushedAt,s.now)}</td>`+
+            `<td class="num">${bytes(t.sizeBytes)}</td>`+
+            `<td class="num">${t.downloads}<span class="p" title="${esc(iso(t.lastPulledAt))}">${t.lastPulledAt?`last ${ago(t.lastPulledAt,s.now)}`:'never pulled'}</span></td>`+
+            `<td>${where}</td>`+
+            `<td class="num">${t.runs.h24.total} / ${t.runs.d7.total} / ${t.runs.d30.total}${runDetail}</td>`+
+            `<td>${last}</td>`+
+          `</tr>`;
+        }).join('')
+      }</tbody></table></div></div>`:'';
+      return `<article class="repo" data-repo="${esc(repo.name)}">`+
+        `<div class="repo-head">`+
+          `<button type="button" class="repo-toggle" aria-expanded="${open}">`+
+            `<span class="repo-id"><span class="chev" aria-hidden="true">${open?'▾':'▸'}</span><span class="repo-name">${esc(repo.name)}</span>`+
+              `${repo.retention==='7d'?'<span class="badge dev">auto-cleans after 7d</span>':''}`+
+              `${repoActiveBadges(repo)}`+
+            `</span>`+
+            `<span class="repo-meta">`+
+              `<span><b>${repo.tagCount}</b> ${repo.tagCount===1?'tag':'tags'}</span>`+
+              `<span title="${esc(iso(repo.lastUpdated))}">pushed ${ago(repo.lastUpdated,s.now)}</span>`+
+              `<span><b>${bytes(repo.diskBytes)}</b> on disk</span>`+
+              `<span><b>${repo.downloads}</b> ${repo.downloads===1?'download':'downloads'}</span>`+
+              `<span class="muted">${esc(runsSummary)}</span>`+
+            `</span>`+
+          `</button>`+
+          `<a class="ext" href="${esc(repo.url)}" target="_blank" rel="noopener">Registry ↗</a>`+
+        `</div>${rows}</article>`;
+    }).join('');
+  }
+
+  $('count').textContent=`Updated ${new Date(s.now*1000).toLocaleTimeString()}`;
+}
+
+$('repos').addEventListener('click',e=>{
+  const btn=e.target.closest('.repo-toggle');
+  if(!btn)return;
+  const name=btn.closest('.repo')?.dataset.repo;
+  if(!name)return;
+  if(expanded.has(name))expanded.delete(name);else expanded.add(name);
+  draw();
+});
+$('toggle-all').onclick=()=>{
+  if(!snapshot?.ok)return;
+  const names=snapshot.repos.map(r=>r.name);
+  const allOpen=names.length&&names.every(n=>expanded.has(n));
+  expanded.clear();
+  if(!allOpen)for(const n of names)expanded.add(n);
+  draw();
+};
+$('find').oninput=draw;
+$('filter').onchange=draw;
+
+async function refresh(){
+  if(busy)return; busy=true;
+  try{
+    const r=await fetch('/api/images',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+    if(r.status===401){location.href='/login';return}
+    if(!r.ok)throw Error();
+    snapshot=await r.json();
+    draw();
+  }catch{
+    $('count').textContent='Wall server disconnected';
+  }finally{busy=false}
+}
+refresh();
+setInterval(refresh,10000);
+</script></body></html>
