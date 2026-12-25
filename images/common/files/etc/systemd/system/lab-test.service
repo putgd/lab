@@ -13,4 +13,5 @@ TimeoutStartSec=120
 ExecStart=/lab-test/run
 StandardOutput=append:/var/log/lab-test.log
 StandardError=append:/var/log/lab-test.log
-ExecStopPost=+/bin/sh -c "sleep 0.5; [ $SERVICE_RESULT = success ] && systemctl exit 0 || systemctl exit 1"
+# Only a test that ended by itself with 0 has passed. systemd alone also calls it a success when something stopped it.
+ExecStopPost=+/bin/sh -c 'sleep 0.5; [ "$SERVICE_RESULT $EXIT_CODE $EXIT_STATUS" = "success exited 0" ] && exec systemctl exit 0; echo "test ended: $SERVICE_RESULT, $EXIT_CODE $EXIT_STATUS" >> /var/log/lab-test.log; sleep 0.5; systemctl exit 1'
