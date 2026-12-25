@@ -13,7 +13,7 @@ desktops = {
   }
   kde-rpm = {
     title = "KDE Plasma on Fedora 45, RPM"
-    image = "kde:92924831f672"
+    image = "kde:734d71631182"
     putgd = "putgd:26.1224.11720-nightly-fedora45"
   }
   kubuntu-deb = {

@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+"""Fail if port 5900 shows a screen without a size, as it does when x11vnc connects before krfb has its first picture."""
+import socket
+import struct
+import sys
+import time
+
+for _ in range(50):
+    try:
+        connection = socket.create_connection(('127.0.0.1', 5900), 5)
+        break
+    except OSError:
+        time.sleep(0.1)
+else:
+    sys.exit('nothing answers on port 5900')
+stream = connection.makefile('rb')
+stream.read(12)
+connection.sendall(b'RFB 003.008\n')
+stream.read(stream.read(1)[0])  # the ways to log in
+connection.sendall(b'\1')  # no password
+stream.read(4)
+connection.sendall(b'\1')  # others may watch too
+if 0 in struct.unpack('>HH', stream.read(4)):
+    sys.exit('the screen has no size yet')
