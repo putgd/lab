@@ -7,12 +7,11 @@ import json
 import os
 import pathlib
 import select
+import socket
 import struct
 import subprocess
 import sys
 import time
-
-from gi.repository import Gio, GLib
 
 HOME = pathlib.Path.home()
 APPIMAGE = HOME / '.local/bin/putgd.AppImage'
@@ -42,6 +41,8 @@ class GnomeInput:
     NAME = 'org.gnome.Mutter.RemoteDesktop'
 
     def __init__(self):
+        from gi.repository import Gio, GLib
+        self._variant = GLib.Variant
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.path = self.bus.call_sync(self.NAME, '/org/gnome/Mutter/RemoteDesktop', self.NAME, 'CreateSession',
                                        None, None, 0, -1).unpack()[0]
@@ -49,7 +50,7 @@ class GnomeInput:
 
     def send(self, method, signature=None, *values):
         self.bus.call_sync(self.NAME, self.path, self.NAME + '.Session', method,
-                           GLib.Variant(signature, values) if signature else None, None, 0, -1)
+                           self._variant(signature, values) if signature else None, None, 0, -1)
         time.sleep(0.04)
 
     def chord(self, *keys):
@@ -71,6 +72,7 @@ class KdeInput:
     CAP_POINTER, CAP_KEYBOARD, CAP_BUTTON = 1, 4, 32
 
     def __init__(self):
+        from gi.repository import Gio, GLib
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         reply, fds = self.bus.call_with_unix_fd_list_sync(
             'org.kde.KWin', '/org/kde/KWin/EIS/RemoteDesktop', 'org.kde.KWin.EIS.RemoteDesktop', 'connectToEIS',
@@ -201,12 +203,146 @@ class X11Input:
         self.sync()
 
 
+class WlrootsInput:
+    """Keyboard and mouse through Wayland's virtual keyboard and pointer protocols (labwc, Hyprland)."""
+
+    def __init__(self):
+        path = os.environ.get('WAYLAND_DISPLAY', 'wayland-0')
+        if not os.path.isabs(path):
+            path = os.path.join(os.environ['XDG_RUNTIME_DIR'], path)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        self.sock.connect(path)
+        self.buf, self.next_id, self.globals, self.done = b'', 2, {}, set()
+        self.registry = self._id()
+        self._send(1, 1, struct.pack('<I', self.registry))  # wl_display.get_registry
+        self._sync()
+        for iface in ('wl_seat', 'zwp_virtual_keyboard_manager_v1', 'zwlr_virtual_pointer_manager_v1'):
+            if iface not in self.globals:
+                sys.exit(f'FAIL compositor offers no {iface}')
+        seat = self._bind('wl_seat', 1)
+        kbd_mgr = self._bind('zwp_virtual_keyboard_manager_v1', 1)
+        ptr_mgr = self._bind('zwlr_virtual_pointer_manager_v1', 1)
+        self.kbd, self.ptr = self._id(), self._id()
+        self._send(kbd_mgr, 0, struct.pack('<II', seat, self.kbd))  # create_virtual_keyboard
+        self._send(ptr_mgr, 0, struct.pack('<II', seat, self.ptr))  # create_virtual_pointer
+
+        xkb = ctypes.CDLL('libxkbcommon.so.0')
+        for name, restype, argtypes in [
+            ('xkb_context_new', ctypes.c_void_p, [ctypes.c_int]),
+            ('xkb_keymap_new_from_names', ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]),
+            ('xkb_keymap_get_as_string', ctypes.c_char_p, [ctypes.c_void_p, ctypes.c_int]),
+            ('xkb_state_new', ctypes.c_void_p, [ctypes.c_void_p]),
+            ('xkb_state_update_key', ctypes.c_int, [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int]),
+            ('xkb_state_serialize_mods', ctypes.c_uint32, [ctypes.c_void_p, ctypes.c_int]),
+            ('xkb_state_serialize_layout', ctypes.c_uint32, [ctypes.c_void_p, ctypes.c_int]),
+        ]:
+            fn = getattr(xkb, name)
+            fn.restype, fn.argtypes = restype, argtypes
+        keymap = xkb.xkb_keymap_new_from_names(xkb.xkb_context_new(0), None, 0)
+        if not keymap:
+            sys.exit('FAIL libxkbcommon could not load default keymap')
+        raw = xkb.xkb_keymap_get_as_string(keymap, 1) + b'\0'
+        self.xkb, self.state = xkb, xkb.xkb_state_new(keymap)
+        with os.fdopen(os.memfd_create('keymap'), 'wb+') as f:
+            f.write(raw)
+            f.flush()
+            os.lseek(f.fileno(), 0, os.SEEK_SET)
+            msg = self._msg(self.kbd, 0, struct.pack('<II', 1, len(raw)))  # keymap(XKB_V1, fd, size)
+            self.sock.sendmsg([msg], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack('i', f.fileno()))])
+        self._sync()
+
+    def _id(self):
+        obj = self.next_id
+        self.next_id += 1
+        return obj
+
+    @staticmethod
+    def _msg(obj, op, payload=b''):
+        return struct.pack('<II', obj, ((8 + len(payload)) << 16) | op) + payload
+
+    def _send(self, obj, op, payload=b''):
+        self.sock.sendall(self._msg(obj, op, payload))
+
+    def _bind(self, iface, version):
+        name, avail = self.globals[iface]
+        raw = iface.encode() + b'\0'
+        padded = struct.pack('<I', len(raw)) + raw + b'\0' * (-len(raw) & 3)
+        obj = self._id()
+        self._send(self.registry, 0, struct.pack('<I', name) + padded + struct.pack('<II', min(version, avail), obj))
+        return obj
+
+    def _sync(self):
+        cb = self._id()
+        self._send(1, 0, struct.pack('<I', cb))  # wl_display.sync
+        while cb not in self.done:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                sys.exit('FAIL Wayland compositor closed the connection')
+            self.buf += chunk
+            while len(self.buf) >= 8:
+                obj, word = struct.unpack_from('<II', self.buf)
+                size, op = word >> 16, word & 0xffff
+                if len(self.buf) < size:
+                    break
+                payload, self.buf = self.buf[8:size], self.buf[size:]
+                if obj == 1 and op == 0:  # wl_display.error
+                    _, code, slen = struct.unpack_from('<III', payload)
+                    err = payload[12:12 + slen - 1].decode('utf-8', 'replace')
+                    sys.exit(f'FAIL Wayland protocol error {code}: {err}')
+                elif obj == self.registry and op == 0:  # wl_registry.global
+                    name, slen = struct.unpack_from('<II', payload)
+                    iface = payload[8:8 + slen - 1].decode('utf-8', 'replace')
+                    ver = struct.unpack_from('<I', payload, 8 + ((slen + 3) & ~3))[0]
+                    self.globals[iface] = (name, ver)
+                elif obj == cb and op == 0:  # wl_callback.done
+                    self.done.add(cb)
+
+    @staticmethod
+    def _stamp():
+        return int(time.monotonic() * 1000) & 0xffffffff
+
+    def _key(self, code, down):
+        self._send(self.kbd, 1, struct.pack('<III', self._stamp(), code, int(down)))
+        if self.xkb.xkb_state_update_key(self.state, code + 8, int(down)):
+            self._send(self.kbd, 2, struct.pack(
+                '<IIII',
+                self.xkb.xkb_state_serialize_mods(self.state, 1),
+                self.xkb.xkb_state_serialize_mods(self.state, 2),
+                self.xkb.xkb_state_serialize_mods(self.state, 4),
+                self.xkb.xkb_state_serialize_layout(self.state, 128),
+            ))
+        self._sync()
+        time.sleep(0.04)
+
+    def chord(self, *keys):
+        for key in keys:
+            self._key(key, True)
+        for key in reversed(keys):
+            self._key(key, False)
+
+    def move(self, x, y):
+        self._send(self.ptr, 0, struct.pack('<Iii', self._stamp(), int(round(x * 256)), int(round(y * 256))))
+        self._send(self.ptr, 4)  # frame
+        self._sync()
+        time.sleep(0.04)
+
+    def button(self, down):
+        self._send(self.ptr, 2, struct.pack('<III', self._stamp(), LEFT, int(bool(down))))
+        self._send(self.ptr, 4)  # frame
+        self._sync()
+        time.sleep(0.04)
+
+
 def desktop_input():
     if os.environ.get('XDG_SESSION_TYPE') == 'x11':
         return X11Input()
-    if 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'):
+    desktops = os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
+    if 'KDE' in desktops:
         return KdeInput()
-    return GnomeInput()
+    if 'GNOME' in desktops and 'Budgie' not in desktops:
+        return GnomeInput()
+    return WlrootsInput()
 
 
 def captured(action):
