@@ -6,6 +6,7 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | Image | What is in it |
 | --- | --- |
 | [gnome](gnome/Containerfile) | Fedora 45 with GNOME on Wayland and one 1920x1080 screen |
+| [ubuntu](ubuntu/Containerfile) | Ubuntu 26.04 with its GNOME desktop on Wayland and one 1920x1080 screen |
 
 Nothing in an image may wait for a person. So the user `lab` is logged in from the start, the keyring is open, the
 screen never locks, GNOME starts on the desktop, and put.gd keeps its captures in `~/Documents/put.gd` because it has
@@ -14,11 +15,12 @@ no upload destination.
 ## Which put.gd
 
 A desktop image holds no put.gd. Each version is a small image of its own with one package in it, and the desktop
-installs that package when it starts, before anybody is logged in. An RPM is installed with `dnf`. An AppImage goes to
-`~/.local/bin`, and the desktop logs out and in again once, because GNOME loads its extension only then.
+installs that package when it starts, before anybody is logged in. An RPM is installed with `dnf`, and a DEB with
+`apt-get`. An AppImage goes to `~/.local/bin`, and the desktop logs out and in again once, because GNOME loads its
+extension only then.
 
 ```sh
-images/putgd.sh 26.1224.11720-nightly fedora45 appimage                        # a release
+images/putgd.sh 26.1224.11720-nightly fedora45 ubuntu26.04 appimage           # a release
 images/putgd.sh b0d6bbc4a58f986d7400365a6b99a15703f74f50 fedora45 appimage     # a commit
 ```
 
