@@ -18,8 +18,8 @@
     "budgie44": { "image": "budgie:28f4926d88cb", "package": "fedora44" },
     "budgie-ubuntu": { "image": "budgie-ubuntu:6a26ed606f46", "package": "ubuntu26.04" },
     "budgie-x11": { "image": "budgie-x11:92c6b1307236", "package": "ubuntu24.04" },
-    "nixos-plasma": { "image": "nixos:d7334dce3f35", "package": "nix" },
-    "nixos-hyprland": { "image": "nixos:00a2187cc4f2", "package": "nix" }
+    "nixos-plasma": { "image": "nixos:32144e6d0895", "package": "nix" },
+    "nixos-hyprland": { "image": "nixos:cecccbc7f0a4", "package": "nix" }
   },
   "packages": {
     "fedora44": {
