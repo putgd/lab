@@ -1,0 +1,74 @@
+# Ubuntu 26.04 with a real Ubuntu GNOME login and no monitor. Its screen is on VNC port 5900.
+# Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
+# at /putgd, and lab-init installs it.
+
+# Ubuntu builds gnome-remote-desktop with -Dvnc=false. Rebuild its own daemon with VNC enabled
+# so it serves the Wayland screen to lab-vnc-share.service just like the Fedora GNOME image.
+FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7 AS grd-vnc
+RUN set -e; \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+      dpkg-dev xz-utils meson ninja-build pkg-config gcc \
+      libcairo2-dev libdbus-1-dev libdrm-dev libei-dev libepoxy-dev libgbm-dev libglib2.0-dev \
+      libgudev-1.0-dev libkrb5-dev libnotify-dev libpipewire-0.3-dev \
+      libsecret-1-dev libsystemd-dev libtss2-dev libvncserver-dev libxkbcommon-dev; \
+    cd /tmp; \
+    apt-get source gnome-remote-desktop; \
+    meson setup build gnome-remote-desktop-* -Drdp=false -Dfdk_aac=false -Dvnc=true -Dman=false -Dtests=false -Dsystemd=false; \
+    ninja -C build src/gnome-remote-desktop-daemon
+
+FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
+
+RUN set -e; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+      systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session polkitd \
+      gdm3 ubuntu-session gnome-shell gnome-remote-desktop libvncserver1 \
+      ubuntu-settings yaru-theme-gtk yaru-theme-icon yaru-theme-sound fonts-ubuntu \
+      gir1.2-dbusmenu-glib-0.4 \
+      gnome-keyring libpam-gnome-keyring gnome-settings-daemon \
+      xdg-desktop-portal-gnome xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk \
+      nautilus gnome-text-editor ptyxis adwaita-icon-theme fonts-noto-color-emoji \
+      locales libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers vainfo \
+      pipewire wireplumber pipewire-pulse pipewire-bin gstreamer1.0-pipewire \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+      python3-gi gir1.2-glib-2.0 procps iproute2 libsecret-tools x11vnc fuse3 \
+      curl ca-certificates dconf-cli; \
+    apt-get clean
+
+COPY --from=grd-vnc /tmp/build/src/gnome-remote-desktop-daemon /usr/libexec/gnome-remote-desktop-daemon
+COPY common/files/ /
+COPY gnome/files/etc/dconf/ /etc/dconf/
+COPY gnome/files/etc/skel/ /etc/skel/
+COPY gnome/files/etc/systemd/user/lab-vnc.service gnome/files/etc/systemd/user/lab-vnc-share.service /etc/systemd/user/
+COPY gnome/files/usr/ /usr/
+COPY ubuntu/files/ /
+
+RUN set -e; \
+    userdel -r ubuntu; \
+    useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    chmod -R go= /home/lab/.local; \
+    locale-gen en_US.UTF-8; \
+    ln -sf /etc/locale.conf /etc/default/locale; \
+    dconf update; \
+    systemctl set-default lab.target; \
+    systemctl add-wants lab.target gnome-headless-session@lab.service; \
+    systemctl --global enable lab-vnc.service lab-vnc-share.service; \
+    systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service colord.service tpm-udev.path tpm-udev.service
+
+# Download what put.gd's package needs (including Recommends), but don't install it:
+# an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    rm /etc/apt/apt.conf.d/docker-clean; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    deb=putgd-$PUTGD_VERSION-ubuntu26.04-x86_64.deb; \
+    curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"; \
+    rm "$deb"
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]

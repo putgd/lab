@@ -3,18 +3,23 @@ wall_version = "1eaa9792f6a9"
 desktops = {
   gnome-rpm = {
     title = "GNOME on Fedora 45, RPM"
-    image = "gnome:9f03115e05fe"
+    image = "gnome:a7a0d9e7725c"
     putgd = "putgd:26.1224.11720-nightly-fedora45"
   }
   gnome-appimage = {
     title = "GNOME on Fedora 45, AppImage"
-    image = "gnome:9f03115e05fe"
+    image = "gnome:a7a0d9e7725c"
     putgd = "putgd:26.1224.11720-nightly-appimage"
   }
   kde-rpm = {
     title = "KDE Plasma on Fedora 45, RPM"
     image = "kde:734d71631182"
     putgd = "putgd:26.1224.11720-nightly-fedora45"
+  }
+  ubuntu-deb = {
+    title = "GNOME on Ubuntu 26.04, DEB"
+    image = "ubuntu:da8266047531"
+    putgd = "putgd:26.1224.11720-nightly-ubuntu26.04"
   }
 }
 
