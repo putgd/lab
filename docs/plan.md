@@ -260,11 +260,14 @@ because a new server has new certificates. That is the price of one server inste
   - **Desktop checks.** [lab checks](../tests/README.md) runs put.gd's own checks on a release with the driver
     from a working copy. The [nightly controller](../nightly/README.md) runs the local checks on eight desktops
     from inside the cluster. Both trials on 2026-12-25 with the corrected driver passed all 120 checks.
-    The second run took 17 minutes without a retry. The daily schedule is suspended during the trials.
+    The second run took 17 minutes without a retry. Kubernetes took over the public report at 12:30 UTC daily.
+    The cutover run of 26.1225.11794-nightly passed all 120 checks after one retry on Aurora, both long
+    recording checks and all six live destinations. Only d69's desktop timer was disabled.
 
-  - **Test logins.** They are one secret in AWS Secrets Manager, `putgd-lab/test-logins`. External Secrets copies the
-    fields a test asks for into the cluster, with an AWS key that can read that secret and nothing else. Only the
-    `desktops` and `nightly` namespaces may ask. See [secrets.tf](../terraform/cluster/secrets.tf).
+  - **Test logins.** External Secrets can deliver selected fields from the test-login secret to
+    `desktops`, `nightly` and `nightly-providers`. A separate Secrets Manager entry holds the three
+    drive sessions. One private Mint desktop at a time can check them out. The transfer helper verifies
+    write-back before accepting the result. See the [renewal and recovery instructions](../nightly/README.md).
 
   Still to do are checks for each new commit on nightly, the remaining desktop checks (part 4) and k3s upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list.
@@ -283,8 +286,9 @@ because a new server has new certificates. That is the price of one server inste
   - The results and scripts of its `~/work/map-suite` (map tests) are saved on f44 in
     `~/archives/aurora-amd-map-suite-20261224.tar.zst`. No newer files were there before the erase. The rest of the
     old system is gone, with the nightly's Aurora row and its saved Proton test session.
-  - **d69 goes last.** It signs and publishes every put.gd update, and the manager thread says the nightly signing
-    keys exist only there. Those jobs and keys need a new home before anyone touches it.
+  - **d69 goes last.** It is still the sole publisher. The [Kubernetes replacement](../jobs/signer/README.md)
+    passed offline signing tests and is suspended. Move the nightly keys and repository state under a single
+    writer, verify backups and account for the other timers and historical archives before retiring d69.
 - **Parity check, 2026-12-25:** the smoke test and the ten checks in `tests/parity.py` ran on all 19 desktops, on both
   machines. 75 of the 76 runs passed. Budgie on Ubuntu failed on `lab66`, because its window manager crashes when a
   second screen is added. The whole set takes about seven minutes per machine.

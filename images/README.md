@@ -134,7 +134,7 @@ helm template look charts/desktop --set image=kde:TAG,putgd=PUTGD_TAG | kubectl 
 kubectl --context lab -n runs delete deployment look
 ```
 
-A test login: add an `ExternalSecret` that names the fields it needs. Only the `desktops` and `nightly` namespaces may ask.
+A test login: add an `ExternalSecret` that names the fields it needs. Only `desktops`, `nightly` and `nightly-providers` may ask.
 
 ```yaml
 apiVersion: external-secrets.io/v1
