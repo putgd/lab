@@ -2,8 +2,11 @@
 """Does this put.gd work on this desktop at all? Captures by shortcut, a dragged region, and a screen recording.
 
 Runs inside a desktop container (see README.md here) and talks to put.gd only the way a user or a script can."""
+import ctypes
 import json
+import os
 import pathlib
+import select
 import struct
 import subprocess
 import sys
@@ -34,7 +37,7 @@ def until(what, check, seconds=20):
     sys.exit(f'FAIL {what}: not within {seconds} s')
 
 
-class Input:
+class GnomeInput:
     """Keyboard and mouse through GNOME's own remote control."""
     NAME = 'org.gnome.Mutter.RemoteDesktop'
 
@@ -62,6 +65,98 @@ class Input:
         self.send('NotifyPointerButton', '(ib)', LEFT, down)
 
 
+class KdeInput:
+    """Keyboard and mouse through KWin's Emulated Input Server (libei)."""
+    SEAT_ADDED, DEVICE_ADDED, DEVICE_RESUMED = 3, 5, 8
+    CAP_POINTER, CAP_KEYBOARD, CAP_BUTTON = 1, 4, 32
+
+    def __init__(self):
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        reply, fds = bus.call_with_unix_fd_list_sync(
+            'org.kde.KWin', '/org/kde/KWin/EIS/RemoteDesktop', 'org.kde.KWin.EIS.RemoteDesktop', 'connectToEIS',
+            GLib.Variant('(i)', (7,)), GLib.VariantType('(hi)'), 0, -1, None, None)
+        fd = fds.get(reply.unpack()[0])
+        self.lib = lib = ctypes.CDLL('libei.so.1')
+        for name, restype, argtypes in [
+            ('ei_new_sender', ctypes.c_void_p, [ctypes.c_void_p]),
+            ('ei_configure_name', None, [ctypes.c_void_p, ctypes.c_char_p]),
+            ('ei_setup_backend_fd', ctypes.c_int, [ctypes.c_void_p, ctypes.c_int]),
+            ('ei_get_fd', ctypes.c_int, [ctypes.c_void_p]),
+            ('ei_dispatch', None, [ctypes.c_void_p]),
+            ('ei_get_event', ctypes.c_void_p, [ctypes.c_void_p]),
+            ('ei_event_get_type', ctypes.c_int, [ctypes.c_void_p]),
+            ('ei_event_get_seat', ctypes.c_void_p, [ctypes.c_void_p]),
+            ('ei_event_get_device', ctypes.c_void_p, [ctypes.c_void_p]),
+            ('ei_event_unref', None, [ctypes.c_void_p]),
+            ('ei_seat_bind_capabilities', None,
+             [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]),
+            ('ei_device_ref', ctypes.c_void_p, [ctypes.c_void_p]),
+            ('ei_device_has_capability', ctypes.c_bool, [ctypes.c_void_p, ctypes.c_int]),
+            ('ei_device_start_emulating', None, [ctypes.c_void_p, ctypes.c_uint32]),
+            ('ei_device_keyboard_key', None, [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_bool]),
+            ('ei_device_pointer_motion', None, [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]),
+            ('ei_device_button_button', None, [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_bool]),
+            ('ei_device_frame', None, [ctypes.c_void_p, ctypes.c_uint64]),
+            ('ei_now', ctypes.c_uint64, [ctypes.c_void_p]),
+        ]:
+            fn = getattr(lib, name)
+            fn.restype, fn.argtypes = restype, argtypes
+        self.ei = lib.ei_new_sender(None)
+        lib.ei_configure_name(self.ei, b'putgd-lab-smoke')
+        if lib.ei_setup_backend_fd(self.ei, fd) != 0:
+            sys.exit('FAIL could not connect to KWin EIS')
+        self.kbd = self.ptr = None
+        eifd, ready, seq, end = lib.ei_get_fd(self.ei), set(), 0, time.monotonic() + 10
+        while time.monotonic() < end and not (self.kbd in ready and self.ptr in ready):
+            if select.select([eifd], [], [], 0.1)[0]:
+                lib.ei_dispatch(self.ei)
+            while ev := lib.ei_get_event(self.ei):
+                kind = lib.ei_event_get_type(ev)
+                if kind == self.SEAT_ADDED:
+                    lib.ei_seat_bind_capabilities(
+                        lib.ei_event_get_seat(ev), self.CAP_POINTER, self.CAP_KEYBOARD, self.CAP_BUTTON, 0)
+                elif kind == self.DEVICE_ADDED:
+                    dev = lib.ei_event_get_device(ev)
+                    if lib.ei_device_has_capability(dev, self.CAP_KEYBOARD):
+                        self.kbd = lib.ei_device_ref(dev)
+                    if lib.ei_device_has_capability(dev, self.CAP_POINTER):
+                        self.ptr = lib.ei_device_ref(dev)
+                elif kind == self.DEVICE_RESUMED:
+                    dev = lib.ei_event_get_device(ev)
+                    seq += 1
+                    lib.ei_device_start_emulating(dev, seq)
+                    ready.add(dev)
+                lib.ei_event_unref(ev)
+        if not (self.kbd in ready and self.ptr in ready):
+            sys.exit('FAIL KWin EIS did not provide keyboard and pointer devices')
+
+    def frame(self, dev):
+        self.lib.ei_device_frame(dev, self.lib.ei_now(self.ei))
+        time.sleep(0.04)
+
+    def chord(self, *keys):
+        for key in keys:
+            self.lib.ei_device_keyboard_key(self.kbd, key, True)
+            self.frame(self.kbd)
+        for key in reversed(keys):
+            self.lib.ei_device_keyboard_key(self.kbd, key, False)
+            self.frame(self.kbd)
+
+    def move(self, x, y):
+        self.lib.ei_device_pointer_motion(self.ptr, float(x), float(y))
+        self.frame(self.ptr)
+
+    def button(self, down):
+        self.lib.ei_device_button_button(self.ptr, LEFT, down)
+        self.frame(self.ptr)
+
+
+def desktop_input():
+    if 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'):
+        return KdeInput()
+    return GnomeInput()
+
+
 def captured(action):
     """The size of the picture that the newest finished capture of this kind saved."""
     for operation in cli('operation.recent')['operations']:
@@ -73,8 +168,8 @@ print('put.gd', subprocess.run([*CLI, '--version'], capture_output=True, text=Tr
 revision = cli('settings.get')['metadata']['observedRevision']
 cli('settings.patch', expectedRevision=revision, patch={'actions': {
     'desktop': {'shortcut': 'Ctrl+Alt+D'}, 'region': {'shortcut': 'Ctrl+Alt+R'}}})
-user = Input()
-time.sleep(1.5)  # GNOME takes over the new shortcuts
+user = desktop_input()
+time.sleep(1.5)  # desktop takes over the new shortcuts
 
 user.chord(CTRL, ALT, D)
 size = until('whole screen by shortcut', lambda: captured('desktop'))

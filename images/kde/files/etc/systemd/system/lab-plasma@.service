@@ -1,0 +1,16 @@
+[Unit]
+Description=Headless KDE Plasma Wayland session for %i
+After=systemd-user-sessions.service dbus.service
+
+[Service]
+User=%i
+PAMName=lab-plasma
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_CLASS=user
+Environment=XDG_SESSION_DESKTOP=KDE
+Environment=XDG_CURRENT_DESKTOP=KDE
+Environment=DESKTOP_SESSION=plasma
+Environment=USER=%i
+ExecStart=/usr/bin/startplasma-wayland
+Restart=always
+RestartSec=1
