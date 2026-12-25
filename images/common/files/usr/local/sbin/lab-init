@@ -25,4 +25,5 @@ touch /var/log/lab-test.log && chown lab /var/log/lab-test.log
 tail -n +1 -F /var/log/lab-test.log 2>/dev/null &
 
 export container=kubernetes # tells systemd that it may end with a test's exit code
-exec /sbin/init
+[ -x /sbin/init ] && exec /sbin/init
+exec /run/current-system/systemd/lib/systemd/systemd

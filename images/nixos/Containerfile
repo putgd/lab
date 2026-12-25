@@ -1,0 +1,29 @@
+# NixOS 26.11 with a real Wayland login (Plasma 6 or Hyprland + Waybar) and no monitor.
+# Its screen is on VNC port 5900. Nothing in it waits for a person.
+# put.gd isn't in it: a pod mounts the package it wants to test at /putgd, and lab-init installs it.
+FROM docker.io/nixos/nix@sha256:c6d705b3a31501522d4492c4c136d785618a593ea0f30a6be1cbf3e5d8e0fc90 AS builder
+
+ARG DESKTOP=plasma
+
+COPY nixos/ /src/
+COPY common/files/ /src/common/
+COPY kde/files/ /src/kde/
+
+RUN --mount=type=cache,id=nixos-lab-store,target=/cache/nix-store \
+    set -eu; \
+    nix --extra-experimental-features 'nix-command flakes' \
+        --option sandbox false --option filter-syscalls false \
+        --option extra-substituters 'file:///cache/nix-store?priority=10&trusted=1' \
+        build --no-write-lock-file --out-link /tmp/tarball "/src#${DESKTOP}"; \
+    nix --extra-experimental-features 'nix-command flakes' \
+        copy --no-check-sigs --to 'file:///cache/nix-store?compression=none' \
+        "/src#nixosConfigurations.${DESKTOP}.config.system.build.toplevel"; \
+    mkdir -p /rootfs; \
+    tar -xpf /tmp/tarball/tarball/*.tar -C /rootfs
+
+FROM scratch
+COPY --from=builder /rootfs/ /
+ENV container=kubernetes
+ENV PATH=/run/wrappers/bin:/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/init"]
