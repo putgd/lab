@@ -259,10 +259,15 @@ def main():
             for tag in pool.map(lambda p: build(source, p), arguments.package or CONFIG['packages']):
                 print(tag)
             return 0
-        desktops = arguments.desktop or list(CONFIG['desktops'])
+        desktops = arguments.desktop or [
+            d for d, cfg in CONFIG['desktops'].items() if arguments.putgd or cfg['package'] in CONFIG['packages']
+        ]
         if arguments.putgd:
             title, tags = arguments.putgd, dict.fromkeys(desktops, arguments.putgd)
         else:
+            unbuilt = [d for d in desktops if CONFIG['desktops'][d]['package'] not in CONFIG['packages']]
+            if unbuilt:
+                raise Failed(f"The lab does not build packages for {', '.join(unbuilt)}; pass --putgd TAG instead.")
             source = Source(pathlib.Path(temporary))
             title, builds = source.root.name, {}
             for package in {CONFIG['desktops'][d]['package'] for d in desktops}:

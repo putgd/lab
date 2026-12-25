@@ -1,4 +1,4 @@
-# Desktops that are always on the wall. Tests start their own from the same chart.
+# Desktops that always run, if there are any. Tests start their own from the same chart.
 
 resource "kubernetes_namespace_v1" "desktops" {
   metadata { name = "desktops" }

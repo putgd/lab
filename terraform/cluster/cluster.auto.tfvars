@@ -1,37 +1,7 @@
-wall_version = "1eaa9792f6a9"
+wall_version = "5742fbfccc78"
 
-desktops = {
-  gnome-rpm = {
-    title = "GNOME on Fedora 45, RPM"
-    image = "gnome:a7a0d9e7725c"
-    putgd = "putgd:26.1224.11720-nightly-fedora45"
-  }
-  gnome-appimage = {
-    title = "GNOME on Fedora 45, AppImage"
-    image = "gnome:a7a0d9e7725c"
-    putgd = "putgd:26.1224.11720-nightly-appimage"
-  }
-  kde-rpm = {
-    title = "KDE Plasma on Fedora 45, RPM"
-    image = "kde:734d71631182"
-    putgd = "putgd:26.1224.11720-nightly-fedora45"
-  }
-  ubuntu-deb = {
-    title = "GNOME on Ubuntu 26.04, DEB"
-    image = "ubuntu:da8266047531"
-    putgd = "putgd:26.1224.11720-nightly-ubuntu26.04"
-  }
-  kubuntu-deb = {
-    title = "Kubuntu 26.04 (KDE Plasma), DEB"
-    image = "kubuntu:33eb3b105c45"
-    putgd = "putgd:26.1224.11720-nightly-ubuntu26.04"
-  }
-  mint-deb = {
-    title = "Cinnamon on Linux Mint 22.3, DEB"
-    image = "mint:ef595a770d61"
-    putgd = "putgd:26.1224.11720-nightly-ubuntu24.04"
-  }
-}
+# Desktops that always run. None: a test starts its own and it goes when the test ends.
+desktops = {}
 
 builders = {
   f44 = {

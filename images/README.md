@@ -10,6 +10,7 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | [ubuntu](ubuntu/Containerfile) | Ubuntu 26.04 with its GNOME desktop on Wayland and one 1920x1080 screen |
 | [kubuntu](kubuntu/Containerfile) | Kubuntu 26.04 with KDE Plasma on Wayland and one 1920x1080 screen |
 | [mint](mint/Containerfile) | Linux Mint 22.3 with Cinnamon on X11 and one 1920x1080 screen |
+| [aurora](aurora/Containerfile) | Aurora 45 (Universal Blue) with KDE Plasma on Wayland and one 1920x1080 screen, AppImage only |
 
 Nothing in an image may wait for a person. So the user `lab` is logged in from the start, the keyring is open, the
 screen never locks, no welcome window or permission prompt opens, GNOME starts on the desktop, and put.gd keeps its
@@ -44,8 +45,13 @@ it from the network.
 ## Use one
 
 The chart [charts/desktop](../charts/desktop/values.yaml) describes a desktop: which image, which put.gd, and
-optionally a test to run. [Tests](../tests/README.md) use it, and so do the desktops that are always on the wall. Those
-are listed under `desktops` in [cluster.auto.tfvars](../terraform/cluster/cluster.auto.tfvars).
+optionally a test to run. [Tests](../tests/README.md) use it. A desktop runs only while something uses it, so there are no
+permanent ones. To look around on one, start it, open [the wall](../wall/README.md), and delete it afterwards:
+
+```sh
+helm template look charts/desktop --set image=kde:TAG,putgd=PUTGD_TAG | kubectl --context lab -n runs create -f -
+kubectl --context lab -n runs delete deployment look
+```
 
 A test login: add an `ExternalSecret` that names the fields it needs. Only the `desktops` namespace may ask.
 
