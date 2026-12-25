@@ -1,0 +1,19 @@
+[MainWindow]
+startMinimized=true
+
+[TCP]
+useDefaultPort=false
+port=5901
+publishService=false
+
+[Security]
+# krfb insists on a password and stores it obscured (KStringHandler::obscure("lab")).
+# It is no secret: lab-vnc-share passes the screen on without one.
+noWallet=true
+allowDesktopControl=true
+allowUnattendedAccess=true
+unattendedPassword=ﾳﾾﾽ
+desktopPassword=ﾳﾾﾽ
+
+[FrameBuffer]
+preferredFrameBufferPlugin=pw

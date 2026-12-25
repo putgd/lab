@@ -1,13 +1,15 @@
 [Unit]
-Description=KDE virtual monitor and VNC server, for one local client
+Description=KDE's own VNC server, for one local client
 PartOf=graphical-session.target
-After=plasma-kwin_wayland.service
+After=graphical-session.target
 
 [Service]
-# krfb-virtualmonitor requires a password. It is no secret: lab-vnc-share passes the screen on without one.
-ExecStart=/usr/bin/krfb-virtualmonitor --name Virtual-1 --resolution 1920x1080 --port 5901 --password lab
+# Pre-authorize krfb in KDE's portal permission store so it shares the screen without a dialog.
+ExecStartPre=/usr/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop org.kde.krfb "['yes']"
+ExecStartPre=/usr/bin/gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true remote-desktop "" "['yes']"
+ExecStart=/usr/bin/krfb --nodialog
 Restart=always
 RestartSec=1
 
 [Install]
-WantedBy=plasma-workspace.target
+WantedBy=graphical-session.target

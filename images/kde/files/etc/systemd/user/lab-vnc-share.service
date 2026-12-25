@@ -11,4 +11,4 @@ Restart=always
 RestartSec=1
 
 [Install]
-WantedBy=plasma-workspace.target
+WantedBy=graphical-session.target

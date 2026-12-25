@@ -11,17 +11,19 @@ RUN dnf -y --setopt=install_weak_deps=False install \
       glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils \
       pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer \
       gstreamer1-plugins-base gstreamer1-plugins-good openh264 gstreamer1-plugin-openh264 \
-      krfb x11vnc libei python3-gobject procps-ng iproute egl-utils libsecret fuse3 \
+      krfb x11vnc gnome-keyring libei python3-gobject procps-ng iproute egl-utils libsecret fuse3 \
     && dnf clean all
 
 COPY common/files/ /
 COPY kde/files/ /
 RUN useradd --create-home --uid 1000 lab \
+    && chmod -R go= /home/lab/.local \
     && systemctl set-default lab.target \
     && systemctl add-wants lab.target lab-plasma@lab.service \
     && systemctl --global enable lab-vnc.service lab-vnc-share.service \
     && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
-         rtkit-daemon.service colord.service
+         rtkit-daemon.service colord.service \
+    && systemctl --global mask plasma-powerdevil.service plasma-restoresession.service oo7-daemon.service
 
 # Download what put.gd's package needs, but don't install it: an AppImage has to work without it.
 ARG PUTGD_VERSION
