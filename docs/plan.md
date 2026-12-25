@@ -1,7 +1,7 @@
 # Lab plan, part 1: from two old installs to a k3s cluster
 
 Status: draft, 2026-12-24. The state bucket exists and the USB installer has passed its
-rehearsal in virtual machines. No real machine has been changed.
+rehearsal in virtual machines. k72 is installed and runs as `lab72`, the k3s server. nixos66 has not been touched.
 
 This part ends with one USB stick that installs k72 as the k3s server and nixos66 as the first worker, with
 everything described in this repository. What runs on the cluster comes in part 2.
@@ -30,7 +30,7 @@ Fedora CoreOS is built for this case:
 - The system itself is read-only and updates as one image, so machines don't drift apart.
 - Its own installer tool makes an unattended USB image. We don't have to take an installer ISO apart.
 - It already contains the Intel and AMD GPU drivers and firmware. Checked in the stable image `45.20261201.3.2`,
-  kernel 7.3.6. It still has to be tried on the real hardware.
+  kernel 7.3.6. On k72 the network card and the Intel GPU were found without any extra setup.
 
 The cost: **changing a machine's config means reinstalling that machine.** That is acceptable because nothing on a
 machine is worth keeping. Routine work never needs it, since jobs, GPU access and k3s upgrades all go through
@@ -141,8 +141,11 @@ One stick does both machines.
 5. Otherwise it erases the disk, installs, and reboots into the new system.
 6. First boot downloads k3s, checks it and starts it. k72 becomes the server; nixos66 joins it.
 
-`pick.sh` is the only custom logic in the install, about 30 lines with its comments. It uses a documented hook of the CoreOS
-installer (`--pre-install`).
+`pick.sh` is the only custom logic in the install, about 30 lines with its comments. It uses a documented hook of the
+CoreOS installer (`--pre-install`).
+
+The stick erases only the machines named in `stick` in the [machine list](../terraform/machines/lab.auto.tfvars). Name
+a machine there when it is cleared, and take it out once it is installed.
 
 ### Making it
 
@@ -159,20 +162,22 @@ The stick we use is the 29 GB PNY one that is plugged into nixos66. It holds onl
 erased. It can be written right there: the workstation sends the image over SSH straight to the stick, so no copy
 with secrets stays on nixos66's disk.
 
-**Write it last, when k72 is cleared for erasing, and pull it out right after.** From then on the stick erases k72 or
-nixos66 without asking. nixos66 starts from its own disk first, but the stick is next in line if that ever fails.
+**Write it last, when the machine is cleared for erasing, and pull it out right after.** From then on the stick erases
+that machine without asking.
 
 ### Using it
 
 1. Move the stick from nixos66 to k72. While its old system still runs, set the next boot to USB over SSH with
    `efibootmgr --bootnext`. If the firmware ignores that, press F12 at the Lenovo logo.
-2. Reboot. Remove the stick once it has rebooted into CoreOS.
+2. Reboot. **Pull the stick when the installer restarts the machine.** If it stays in, the machine may start from it
+   again. The stick then refuses to reinstall and waits, so nothing is lost, but the new system doesn't start.
 3. Check that the k3s server is ready.
-4. Move the stick back to nixos66 and do the same there (F12 at the Dell logo if needed). Check that it joined.
+4. Move the stick back to nixos66, write it again for that machine, and do the same there (F12 at the Dell logo if
+   needed). Check that it joined.
 
 ## Before anything is erased
 
-Patrick gives the go for each machine separately. Not yet: other work is still wrapping up.
+Patrick gives the go for each machine separately. He gave it for k72 on 2026-12-24. nixos66 has no go yet.
 
 - [ ] **VM master images.** The put.gd manager thread compared checksums; the rule is two other verified copies of
       each. k72: complete. nixos66: `map-debian13`, `fg27-9027` and `ug27-9027` had one other copy, and second ones
@@ -190,7 +195,7 @@ Patrick gives the go for each machine separately. Not yet: other work is still w
 ## Order of work
 
 1. **State bucket.** Done: `terraform/state`.
-2. **Machine configs and USB image.** Write the code for `terraform/machines` and `usb/`.
+2. **Machine configs and USB image.** Done: `terraform/machines` and `usb/`.
 3. **Rehearse in virtual machines.** Done on 2026-12-24, on f44, with three throwaway VMs and the same code:
 
    | Check | Result |
@@ -202,7 +207,10 @@ Patrick gives the go for each machine separately. Not yet: other work is still w
    | Six test jobs | all ran on the worker, none on the server; cluster DNS, internet and the API answered |
    | Restart of both machines at once | both came back, and six more jobs ran |
 
-4. **k72.** Finish its checklist, then install.
+4. **k72.** Done on 2026-12-24. It installed from the stick and came up as `lab72`: k3s ready, closed to test jobs, no
+   failed services, SELinux on, GPU present. About three minutes passed between the installer's restart and the first
+   start from its own disk, most likely because the stick was still in. It starts in legacy BIOS mode, not UEFI, which
+   CoreOS supports. One k3s add-on, `helm-install-gateway-api-crd`, waits until there is a worker to run on.
 5. **nixos66.** Finish its checklist, then install.
 6. **Prove it.** Run a test job. It must land on nixos66 and not on k72. Then open the GPU from a container on nixos66.
 
@@ -211,7 +219,7 @@ because a new server has new certificates. That is the price of one server inste
 
 ## Not proven yet
 
-- CoreOS on the real hardware: the firmware's boot order, the network cards and the GPUs.
+- CoreOS on nixos66's hardware. On k72 it works, though no container has used the GPU there yet.
 - Desktop containers under k3s. GNOME and Plasma work in plain Podman, with systemd and the GPU. Kubernetes handles
   both differently, and part 2 starts there.
 
