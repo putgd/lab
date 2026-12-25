@@ -9,6 +9,7 @@ build_and_push() {
   local image=$registry/$1; shift
   "${on_worker[@]}" "set -e; d=\$(mktemp -d); trap 'rm -r \$d' EXIT; tar -x -C \$d; podman build $* -t $image -f \$d/${FILE:-Containerfile} \$d"
   kubectl --context lab -n registry get secret registry -o jsonpath='{.data.password}' | base64 -d |
-    "${on_worker[@]}" "podman login --tls-verify=false -u lab --password-stdin $registry >/dev/null || exit 1
-      podman push -q --tls-verify=false $image; r=\$?; podman logout $registry >/dev/null; exit \$r"
+    "${on_worker[@]}" "set -e; auth=\$(mktemp -d); trap 'rm -r \$auth' EXIT # its own login, as other builds may push too
+      podman login --authfile \$auth/a --tls-verify=false -u lab --password-stdin $registry >/dev/null
+      podman push -q --authfile \$auth/a --tls-verify=false $image"
 }
