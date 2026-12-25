@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  build.sh: {{ .Files.Get "build.sh" | toJson }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { lab.put.gd/run: build }
+    spec:
+      topologySpreadConstraints: # two builds at once go to two machines
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { lab.put.gd/run: build } }
+      restartPolicy: Never
+      activeDeadlineSeconds: {{ mul .Values.minutes 60 }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: build
+          image: {{ required "image" .Values.image }}
+          command: [bash, /lab/build.sh]
+          env:
+            {{- range $name := list "package" "format" "options" "image" "commit" "base" "tag" "repository" "registry" }}
+            - { name: {{ upper $name }}, value: {{ get $.Values $name | quote }} }
+            {{- end }}
+          resources: # a build may use every idle core, but the desktops on the same machine come first
+            requests: { cpu: "4", memory: 8Gi }
+            limits: { memory: 20Gi }
+          volumeMounts:
+            - { name: script, mountPath: /lab }
+            - { name: work, mountPath: /work }
+            - { name: cache, mountPath: /cache }
+            - { name: crane, mountPath: /crane }
+            - { name: login, mountPath: /login }
+      volumes:
+        - { name: script, configMap: { name: {{ .Release.Name }} } }
+        - { name: work, emptyDir: {} }
+        - { name: cache, hostPath: { path: /var/lib/lab/build-cache, type: DirectoryOrCreate } }
+        - { name: crane, image: { reference: {{ .Values.crane }} } }
+        - { name: login, secret: { secretName: package-push, items: [{ key: .dockerconfigjson, path: config.json }] } }

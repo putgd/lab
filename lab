@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Try your put.gd changes in the lab, before you commit or push them.
+
+Run it in a put.gd checkout or worktree. It sends the files as they are now, uncommitted changes included, to the
+lab cluster. The package is built there and installed on fresh desktops, and the tests run on those. Nothing is
+compiled, installed or tested on this computer.
+
+  lab test                    build the package and run the smoke test
+  lab test my_test.py         run your own script instead; several run at the same time
+  lab test --putgd TAG        test a package that is already in the lab registry
+  lab build                   only build the package
+"""
+import argparse
+import concurrent.futures
+import datetime
+import hashlib
+import importlib.util
+import json
+import os
+import pathlib
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+LAB = pathlib.Path(__file__).resolve().parent
+CONFIG = json.loads((LAB / 'lab.json').read_text())
+KUBECTL = ['kubectl', '--kubeconfig', str(pathlib.Path.home() / '.kube/lab-agent')]
+CI_IMAGES = 'putgd/putgd-ci'  # on ghcr.io, public
+STARTED = time.monotonic()
+RUN = secrets.token_hex(3)
+LOGS = pathlib.Path.home() / '.cache/putgd-lab' / f'{datetime.datetime.now():%Y%m%d-%H%M%S}-{RUN}'
+MANIFESTS = 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, ' \
+            'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+jobs = set()  # still to remove from the cluster
+
+
+class Failed(Exception):
+    """What went wrong, in words for the person or agent who ran the command."""
+
+
+def say(what, text):
+    print(f'{time.monotonic() - STARTED:4.0f} s  {what}: {text}', flush=True)
+
+
+def run(*command, **options):
+    result = subprocess.run(command, capture_output=True, **options)
+    if result.returncode:
+        raise Failed(f"{' '.join(map(str, command[:4]))} ...: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def git(*arguments, **options):
+    return run('git', *arguments, **options).decode().strip()
+
+
+# The source
+
+class Source:
+    """The working folder as one Git commit. It lives in a temporary folder, not in the checkout's own Git data."""
+
+    def __init__(self, temporary):
+        self.root = pathlib.Path(git('rev-parse', '--show-toplevel'))
+        if not (self.root / 'tools/releases/native.py').exists():
+            raise Failed('Run this in a put.gd checkout.')
+        objects = git('rev-parse', '--path-format=absolute', '--git-path', 'objects')
+        index = pathlib.Path(git('rev-parse', '--path-format=absolute', '--git-path', 'index'))
+        copy = temporary / 'index'
+        copy.write_bytes(index.read_bytes())
+        (temporary / 'objects').mkdir()
+        self.env = dict(os.environ, GIT_INDEX_FILE=str(copy), GIT_OBJECT_DIRECTORY=str(temporary / 'objects'),
+                        GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
+        head = git('rev-parse', 'HEAD')
+        self.base = git('rev-parse', 'origin/nightly')
+        git('add', '--all', cwd=self.root, env=self.env)
+        self.tree = git('write-tree', env=self.env)
+        self.commit, changed = head, 0
+        if self.tree != git('rev-parse', 'HEAD^{tree}'):
+            changed = len(git('diff', '--name-only', head, self.tree, env=self.env).splitlines())
+            when = git('show', '-s', '--format=%ct +0000', head)  # put.gd takes its version number from it
+            person = {f'GIT_{who}_{key}': value for who in ('AUTHOR', 'COMMITTER')
+                      for key, value in (('NAME', 'lab'), ('EMAIL', 'lab@localhost'), ('DATE', when))}
+            self.commit = git('commit-tree', self.tree, '-p', head, '-m', 'Working folder', env=self.env | person)
+        ahead = git('rev-list', '--count', f'{self.base}..{head}')
+        say('source', f'{self.root.name} at {head[:9]}, {ahead} commits after nightly, {changed} files not committed')
+
+    def pack(self):
+        """Everything GitHub does not have."""
+        return run('git', 'pack-objects', '--revs', '--thin', '--stdout', '-q', env=self.env,
+                   input=f'{self.commit}\n^{self.base}\n'.encode())
+
+
+# Registries
+
+def has_image(url, token=None):
+    request = urllib.request.Request(url, method='HEAD', headers={'Accept': MANIFESTS})
+    if token:
+        request.add_header('Authorization', f'Bearer {token}')
+    try:
+        with urllib.request.urlopen(request, timeout=20):
+            return True
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        raise Failed(f'{url}: {error}') from error
+
+
+def build_image(source, package):
+    """The image that put.gd's CI builds this package in, named by put.gd's own script."""
+    spec = importlib.util.spec_from_file_location('ci_images', source.root / 'tools/ci/ci_images.py')
+    names = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(names)
+    config, week = names.load(), names.week()
+    with urllib.request.urlopen(f'https://ghcr.io/token?scope=repository:{CI_IMAGES}:pull', timeout=20) as reply:
+        token = json.load(reply)['token']
+    for weeks in range(names.FALLBACK_WEEKS + 1):
+        tag = names.tag(config, f'native-{package}', names.earlier(week, weeks))
+        if has_image(f'https://ghcr.io/v2/{CI_IMAGES}/manifests/{tag}', token):
+            return f'ghcr.io/{CI_IMAGES}:{tag}'
+    raise Failed(f'GitHub has no build image for {package} with your build dependencies. CI makes it when you push.')
+
+
+# Jobs
+
+def start(name, chart, values):
+    files = LOGS / f'{name}.values.json'
+    files.write_text(json.dumps(values))
+    manifest = run('helm', 'template', name, str(LAB / 'charts' / chart), '--values', str(files))
+    files.unlink()
+    jobs.add(name)
+    run(*KUBECTL, 'create', '-f', '-', input=manifest)
+
+
+def remove(*names):
+    if names:
+        subprocess.run([*KUBECTL, 'delete', '--ignore-not-found', '--wait=false', *(f'job/{n}' for n in names),
+                        *(f'configmap/{n}' for n in names)], capture_output=True)
+        jobs.difference_update(names)
+
+
+def pod(name, what):
+    """The job's pod once its container runs or has ended."""
+    waiting = stuck = 0
+    while True:
+        found = json.loads(run(*KUBECTL, 'get', 'pods', '-l', f'job-name={name}', '-o', 'json'))['items']
+        if found:
+            status = found[0]['status']
+            state = status.get('containerStatuses', [{}])[0].get('state', {})
+            if 'running' in state or 'terminated' in state or status['phase'] in ('Succeeded', 'Failed'):
+                return found[0]['metadata']['name']
+            problem = state.get('waiting', {})
+            stuck = stuck + 1 if problem.get('reason', '') not in ('', 'ContainerCreating', 'PodInitializing') else 0
+            if stuck > 60:
+                raise Failed(f"{what} does not start: {problem['reason']}: {problem.get('message', '')}")
+        waiting += 1
+        if waiting == 10:
+            say(what, 'waiting for a free place, or for its image')
+        time.sleep(1)
+
+
+def follow(name, log, line_seen):
+    """Copies the job's output to a file until line_seen returns true or the job ends. True if it passed."""
+    seen = 0
+    while True:
+        with subprocess.Popen([*KUBECTL, 'logs', '--follow', f'job/{name}'], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, errors='replace') as output, log.open('w') as copy:
+            for number, line in enumerate(output.stdout):
+                copy.write(line)
+                copy.flush()
+                if number >= seen:  # not again after a broken connection
+                    seen = number + 1
+                    if line_seen(line.rstrip()):
+                        output.terminate()
+                        return True
+        for _ in range(20):  # the job's result comes a moment after its last line
+            job = json.loads(run(*KUBECTL, 'get', 'job', name, '-o', 'json'))
+            for condition in job['status'].get('conditions', []):
+                if condition['status'] == 'True' and condition['type'] in ('Complete', 'Failed'):
+                    return condition['type'] == 'Complete'
+            time.sleep(0.5)
+
+
+def tail(log, lines):
+    return '\n'.join([line for line in log.read_text().splitlines() if not line.startswith('[')][-lines:])
+
+
+# The two things it does
+
+def build(source, package):
+    """Builds the package, unless exactly these files were built before. Returns its tag in the lab registry."""
+    settings = CONFIG['packages'][package]
+    image = build_image(source, package)
+    recipe = [source.tree, image, settings, (LAB / 'charts/build/build.sh').read_text()]
+    tag = f'dev/putgd:{hashlib.sha256(json.dumps(recipe).encode()).hexdigest()[:12]}-{package}'
+    if has_image(f"http://{CONFIG['registry']}/v2/{tag.replace(':', '/manifests/')}"):
+        say(package, f'these exact files are built already: {tag}')
+        return tag
+    name, log = f'build-{RUN}-{package}', LOGS / f'build-{package}.log'
+    start(name, 'build', {**settings, 'package': package, 'image': image, 'tag': tag, 'commit': source.commit,
+                          'base': source.base})
+    where = pod(name, package)
+    run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
+        input=source.pack())
+
+    def step(line):
+        if line.startswith('== '):
+            say(package, line[3:])
+        return line.startswith('== Ready')
+    if not follow(name, log, step):
+        raise Failed(f'{package} did not build. The whole log is {log}\n\n{tail(log, 60)}')
+    jobs.discard(name)  # it still saves its folder for the next build, and removes itself
+    return tag
+
+
+def test(desktop, putgd, script, node, title):
+    """Runs one script on a fresh desktop. True if it passed."""
+    what = f'{script.stem} on {desktop}'
+    name = f'test-{RUN}-{secrets.token_hex(2)}'
+    log = LOGS / f'test-{desktop}-{script.stem}.log'
+    start(name, 'desktop', {'image': CONFIG['desktops'][desktop]['image'], 'putgd': putgd, 'test': script.read_text(),
+                            'node': node, 'title': f'{what}, {title}'})
+    pod(name, what)
+    say(what, 'desktop started')
+    passed = follow(name, log, lambda line: False)
+    remove(name)
+    say(what, ('passed' if passed else 'FAILED') + f', log: {log}\n' + tail(log, 10 if passed else 60))
+    return passed
+
+
+def stopped(*_):
+    remove(*list(jobs))
+    os._exit(130)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build')
+    testing = commands.add_parser('test', help='build the package and test it on fresh desktops')
+    testing.add_argument('script', nargs='*', type=pathlib.Path, default=[LAB / 'tests/smoke.py'])
+    testing.add_argument('--desktop', action='append', choices=CONFIG['desktops'], help='default: every desktop')
+    testing.add_argument('--putgd', metavar='TAG', help='test this package from the lab registry and build nothing')
+    testing.add_argument('--node', default='', help='the machine for the desktops, for example lab71')
+    building = commands.add_parser('build', help='only build the package')
+    building.add_argument('package', nargs='*', help=f"default: all of {', '.join(CONFIG['packages'])}")
+    arguments = parser.parse_args()
+    for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop, stopped)
+    LOGS.mkdir(parents=True)
+
+    with tempfile.TemporaryDirectory(prefix='putgd-lab-') as temporary, \
+            concurrent.futures.ThreadPoolExecutor(32) as pool:
+        if arguments.command == 'build':
+            source = Source(pathlib.Path(temporary))
+            for tag in pool.map(lambda p: build(source, p), arguments.package or CONFIG['packages']):
+                print(tag)
+            return 0
+        desktops = arguments.desktop or list(CONFIG['desktops'])
+        if arguments.putgd:
+            title, tags = arguments.putgd, dict.fromkeys(desktops, arguments.putgd)
+        else:
+            source = Source(pathlib.Path(temporary))
+            title, builds = source.root.name, {}
+            for package in {CONFIG['desktops'][d]['package'] for d in desktops}:
+                builds[package] = pool.submit(build, source, package)
+            tags = {d: builds[CONFIG['desktops'][d]['package']].result() for d in desktops}
+        results = [pool.submit(test, d, tags[d], script, arguments.node, title)
+                   for d in desktops for script in arguments.script]
+        passed = [result.result() for result in results]
+        say('result', f'{sum(passed)} of {len(passed)} passed')
+        return 0 if all(passed) else 1
+
+
+if __name__ == '__main__':
+    try:
+        code = main()
+    except Failed as problem:
+        print(f'\n{problem}', file=sys.stderr)
+        code = 2
+    finally:
+        remove(*list(jobs))
+    sys.exit(code)

@@ -1,4 +1,4 @@
-{{- $labels := dict "app" .Release.Name }}
+{{- $labels := dict "app" .Release.Name "lab.put.gd/run" "desktop" }}
 {{- if .Values.test }}
 apiVersion: v1
 kind: ConfigMap
@@ -19,23 +19,28 @@ metadata:
 spec:
   {{- if .Values.test }}
   backoffLimit: 0
-  activeDeadlineSeconds: {{ mul .Values.minutes 60 }}
   ttlSecondsAfterFinished: 86400
   {{- else }}
   replicas: 1
   strategy: { type: Recreate }
-  selector: { matchLabels: {{ $labels | toJson }} }
+  selector: { matchLabels: { app: {{ .Release.Name }} } }
   {{- end }}
   template:
     metadata:
       labels: {{ $labels | toJson }}
       annotations: { lab.put.gd/name: {{ .Values.title | default .Release.Name | quote }} }
     spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { lab.put.gd/run: desktop } }
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       {{- if .Values.test }}
       restartPolicy: Never
+      activeDeadlineSeconds: {{ mul .Values.minutes 60 }} # from its start, not while it waits for a free place
       {{- end }}
       {{- with .Values.node }}
       nodeSelector: { kubernetes.io/hostname: {{ . }} }

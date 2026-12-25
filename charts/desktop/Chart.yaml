@@ -1,4 +1,4 @@
 apiVersion: v2
 name: desktop
 description: One desktop with one version of put.gd, either always on or for one test
-version: 1.0.0
+version: 0.2.0

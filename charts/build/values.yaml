@@ -1,0 +1,11 @@
+package: ""     # which package, for example fedora45: one entry of packages in lab.json
+format: ""      # RPM or DEB
+options: ""     # its CMake options
+image: ""       # put.gd's own build image, the same one its CI uses
+commit: ""      # the Git commit to build. The lab command sends it as a Git pack.
+base: ""        # a commit on GitHub that the pack builds on
+tag: ""         # where the package goes, for example dev/putgd:0123456789ab-fedora45
+repository: https://github.com/putgd/put.gd-desktop.git
+registry: registry.registry.svc:5000
+crane: gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1
+minutes: 40     # how long a build may take

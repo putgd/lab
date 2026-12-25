@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Does this put.gd work on this desktop at all? Captures by shortcut, a dragged region, and a screen recording.
 
-Runs inside a desktop container (see run.sh) and talks to put.gd only the way a user or a script can."""
+Runs inside a desktop container (see README.md here) and talks to put.gd only the way a user or a script can."""
 import json
 import pathlib
 import struct

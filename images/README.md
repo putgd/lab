@@ -22,8 +22,8 @@ images/putgd.sh 26.1224.11720-nightly fedora45 appimage                        #
 images/putgd.sh b0d6bbc4a58f986d7400365a6b99a15703f74f50 fedora45 appimage     # a commit
 ```
 
-GitHub already builds the packages, so nothing is compiled here. It has them for every release and for each commit on
-`nightly` of the last month. For a pull request, run `gh workflow run CI --ref BRANCH` in put.gd first.
+GitHub builds these packages. It has them for every release and for each commit on `nightly` of the last month. For
+changes that are not on GitHub yet, [`lab test`](../tests/README.md) builds the package on the cluster instead.
 
 ## Build a desktop
 

@@ -63,7 +63,9 @@ terraform/
 usb/
   build.sh     runs the official CoreOS tool to make the image (written)
   pick.sh      runs on the stick: which machine is this? (written)
-charts/desktop one desktop with one version of put.gd, always on or for one test
+lab            the command that builds and tests a working folder of put.gd on the cluster
+lab.json       which desktops and packages there are
+charts/        a desktop with one version of put.gd, always on or for one test; and a package build
 tests/         tests that run on such a desktop
 wall/          the wall: live desktops, machine health and cluster state
 images/        desktops as container images, and the script that builds every image
@@ -239,21 +241,25 @@ because a new server has new certificates. That is the price of one server inste
     workstation, adds a cluster page, and shows every test pod that has a port named `vnc`. See
     [wall/README.md](../wall/README.md).
   - **An image registry**, on port 30500 of every machine. Anyone on the network can pull from it; pushing needs a
-    password. It has no cleanup of old tags yet.
-
+    password. Packages built from a working folder go after a week without use; all other tags stay.
   - **The first desktop image**, GNOME on Fedora 45, see [images/README.md](../images/README.md). It asks for nothing.
   - **Any version of put.gd.** A desktop installs the RPM or AppImage it is given when it starts: a release, or any
     commit that GitHub has built packages for.
   - **Tests that pass or fail by themselves.** One command starts a fresh desktop, installs that put.gd, runs a script
     and returns its result. The first is a smoke test, about 30 seconds long. See [tests/README.md](../tests/README.md).
+  - **Changes that are not on GitHub yet.** `lab test` in a put.gd worktree sends the files as they are, builds the
+    Fedora RPM on the cluster and runs the smoke test with it. A build starts from the last one, so it only compiles
+    what changed. Builds and desktops spread over the workers, and each worker keeps its own build cache. The command
+    uses its own login that can start jobs in one namespace and see no secrets.
   - **GPU sharing.** Up to 8 containers per worker use its GPU at once, without being privileged.
 
   - **Test logins.** They are one secret in AWS Secrets Manager, `putgd-lab/test-logins`. External Secrets copies the
     fields a test asks for into the cluster, with an AWS key that can read that secret and nothing else. Only the
     `desktops` namespace may ask. See [secrets.tf](../terraform/cluster/secrets.tf).
 
-  Still to do: a Plasma image, other distributions, starting tests by themselves for each new commit (with a queue
-  for when the workers are full), put.gd's existing desktop checks on these containers, and k3s upgrades.
+  Still to do, in this order: Ubuntu 26.04 with GNOME and the DEB, starting tests by themselves for each new commit on
+  nightly, then Plasma and other distributions. Also put.gd's existing desktop checks on these containers, and k3s
+  upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list.
   - **aurora-amd is now `lab71`,** installed on 2026-12-24 after Patrick's go. It restarted into the stick before the
     planned one-time boot entry was set, and before the stick's checksum had been checked on that machine. The

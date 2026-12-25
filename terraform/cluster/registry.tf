@@ -1,20 +1,38 @@
-# The lab's image registry. Everyone on the network may pull; pushing needs the password.
+# The lab's image registry. Everyone on the network may pull; pushing needs a password.
 # Pods name images as localhost:30500/NAME: every machine answers on that port, and containerd
 # needs no extra settings for localhost.
 
 locals {
-  registry_port = 30500
+  registry_port  = 30500
+  registry_owner = { users = ["lab"], actions = ["read", "create", "update", "delete"] }
   registry_config = jsonencode({
     distSpecVersion = "1.1.1"
-    storage         = { rootDirectory = "/var/lib/registry", gc = true, gcDelay = "1h", gcInterval = "24h" }
-    log             = { level = "warn" }
+    storage = {
+      rootDirectory = "/var/lib/registry"
+      gc            = true
+      gcDelay       = "1h"
+      gcInterval    = "24h"
+      retention = {
+        delay = "24h"
+        policies = [
+          # Packages built from somebody's working folder go after a week without use.
+          { repositories = ["dev/**"], keepTags = [{ patterns = [".*"], pushedWithin = "168h", pulledWithin = "168h" }] },
+          { repositories = ["**"], keepTags = [{ patterns = [".*"] }] }, # everything else stays
+        ]
+      }
+    }
+    log = { level = "warn" }
     http = {
       address = "0.0.0.0"
       port    = "5000"
       auth    = { htpasswd = { path = "/etc/zot/htpasswd" } }
       accessControl = {
         repositories = {
-          "**" = { anonymousPolicy = ["read"], defaultPolicy = ["read", "create", "update", "delete"] }
+          "**" = { anonymousPolicy = ["read"], policies = [local.registry_owner] }
+          "dev/**" = {
+            anonymousPolicy = ["read"]
+            policies        = [local.registry_owner, { users = ["builder"], actions = ["read", "create", "update"] }]
+          }
         }
       }
     }
@@ -37,7 +55,7 @@ resource "kubernetes_secret_v1" "registry" {
   }
   data = {
     "config.json" = local.registry_config
-    htpasswd      = "lab:${random_password.registry.bcrypt_hash}"
+    htpasswd      = "lab:${random_password.registry.bcrypt_hash}\nbuilder:${random_password.package_push.bcrypt_hash}\n"
     password      = random_password.registry.result # read by images/build.sh
   }
 }
@@ -66,7 +84,7 @@ resource "kubernetes_deployment_v1" "registry" {
     template {
       metadata {
         labels      = { app = "registry" }
-        annotations = { "lab.put.gd/config" = sha256("${local.registry_config}${random_password.registry.result}") }
+        annotations = { "lab.put.gd/config" = sha256("${local.registry_config}${random_password.registry.result}${random_password.package_push.result}") }
       }
       spec {
         node_selector                   = local.on_server.node_selector

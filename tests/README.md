@@ -1,7 +1,22 @@
 # Tests on fresh desktops
 
-`run.sh` starts a new desktop container, installs the put.gd you name, runs one script in it, prints the output and
-passes or fails with it. The desktop is on [the wall](../wall/README.md) while it runs, and is gone afterwards.
+[`lab`](../lab) tries your put.gd changes before you commit or push them. Run it in a put.gd checkout or worktree:
+
+```sh
+~/work/lab/lab test                  # build the package, install it on a fresh desktop, run the smoke test
+~/work/lab/lab test my_test.py       # run your own script instead; name several to run them at the same time
+~/work/lab/lab test --putgd putgd:26.1224.11720-nightly-appimage     # test a package from images/putgd.sh
+```
+
+It sends the files as they are now, uncommitted and new ones included, except what Git ignores. Your checkout and its
+Git data stay untouched. Nothing is compiled or tested on your own computer. Exit code 0 means everything passed, 1
+that a test failed, and 2 that the package did not build or the lab had a problem. All output is kept in
+`~/.cache/putgd-lab`.
+
+Several people and agents can use it at once. A build or a desktop that finds no free place waits for one. The desktop
+is on [the wall](../wall/README.md) while a test runs, and is gone afterwards.
+
+## Tests
 
 | Script | What it checks |
 | --- | --- |
@@ -10,17 +25,27 @@ passes or fails with it. The desktop is on [the wall](../wall/README.md) while i
 A test script runs as the logged-in user when put.gd is ready. Exit code 0 is a pass. It should do what a user does,
 or use `putgd-cli`, so that it works for a package and for an AppImage.
 
-## Start one
+## Which desktops and packages
 
-Not from a workstation: nothing of put.gd's tests runs there. This starts it on `lab72`, which has the cluster's login:
+[lab.json](../lab.json) lists the desktops, which package each one installs, and how that package is built. So far
+that is GNOME on Fedora 45 with the RPM. An AppImage is not built here: GitHub's can be tested with `--putgd`.
 
-```sh
-git archive HEAD charts tests | ssh core@192.168.68.72 'd=$(mktemp -d /var/tmp/lab.XXXXXX); tar -x -C $d
-  sudo podman run --rm --network host --security-opt label=disable -v $d:/lab -w /lab \
-    -v /etc/rancher/k3s/k3s.yaml:/root/.kube/config:ro docker.io/alpine/k8s:1.37.4 \
-    bash tests/run.sh gnome:034de0d0124b putgd:26.1224.11720-nightly-appimage tests/smoke.py; r=$?
-  find $d -depth -delete; exit $r'
-```
+## Builds
 
-Several can run at once, up to 8 desktops on each worker. `-e NODE=lab71` picks the worker.
-The first argument is a tag from `images/build.sh`, the second one from `images/putgd.sh`.
+[build.sh](../charts/build/build.sh) runs the same commands as put.gd's own CI, in the image that CI uses. If a branch
+changes put.gd's build dependencies, that image exists only after CI has run for the branch once.
+
+Builds and desktops spread over the workers. Four things keep a build short. The first is in the registry. The others
+are in `/var/lib/lab/build-cache` on each worker, so a worker's very first build takes long:
+
+- The same files are never built twice. The package from the first time is used again.
+- A build starts from the folder of the last good build, so only what changed since then is compiled.
+- Files that were compiled for another branch lately on the same worker come from `ccache`.
+- The AWS SDK and the Proton helper are made again only when put.gd's pinned versions or the build image change.
+
+Packages built this way are named `dev/putgd:...` in the registry. They go after a week without use.
+
+## The login
+
+`lab` uses `~/.kube/lab-agent`, which [Terraform](../terraform/cluster/runs.tf) writes. It can start and remove jobs in
+the namespace `runs` and read their output, and nothing else.

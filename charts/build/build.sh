@@ -1,0 +1,95 @@
+#!/bin/bash
+# Builds one put.gd package inside the cluster and puts it in the lab registry. The commands are those of put.gd's
+# .github/workflows/package.yml. What makes it quick is /cache, which stays on the machine between builds:
+#   PACKAGE/last   the source and build folder of the last good build. A new build starts from a copy, so only what
+#                  changed since then is compiled. On this file system the copy shares its blocks and costs nothing.
+#   ccache         every file compiled lately, for whatever that folder does not have.
+set -euo pipefail
+step() { echo "== $*"; }
+
+src=/work/src # always the same path: compilers and CMake write it into what they make
+last=/cache/$PACKAGE/last
+export CCACHE_DIR=/cache/ccache CCACHE_BASEDIR=$src CCACHE_MAXSIZE=20G DOCKER_CONFIG=/login
+export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+git config --global --add safe.directory '*'
+git config --global gc.autoDetach false
+git config --global advice.detachedHead false
+git config --global core.checkStat minimal # a copied folder has new inodes, but the same files
+git config --global core.trustctime false
+mkdir -p "/cache/$PACKAGE"
+exec 9> "/cache/$PACKAGE/lock"
+
+if [ -d "$last" ]; then
+  step "Copying the last build"
+  flock --shared 9
+  cp -a --reflink=auto "$last" "$src"
+  flock --unlock 9
+else
+  step "First build of $PACKAGE: cloning"
+  git clone --quiet --no-checkout "$REPOSITORY" "$src"
+fi
+cd "$src"
+
+for _ in {1..120}; do [ ! -e /work/source.pack ] || break; sleep 1; done
+git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --quiet origin
+git index-pack --stdin --fix-thin < /work/source.pack > /dev/null
+[ ! -e .git/index ] || step "Changed since the last build: $(git diff --name-only HEAD "$COMMIT" | wc -l) files"
+git checkout --quiet --force --detach "$COMMIT"
+git clean -fdq
+
+# made NAME KEY: was this made from the same inputs? remember NAME KEY: it is now.
+made() { [ "$(cat "build/.lab-$1" 2>/dev/null)" = "$2" ]; }
+remember() { echo "$2" > "build/.lab-$1"; }
+drop() { for folder in "$@"; do [ ! -e "$folder" ] || find "$folder" -delete; done; }
+
+mkdir -p build
+sdk=$(python3 tools/ci/sdk_cache.py key) # the AWS SDK's pinned version and every package in this image
+if ! made sdk "$sdk"; then
+  step "Building the AWS SDK"
+  drop build/release build/sdk build/aws build/dependencies/aws-sdk-cpp
+  bash tools/ci/sdk-source.sh
+  PUTGD_SDK_JOBS=$(nproc) bash tools/releases/provision-sdk.sh
+  drop build/aws
+  remember sdk "$sdk"
+fi
+proton=$(git rev-parse HEAD:tools/proton)
+if ! made proton "$proton"; then
+  step "Making the Proton helper"
+  drop build/dependencies/proton-runtime
+  npm_config_fetch_retries=5 python3 tools/proton/provision_runtime.py
+  remember proton "$proton"
+fi
+
+step "Compiling"
+ccache --zero-stats > /dev/null
+# shellcheck disable=SC2086 # several options
+cmake --preset release -DPUTGD_OCR=ON -DBUILD_TESTING=OFF -DPUTGD_LAB_FIXTURE=OFF -DPUTGD_PHYSICAL_BENCHMARKS=OFF \
+  -DPUTGD_RELEASE_TAG= -DPUTGD_BUNDLE_PROTON=ON -DCMAKE_INSTALL_PREFIX=/usr -DPUTGD_PACKAGE_TARGET="$PACKAGE" $OPTIONS
+cmake --build --preset release --parallel "$(nproc)"
+ccache --show-stats
+
+step "Packaging"
+# Compress quickly: this package only travels across the lab.
+echo '%_binary_payload w1T0.zstdio' > ~/.rpmmacros
+drop build/release-packages
+python3 tools/releases/native.py --build build/release --format "$FORMAT" --output "$src/build/release-packages" \
+  --proton-manifest build/dependencies/proton-runtime/manifest.json --require-proton --require-kde --package-target "$PACKAGE"
+
+step "Storing the package"
+cd build/release-packages
+tar -cf /work/package.tar --owner=0 --group=0 ./*."${FORMAT,,}"
+/crane/ko-app/crane append --insecure --oci-empty-base --new_layer /work/package.tar --new_tag "$REGISTRY/$TAG"
+step "Ready: $TAG"
+
+# The desktops can start now. Keep this folder for the next build.
+cd "$src"
+drop build/release-packages
+find "/cache/$PACKAGE" -maxdepth 1 -name 'new.*' -mmin +120 -exec find {} -delete \;
+new=/cache/$PACKAGE/new.$HOSTNAME old=/cache/$PACKAGE/old.$HOSTNAME
+cp -a --reflink=auto "$src" "$new"
+flock 9
+[ ! -d "$last" ] || mv "$last" "$old"
+mv "$new" "$last"
+flock --unlock 9
+drop "$old"
+step "Kept this build for the next one"
