@@ -1,5 +1,6 @@
 # Lets a container use a worker's GPU without being privileged. Ask for it with the limit
 # "lab.put.gd/gpu" = 1. The GPU is shared, not split: up to 8 containers per worker can use it at once.
+# "lab.put.gd/fuse" = 1 is the same for /dev/fuse, which an AppImage needs to start.
 
 resource "kubernetes_namespace_v1" "gpu" {
   metadata { name = "gpu" }
@@ -23,6 +24,7 @@ resource "kubernetes_daemon_set_v1" "gpu" {
           args = [
             "--domain=lab.put.gd", "--log-level=warn",
             "--device", jsonencode({ name = "gpu", groups = [{ count = 8, paths = [{ path = "/dev/dri/renderD128" }] }] }),
+            "--device", jsonencode({ name = "fuse", groups = [{ count = 100, paths = [{ path = "/dev/fuse" }] }] }),
           ]
           resources {
             requests = { cpu = "10m", memory = "20Mi" }

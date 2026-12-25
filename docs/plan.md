@@ -63,6 +63,8 @@ terraform/
 usb/
   build.sh     runs the official CoreOS tool to make the image (written)
   pick.sh      runs on the stick: which machine is this? (written)
+charts/desktop one desktop with one version of put.gd, always on or for one test
+tests/         tests that run on such a desktop
 wall/          the wall: live desktops, machine health and cluster state
 images/        desktops as container images, and the script that builds every image
 docs/
@@ -239,16 +241,19 @@ because a new server has new certificates. That is the price of one server inste
   - **An image registry**, on port 30500 of every machine. Anyone on the network can pull from it; pushing needs a
     password. It has no cleanup of old tags yet.
 
-  - **The first desktop image**, GNOME on Fedora 45 with put.gd, see [images/README.md](../images/README.md). It is
-    ready within 20 seconds and asks for nothing. On five copies at once, put.gd captured the screen and a dragged
-    region by shortcut and recorded the screen in 1080p at 30 frames per second.
+  - **The first desktop image**, GNOME on Fedora 45, see [images/README.md](../images/README.md). It asks for nothing.
+  - **Any version of put.gd.** A desktop installs the RPM or AppImage it is given when it starts: a release, or any
+    commit that GitHub has built packages for.
+  - **Tests that pass or fail by themselves.** One command starts a fresh desktop, installs that put.gd, runs a script
+    and returns its result. The first is a smoke test, about 30 seconds long. See [tests/README.md](../tests/README.md).
   - **GPU sharing.** Up to 8 containers per worker use its GPU at once, without being privileged.
 
   - **Test logins.** They are one secret in AWS Secrets Manager, `putgd-lab/test-logins`. External Secrets copies the
     fields a test asks for into the cluster, with an AWS key that can read that secret and nothing else. Only the
     `desktops` namespace may ask. See [secrets.tf](../terraform/cluster/secrets.tf).
 
-  Still to do: a Plasma image, other distributions, a job queue and k3s upgrades.
+  Still to do: a Plasma image, other distributions, starting tests by themselves for each new commit (with a queue
+  for when the workers are full), put.gd's existing desktop checks on these containers, and k3s upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list.
   - **aurora-amd is now `lab71`,** installed on 2026-12-24 after Patrick's go. It restarted into the stick before the
     planned one-time boot entry was set, and before the stick's checksum had been checked on that machine. The

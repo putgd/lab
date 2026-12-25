@@ -14,7 +14,11 @@ variable "wall_version" {
   type        = string
 }
 
-variable "gnome_version" {
-  description = "The image tag that images/build.sh printed for images/gnome."
-  type        = string
+variable "desktops" {
+  description = "The desktops that are always on the wall."
+  type = map(object({
+    title = string
+    image = string # what images/build.sh printed, as NAME:TAG
+    putgd = string # what images/putgd.sh printed
+  }))
 }
