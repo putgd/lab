@@ -1,0 +1,23 @@
+# Same signer revision as d69. A release must never supply the program which signs it.
+FROM docker.io/library/debian:13@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5 AS source
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git
+WORKDIR /src
+RUN set -eu; rev=91b348f47848e5b9c65d9f5325b2ea47798195f2; \
+    git init -q; git remote add origin https://github.com/putgd/put.gd-desktop.git; \
+    git fetch --depth=1 --filter=blob:none origin "$rev"; test "$(git rev-parse FETCH_HEAD)" = "$rev"; \
+    git checkout FETCH_HEAD -- tools/releases tests/releases packaging/linux; echo "$rev" > REVISION
+
+FROM docker.io/library/debian:13@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates python3 python3-boto3 gnupg gpgv minisign reprepro createrepo-c rpm rpm2cpio \
+    appstream appstream-compose zstd xz-utils bzip2 cpio file findutils patch make gcc libc6-dev \
+    && apt-get clean && useradd --uid 1000 --home-dir /home/signer --create-home signer
+WORKDIR /opt/signer
+COPY --from=source /src/tools/releases tools/releases
+COPY --from=source /src/tests/releases tests/releases
+COPY --from=source /src/packaging/linux packaging/linux
+COPY --from=source /src/REVISION .
+COPY rehearse.py .
+USER 1000
+ENV HOME=/home/signer PYTHONDONTWRITEBYTECODE=1
+CMD ["python3", "-I", "rehearse.py"]
