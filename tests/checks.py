@@ -60,6 +60,8 @@ kind = next(kind for end, kind in (('.deb', 'deb'), ('.rpm', 'rpm'), ('.pkg.tar.
 (SUITE / 'builds' / tag).mkdir(parents=True)
 (SUITE / 'runs').mkdir()
 (SUITE / 'builds' / tag / 'catalog').symlink_to('/catalog')
+# The first program that plays a video makes GStreamer look through all its plugins, which can take longer than a check waits.
+subprocess.run([sys.executable, '-c', "import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None)"])
 if '-gnome-' in settings['profile']:
     add_gnome_witness()
 if '-hyprland-' in settings['profile']:
