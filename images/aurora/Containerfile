@@ -14,9 +14,10 @@ FROM ghcr.io/ublue-os/aurora:stable@sha256:2efe6af6acf1821d2f7d77f5e369c34f31754
 # Install with weak deps off and fail the build if dnf upgrades or replaces anything Aurora ships.
 RUN set -e; \
     rpm -qa | sort > /tmp/rpm-before; \
+    tess_ver=$(rpm -q --qf '%{VERSION}-%{RELEASE}' tesseract-libs); \
     dnf -y --setopt=install_weak_deps=False install \
       krfb x11vnc gnome-keyring \
-      python3-pyqt6 zbar python3-zxing-cpp tesseract tesseract-langpack-deu tesseract-langpack-fra \
+      python3-pyqt6 zbar python3-zxing-cpp "tesseract-$tess_ver" \
       xdotool xwininfo xclip gstreamer1-plugins-good-gtk; \
     rpm -qa | sort > /tmp/rpm-after; \
     removed=$(comm -23 /tmp/rpm-before /tmp/rpm-after); \
