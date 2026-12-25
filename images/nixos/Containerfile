@@ -19,10 +19,32 @@ RUN --mount=type=cache,id=nixos-lab-store,target=/cache/nix-store \
     nix --extra-experimental-features 'nix-command flakes' \
         copy --no-check-sigs --to 'file:///cache/nix-store?compression=none' \
         "/src#nixosConfigurations.${DESKTOP}.config.system.build.toplevel"; \
-    mkdir -p /rootfs; \
-    tar -xpf /tmp/tarball/tarball/*.tar -C /rootfs
+    mkdir -p /rootfs /layers/0 /layers/1 /layers/2 /layers/3 /layers/4 /layers/5 /layers/6 /layers/7; \
+    tar -xpf /tmp/tarball/tarball/*.tar -C /rootfs; \
+    for p in /rootfs/nix/store/*; do \
+      b=${p##*/}; \
+      case $b in \
+        [0-3]*) mv "$p" /layers/0/ ;; \
+        [4-7]*) mv "$p" /layers/1/ ;; \
+        [8-b]*) mv "$p" /layers/2/ ;; \
+        [c-g]*) mv "$p" /layers/3/ ;; \
+        [h-l]*) mv "$p" /layers/4/ ;; \
+        [m-q]*) mv "$p" /layers/5/ ;; \
+        [r-v]*) mv "$p" /layers/6/ ;; \
+        *)      mv "$p" /layers/7/ ;; \
+      esac; \
+    done
 
 FROM scratch
+# Split /nix/store across 8 layers so each blob stays well under the registry upload timeout.
+COPY --from=builder /layers/0/ /nix/store/
+COPY --from=builder /layers/1/ /nix/store/
+COPY --from=builder /layers/2/ /nix/store/
+COPY --from=builder /layers/3/ /nix/store/
+COPY --from=builder /layers/4/ /nix/store/
+COPY --from=builder /layers/5/ /nix/store/
+COPY --from=builder /layers/6/ /nix/store/
+COPY --from=builder /layers/7/ /nix/store/
 COPY --from=builder /rootfs/ /
 ENV container=kubernetes
 ENV PATH=/run/wrappers/bin:/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
