@@ -1,0 +1,20 @@
+[org/gnome/desktop/interface]
+toolkit-accessibility=true
+
+[org/gnome/settings-daemon/plugins/housekeeping]
+free-size-gb-no-notify=0
+
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+idle-activation-enabled=false
+
+[org/gnome/desktop/notifications]
+show-in-lock-screen=false
+
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+idle-dim=false

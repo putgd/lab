@@ -1,0 +1,16 @@
+[Unit]
+Description=Serve the Wayland screen on VNC port 5900
+After=dbus.service
+StartLimitIntervalSec=0
+
+[Service]
+Environment=WAYLAND_DISPLAY=wayland-0
+# Wait for labwc's Wayland socket and set the headless output to 1920x1080 before wayvnc binds it.
+ExecStartPre=/bin/sh -c 'until [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; do sleep 0.2; done; wlr-randr --output HEADLESS-1 --custom-mode 1920x1080'
+ExecStart=/usr/bin/wayvnc 0.0.0.0 5900
+ExecStartPost=/usr/local/bin/lab-vnc-check
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target

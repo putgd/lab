@@ -1,0 +1,19 @@
+[Unit]
+Description=Headless Budgie Wayland session for %i
+After=systemd-user-sessions.service dbus.service
+
+[Service]
+User=%i
+PAMName=lab-budgie
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_CLASS=user
+Environment=XDG_SESSION_DESKTOP=Budgie
+Environment=XDG_CURRENT_DESKTOP=Budgie
+Environment=DESKTOP_SESSION=budgie-desktop
+Environment=WLR_BACKENDS=headless
+Environment=WLR_HEADLESS_OUTPUTS=1
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+Environment=USER=%i
+ExecStart=/usr/bin/startbudgielabwc
+Restart=always
+RestartSec=1
