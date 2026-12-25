@@ -8,5 +8,6 @@ Before=wayland-wm@hyprland.desktop.service
 UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP WAYLAND_DISPLAY DISPLAY
 ExecStart=/usr/bin/dbus-run-session -- /usr/bin/kwin_wayland --virtual --width 1920 --height 1080 --socket parent-0
 ExecStartPost=/usr/bin/timeout 10 /bin/sh -c 'until [ -S "$XDG_RUNTIME_DIR/parent-0" ]; do sleep 0.05; done'
+TimeoutStopSec=3
 Restart=on-failure
 RestartSec=1

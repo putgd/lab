@@ -32,6 +32,7 @@ IS_X11 = SESSION_TYPE == 'x11'
 IS_KDE = 'KDE' in DESKTOPS
 IS_GNOME = 'GNOME' in DESKTOPS
 IS_CINNAMON = 'X-Cinnamon' in DESKTOPS or 'Cinnamon' in DESKTOPS
+IS_HYPRLAND = 'Hyprland' in DESKTOPS
 
 HW_ENCODERS = {'vah264lpenc', 'vah264enc', 'vaapih264enc'}
 # Distributions whose stock VA-API driver omits H.264 encoding for a GPU family:
@@ -290,6 +291,10 @@ def check_file_manager():
         fm = 'dolphin'
         entries = [pathlib.Path('/usr/share/kio/servicemenus/putgd-upload.desktop'),
                    HOME / '.local/share/kio/servicemenus/putgd-upload.desktop']
+    elif IS_HYPRLAND and shutil.which('folio'):
+        fm = 'folio'
+        entries = [pathlib.Path('/usr/share/folio/plugins/putgd/manifest.json'),
+                   HOME / '.local/share/folio/plugins/putgd/manifest.json']
     else:
         fm = 'nemo'
         entries = [pathlib.Path('/usr/share/nemo/actions/putgd-upload.nemo_action'),
@@ -525,6 +530,19 @@ def check_two_screens():
             )
             cleanup.append(lambda: (gst.terminate(), gst.wait(timeout=5)))
             time.sleep(2.5)
+        elif IS_HYPRLAND:
+            sig = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+            if not sig:
+                inst = json.loads(subprocess.check_output(['hyprctl', 'instances', '-j'], text=True, timeout=10))
+                sig = inst[0]['instance']
+            henv = dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE=sig)
+            subprocess.run(['hyprctl', 'output', 'create', 'headless', 'PARITY2'], check=True, env=henv, timeout=10)
+            cleanup.append(lambda: subprocess.run(['hyprctl', 'output', 'remove', 'PARITY2'], env=henv, capture_output=True))
+            subprocess.run(
+                ['hyprctl', 'eval', 'hl.monitor({ output = "PARITY2", mode = "1280x800@60", position = "1920x0", scale = 1 })'],
+                check=True, env=henv, timeout=10,
+            )
+            time.sleep(1.5)
         else:
             return False, f'unsupported desktop for two screens: {DESKTOPS}'
 
@@ -628,6 +646,8 @@ def check_relogin():
                            check=True, capture_output=True, timeout=15)
         elif IS_CINNAMON:
             subprocess.run(['cinnamon-session-quit', '--logout', '--no-prompt'], check=True, timeout=15)
+        elif IS_HYPRLAND:
+            subprocess.run(['uwsm', 'stop'], check=True, timeout=15)
         else:
             return False, f'unknown logout command for {DESKTOPS}'
 

@@ -38,7 +38,7 @@ RUN set -e; \
 # 3. Shared test tools (see images/README.md) and locale generation.
 RUN set -e; \
     pacman -S --noconfirm --needed \
-      firefox ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-plugin-gtk \
+      firefox ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-plugin-gtk gst-plugin-va \
       at-spi2-core python-atspi python-dbus python-gobject \
       xclip zbar zxing-cpp tesseract-data-eng tesseract-data-deu tesseract-data-fra tesseract \
       python-pillow python-pyqt6 python-cairo gtk3 gtk4 qtkeychain-qt6 \
