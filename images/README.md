@@ -23,7 +23,12 @@ Every desktop image includes these tools and drivers so tests never download any
 telemetry notice) and `lab-putgd` enables AT-SPI before put.gd starts.
 
 Take Firefox from the distribution where it ships as a native package. Where the distribution only provides Firefox as a
-Snap or Flatpak (Ubuntu, Kubuntu, Aurora), install Mozilla's own Linux package instead.
+Snap or Flatpak (Ubuntu, Kubuntu, Aurora), install Mozilla's own Linux package instead (Mozilla's `.deb` on Ubuntu and
+Kubuntu; Mozilla's `.tar.xz` archive on Aurora).
+
+Fedora's stock VA-API drivers (`libva-intel-media-driver` on Intel and `mesa-dri-drivers` / `mesa-va-drivers` on AMD)
+omit patent-encumbered H.264/HEVC encoding, so put.gd falls back to `openh264enc` there. Ubuntu, Kubuntu, Mint and
+Aurora ship H.264 VA-API encoding on both Intel and AMD.
 
 | Need | Commands / modules | Fedora (`dnf`) | Debian / Ubuntu / Mint (`apt`) | Arch (`pacman`) | NixOS (`nixpkgs`) |
 | --- | --- | --- | --- | --- | --- |
