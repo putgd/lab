@@ -53,7 +53,9 @@ spec:
             requests: { cpu: "1", memory: 2Gi, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }
             limits: { memory: 6Gi, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }
           securityContext:
-            capabilities: { add: [SYS_ADMIN, SYS_NICE] } # systemd needs the first, GNOME Shell the second
+            # For systemd, for GNOME Shell, and for an X server that reads its programs' pictures from their shared memory.
+            # Without the last one a picture arrives in pieces, and a capture can catch half of it.
+            capabilities: { add: [SYS_ADMIN, SYS_NICE, IPC_OWNER] }
           readinessProbe: # the screen can be watched, and put.gd is installed and set up
             exec: { command: [sh, -c, "ss -Hltn | grep -q :5900 && test -s /run/user/1000/lab-ready"] }
             periodSeconds: 3

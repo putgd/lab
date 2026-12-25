@@ -7,7 +7,6 @@ After=lab-xorg.service
 User=lab
 Environment=DISPLAY=:0
 ExecStartPre=/bin/sh -c "until [ -S /tmp/.X11-unix/X0 ]; do sleep 0.1; done"
-# MIT-SHM fails across root Xorg and user lab in the container; -noshm avoids it cleanly.
-ExecStart=/usr/bin/x11vnc -display :0 -noshm -rfbport 5900 -shared -forever -nopw -quiet
+ExecStart=/usr/bin/x11vnc -display :0 -rfbport 5900 -shared -forever -nopw -quiet
 Restart=always
 RestartSec=1

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Runs x11vnc so that it asks the desktop's own VNC server for exact colours. It has no option for that: its library
+# asks for the lossy "tight" first, from one fixed list. So x11vnc gets a copy of the library with a shorter list.
+set -e
+asks='tight zrle ultra copyrect hextile zlib corre rre raw'
+library=$(ldd "$(command -v x11vnc)" | sed -n 's/.*libvncclient[^ ]* => \([^ ]*\).*/\1/p')
+copy=$XDG_RUNTIME_DIR/lab-vnc
+mkdir -p "$copy"
+grep -q "$asks" "$library"
+# A shorter list of the same length: a zero byte ends it.
+sed "s/$asks/zrle copyrect hextile zlib corre rre raw\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/" "$library" > "$copy/$(basename "$library")"
+LD_LIBRARY_PATH=$copy exec x11vnc "$@"
