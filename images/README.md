@@ -56,6 +56,7 @@ Desktop-specific requirements:
 - **Fedora GNOME** installs `gnome-shell-extension-appindicator` and enables `appindicatorsupport@rgcjonas.gmail.com` in dconf so put.gd has a tray host.
 - **KDE Plasma** ensures `pipewire-pulse.service` runs at login (via `plasma-pa` and/or `systemctl --global enable pipewire-pulse.service`) so PipeWire's Dummy Output sink exists before any test connects to PulseAudio.
 - **Wayland wlroots desktops** (Hyprland, Budgie) also include `grim` (and `wlr-randr` on Budgie).
+- **Budgie on Wayland can't take a second screen reliably.** Its window manager, labwc, stops with `head_send_state: Assertion 'found' failed` within one or two times of switching a screen on, and the whole session ends. It does so without put.gd, without the VNC server, and on both GPUs. So parity check 8 (and 9 and 10 after it) can fail on `budgie`, `budgie44` and `budgie-ubuntu`.
 
 ## Which put.gd
 
