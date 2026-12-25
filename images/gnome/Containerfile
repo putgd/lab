@@ -3,12 +3,14 @@
 ARG FEDORA_VERSION=45
 FROM registry.fedoraproject.org/fedora:${FEDORA_VERSION}
 
-RUN dnf -y --setopt=install_weak_deps=False install \
+ARG FEDORA_VERSION=45
+RUN set -e; extra=; [ "$FEDORA_VERSION" != 44 ] || extra=mesa-va-drivers; \
+    dnf -y --setopt=install_weak_deps=False install \
       systemd systemd-pam dbus-daemon dbus-tools polkit gdm gnome-session-wayland-session gnome-shell gnome-remote-desktop \
       gnome-shell-extension-appindicator \
       gnome-keyring gnome-keyring-pam gnome-settings-daemon xdg-desktop-portal-gnome xdg-user-dirs-gtk \
       nautilus gnome-text-editor ptyxis gnome-backgrounds adwaita-icon-theme google-noto-color-emoji-fonts \
-      glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils libva-intel-media-driver \
+      glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils libva-intel-media-driver $extra \
       pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer pulseaudio-utils \
       gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-good-gtk openh264 gstreamer1-plugin-openh264 \
       ffmpeg-free firefox \
