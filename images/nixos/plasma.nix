@@ -98,7 +98,7 @@
       Environment=X11VNC_REFLECT_PASSWORD=lab
       ExecStartPre=${pkgs.bash}/bin/sh -c "until ${pkgs.pipewire}/bin/pw-cli ls Node | ${pkgs.gnugrep}/bin/grep -q 'krfb'; do sleep 0.2; done"
       Environment=PATH=${lib.makeBinPath [ pkgs.x11vnc pkgs.glibc.bin pkgs.coreutils pkgs.gnused pkgs.gnugrep ]}
-      ExecStart=${pkgs.bash}/bin/sh ${./common/usr/local/bin/lab-lossless-vnc} -reflect 127.0.0.1:5901 -rfbport 5900 -shared -forever -nopw -quiet
+      ExecStart=${pkgs.bash}/bin/bash ${./common/usr/local/bin/lab-lossless-vnc} -reflect 127.0.0.1:5901 -rfbport 5900 -shared -forever -nopw -quiet
       ExecStartPost=/usr/local/bin/lab-vnc-check
       TimeoutStopSec=5
       Restart=always
