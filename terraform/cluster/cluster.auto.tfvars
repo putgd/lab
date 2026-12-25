@@ -1,4 +1,4 @@
-wall_version = "1eaa9792f6a9"
+wall_version = "77ed7ef04503"
 
 # Desktops that always run. None: a test starts its own and it goes when the test ends.
 desktops = {}
