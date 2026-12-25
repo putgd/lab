@@ -28,9 +28,12 @@ locals {
       ui     = { enable = true }
     }
     http = {
-      address = "0.0.0.0"
-      port    = "5000"
-      auth    = { htpasswd = { path = "/etc/zot/htpasswd" } }
+      # Zot stops a transfer after 60 seconds by default, too short for a big layer.
+      readTimeout  = "1h"
+      writeTimeout = "1h"
+      address      = "0.0.0.0"
+      port         = "5000"
+      auth         = { htpasswd = { path = "/etc/zot/htpasswd" } }
       accessControl = {
         repositories = {
           "**" = { anonymousPolicy = ["read"], policies = [local.registry_owner] }
