@@ -238,10 +238,20 @@ because a new server has new certificates. That is the price of one server inste
     password. It has no cleanup of old tags yet.
 
   Still to do: the GNOME and Plasma test images, sharing GPUs between containers, a job queue and k3s upgrades.
-- **Part 3, the other four machines:** same stick, more entries in the machine list. aurora-amd is next. Its network
-  link runs at 100 Mbit and needs a look first. **d69 goes last.** It signs and publishes every put.gd
-  update, and the manager thread says the nightly signing keys exist only there. Those jobs and keys need a new home
-  before anyone touches it.
+- **Part 3, the other four machines:** same stick, more entries in the machine list.
+  - **aurora-amd is next, as `lab71`.** It is in the machine list, and the stick in lab66 was written for it on
+    2026-12-24. **aurora-amd is not cleared for erasing.** The stick erases it without asking, so don't start it
+    from the stick before Patrick says yes.
+  - Not safe yet on aurora-amd: the `fg27-9027` and `ug27-9027` images have only one other copy (f44), and its
+    unpushed work and test folders are not archived. It also runs the nightly's Aurora row, and it has a saved
+    Proton test session.
+  - Its network link runs at 100 Mbit. Its card offers gigabit and the other end offers only 10 and 100, so check
+    the cable first, then the switch or router port.
+  - It starts in UEFI mode with Secure Boot off. For a one-time boot entry, use partition 2 of the stick and
+    `\EFI\BOOT\BOOTX64.EFI`. Its boot order has no plain "hard disk" entry, so watch that the first start after the
+    install comes from the new system.
+  - **d69 goes last.** It signs and publishes every put.gd update, and the manager thread says the nightly signing
+    keys exist only there. Those jobs and keys need a new home before anyone touches it.
 - **Part 4, switching over:** run old and new checks side by side, then retire the VMs and desktop locks.
 
 ## Sources

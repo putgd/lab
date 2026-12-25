@@ -11,10 +11,17 @@ machines = {
     disk       = "/dev/disk/by-path/pci-0000:03:00.0-nvme-1"
     update_day = "Sun"
   }
+  lab71 = {
+    role       = "agent"
+    ip         = "192.168.68.71"
+    disk       = "/dev/disk/by-path/pci-0000:01:00.0-nvme-1"
+    update_day = "Fri"
+  }
 }
 
 # Cleared for erasing right now. Empty between installs; a stick made then erases nothing.
-stick = []
+# lab71 is the machine now called aurora-amd. The stick was made ahead of time: aurora-amd is NOT cleared yet.
+stick = ["lab71"]
 
 k3s = {
   version = "v1.37.4+k3s1"
