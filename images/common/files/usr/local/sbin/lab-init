@@ -22,9 +22,24 @@ for package in /putgd/*; do
   esac
 done
 
+# Install a Nix put.gd closure from /putgd/nix-cache without touching the network.
+if [ -f /putgd/nix-package ]; then
+  PATH="/run/current-system/sw/bin:$PATH"
+  mkdir -p /nix/var/nix/profiles
+  if [ -f /nix-path-registration ]; then
+    nix-store --load-db < /nix-path-registration || exit 1
+    rm -f /nix-path-registration
+    nix-env -p /nix/var/nix/profiles/system --set /run/current-system || exit 1
+  fi
+  out=$(cat /putgd/nix-package)
+  nix --extra-experimental-features nix-command copy --no-check-sigs --from file:///putgd/nix-cache "$out" || exit 1
+  nix-env -p /nix/var/nix/profiles/default --option sandbox false --option substituters "" -i "$out" || exit 1
+fi
+
 # A test writes here. systemd takes over the container's own output, so pass it on for "kubectl logs".
 touch /var/log/lab-test.log && chown lab /var/log/lab-test.log
 tail -n +1 -F /var/log/lab-test.log 2>/dev/null &
 
 export container=kubernetes # tells systemd that it may end with a test's exit code
-exec /sbin/init
+[ -x /sbin/init ] && exec /sbin/init
+exec /run/current-system/systemd/lib/systemd/systemd

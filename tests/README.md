@@ -32,7 +32,8 @@ or use `putgd-cli`, so that it works for a package and for an AppImage.
 ## Which desktops and packages
 
 [lab.json](../lab.json) lists the desktops, which package each one installs, and how that package is built. An AppImage
-is not built here: GitHub's can be tested with `--putgd` (required for `aurora`, which takes no RPM).
+or Nix package is not built here: GitHub's AppImage and put.gd's Nix binary cache (`images/putgd.sh VERSION nix`) can
+be tested with `--putgd` (required for `aurora`, `nixos-plasma` and `nixos-hyprland`).
 
 ## Builds
 

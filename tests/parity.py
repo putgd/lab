@@ -253,18 +253,20 @@ def check_notifications_and_keyring():
 
 
 def check_file_manager():
+    data_dirs = [pathlib.Path(d) for d in os.environ.get('XDG_DATA_DIRS', '').split(':') if d]
+    for d in (pathlib.Path('/usr/share'), pathlib.Path('/nix/var/nix/profiles/default/share'),
+              pathlib.Path('/run/current-system/sw/share'), HOME / '.local/share'):
+        if d not in data_dirs:
+            data_dirs.append(d)
     if IS_GNOME:
         fm, entries = 'nautilus', [pathlib.Path('/usr/lib64/nautilus/extensions-4/libputgd-nautilus.so'),
                                    pathlib.Path('/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libputgd-nautilus.so')]
     elif IS_KDE:
-        fm, entries = 'dolphin', [pathlib.Path('/usr/share/kio/servicemenus/putgd-upload.desktop'),
-                                  HOME / '.local/share/kio/servicemenus/putgd-upload.desktop']
+        fm, entries = 'dolphin', [d / 'kio/servicemenus/putgd-upload.desktop' for d in data_dirs]
     elif IS_HYPRLAND and shutil.which('folio'):
-        fm, entries = 'folio', [pathlib.Path('/usr/share/folio/plugins/putgd/manifest.json'),
-                                HOME / '.local/share/folio/plugins/putgd/manifest.json']
+        fm, entries = 'folio', [d / 'folio/plugins/putgd/manifest.json' for d in data_dirs]
     else:
-        fm, entries = 'nemo', [pathlib.Path('/usr/share/nemo/actions/putgd-upload.nemo_action'),
-                               HOME / '.local/share/nemo/actions/putgd-upload.nemo_action']
+        fm, entries = 'nemo', [d / 'nemo/actions/putgd-upload.nemo_action' for d in data_dirs]
     if not shutil.which(fm):
         return False, f'{fm} not installed'
     with tempfile.TemporaryDirectory(prefix='parity-fm-') as tmpdir:
