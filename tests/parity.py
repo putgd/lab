@@ -401,7 +401,7 @@ def check_two_screens():
                 return False, 'xrandr did not settle at 3200x1080'
             time.sleep(1.0)
         elif IS_KDE:
-            ks = subprocess.run(['kscreen-doctor', '-o'], capture_output=True, text=True, timeout=10).stdout
+            ks = re.sub(r'\x1b\[[0-9;]*m', '', subprocess.run(['kscreen-doctor', '-o'], capture_output=True, text=True, timeout=10).stdout)
             if re.search(r'Virtual-1\s*\n\s*disabled', ks):
                 # Stock KWin 6.3 (Debian 13) --virtual lacks runtime createVirtualOutput; toggle its second virtual output.
                 subprocess.run(['kscreen-doctor', 'output.Virtual-1.enable', 'output.Virtual-1.position.1920,0'],
