@@ -184,6 +184,7 @@ in
     [Service]
     Environment=PATH=/run/current-system/sw/bin
   '';
+  environment.etc."environment.d/60-lab.conf".source = ./common/etc/environment.d/60-lab.conf;
   environment.etc."xdg/autostart/putgd-lab.desktop".source = ./common/etc/xdg/autostart/putgd-lab.desktop;
 
   # Wait until the desktop owns the StatusNotifier tray host so put.gd starts quietly in the tray
