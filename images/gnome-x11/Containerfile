@@ -10,7 +10,7 @@ RUN set -e; \
       policykit-desktop-privileges locales \
       xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils x11-utils x11-xkb-utils \
       xkb-data xfonts-base x11vnc xauth libxtst6 \
-      ubuntu-session gnome-shell gnome-settings-daemon \
+      ubuntu-session gnome-shell gjs gnome-settings-daemon \
       gnome-shell-extension-appindicator gnome-shell-extension-ubuntu-dock \
       ubuntu-settings yaru-theme-gtk yaru-theme-icon yaru-theme-sound fonts-ubuntu \
       gir1.2-dbusmenu-glib-0.4 \
