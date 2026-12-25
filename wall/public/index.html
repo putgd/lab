@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>put.gd lab · Desktops</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141b28'/%3E%3Cpath d='M5 5h9v9H5zm13 0h9v9h-9zM5 18h9v9H5zm13 0h9v9h-9z' fill='%237bb4ff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/common.css"><style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0b1019;color:#e8eef8}*{box-sizing:border-box}body{margin:0;padding:32px}header{display:flex;justify-content:space-between;gap:24px;align-items:center;margin-bottom:32px}h1{font-size:26px;font-weight:600;letter-spacing:-.8px;margin:8px 0}p{color:#95a4bb;margin:0;font-size:14px}.eyebrow{font:11px monospace;letter-spacing:2px;color:#7bb4ff}.controls{display:flex;align-items:center;gap:18px;flex-wrap:wrap}select,button{background:#192335;border:1px solid #35445d;border-radius:7px;color:#e8eef8;padding:8px 12px;font:inherit;font-size:13px}button{cursor:pointer}button:disabled{cursor:default;opacity:.5}button[aria-pressed="true"]{background:#234a78;border-color:#7bb4ff;color:#fff}.tile-actions{display:flex;gap:8px}.screen span{pointer-events:none}label{font-size:13px;color:#aebbd0}#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:20px}article{border:1px solid #29344a;border-radius:10px;background:#121b2b;overflow:hidden}article header{padding:15px 18px;margin:0;gap:12px}h2{font-size:15px;margin:0;font-weight:600}.pid{font:11px monospace;color:#899bb7;display:block;margin-top:5px}.status{font-size:12px;color:#adbcd2;text-align:right}.screen{background:#040609;aspect-ratio:16/10;display:flex;justify-content:center;align-items:center;position:relative}.screen .display{width:100%;height:100%;overflow:hidden}.screen span{position:absolute;color:#7e8da5;font-size:13px}.screen canvas{display:block}.footer{gap:12px;flex-wrap:wrap;padding:10px 18px;font-size:11px;color:#8596b0;display:flex;justify-content:space-between;align-items:center}#empty{border:1px dashed #33415a;border-radius:12px;text-align:center;padding:100px 20px}#empty h2{font-size:22px;margin-bottom:12px}#empty p{line-height:1.8}#notice{margin-top:22px;font-size:12px;color:#74859f}article:fullscreen{display:flex;flex-direction:column;background:#0b1019}article:fullscreen .screen{flex:1;min-height:0}article.multi{grid-column:1/-1}.screens{display:grid;grid-template-columns:repeat(var(--heads),minmax(0,1fr));gap:2px;background:#29344a}.head{margin:0;background:#121b2b;display:flex;flex-direction:column;min-width:0}.head .screen{min-height:0;overflow:hidden}.head figcaption{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 12px;font-size:11px;color:#8596b0}.head figcaption button{padding:5px 9px;font-size:12px}article:fullscreen .screens{flex:1;min-height:0}article:fullscreen .head .screen{flex:1;aspect-ratio:auto;min-height:0}@media(max-width:650px){.screens{grid-template-columns:minmax(0,1fr)}body{padding:20px}header{align-items:flex-start;flex-direction:column}.controls{gap:12px}#empty{padding:60px 15px}}
+.kind{display:inline-block;margin-left:8px;padding:1px 7px;border:1px solid #35445d;border-radius:20px;font-size:11px;font-weight:400;color:#aebbd0;vertical-align:1px}</style></head><body><nav aria-label="Pages"><a href="/" aria-current=page>Desktops</a><a href="/health">Health</a><a href="/cluster">Cluster</a></nav>
+<header><div><div class="eyebrow">PUT.GD LAB</div><h1>Display wall</h1><p>Live desktops, together in one place.</p></div><div class="controls"><p id="count" role="status">Looking for desktops…</p><label>Show <select id="show"><option value="">Everything</option><option value="container">Containers</option><option value="physical">Machines</option><option value="vm">VMs</option></select></label><label>Columns <select id="columns"><option value="auto">Auto</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label><button id="pause">Pause viewing</button></div></header>
+<main><div id="grid"></div><div id="empty" hidden><h2>No desktops yet</h2><p>Running desktops appear here by themselves.<br>A pod is added when it has a container port named <code>vnc</code>.</p></div></main><p id="notice">Live streams · view only until you turn control on · new desktops appear within 3 seconds</p>
+<script type="module">
+import RFB from '/novnc.js';
+// A card is one machine. A multi-head guest's heads arrive as separate streams
+// sharing a group; they are drawn side by side in head order on one card.
+const grid=document.querySelector('#grid'), empty=document.querySelector('#empty'), cards=new Map();let paused=false,busy=false;
+document.querySelector('#show').onchange=()=>refresh();
+document.querySelector('#columns').onchange=e=>{grid.style.gridTemplateColumns=e.target.value==='auto'?'':`repeat(${e.target.value},minmax(0,1fr))`};
+document.querySelector('#pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Resume viewing':'Pause viewing';for(const card of cards.values()){setInput(card,false);for(const view of card.views){view.connected=false;view.rfb?.disconnect();view.rfb=null;clearTimeout(view.retry);view.retry=null;view.state=paused?'Viewing paused':'Connecting'}renderStatus(card)}document.querySelector('#notice').textContent=paused?'Viewing paused · the machines keep running':'Live streams · view only until you turn control on · new desktops appear within 3 seconds';if(!paused)refresh()};
+function connect(view){if(paused||view.rfb||!view.machine.available||!cards.has(view.card.key))return;const label=view.screen.querySelector('span');view.display.replaceChildren();const rfb=new RFB(view.display,`${location.protocol==='https:'?'wss':'ws'}://${location.host}/vnc/${view.machine.id}`,{shared:true});view.rfb=rfb;rfb.viewOnly=true;rfb.scaleViewport=true;rfb.resizeSession=false;rfb.showDotCursor=false;
+rfb.addEventListener('connect',()=>{view.connected=true;view.state='VNC connected';label.hidden=true;setInput(view.card,false)});
+rfb.addEventListener('disconnect',()=>{if(view.rfb!==rfb)return;view.connected=false;setInput(view.card,false);view.rfb=null;view.state='Disconnected';label.hidden=false;label.textContent='Reconnecting to display…';renderStatus(view.card);view.retry=setTimeout(()=>{view.retry=null;connect(view)},3000)});
+rfb.addEventListener('credentialsrequired',()=>{label.textContent='VNC authentication required';rfb.disconnect()});
+}
+function renderStatus(card){
+  const views=card.views, connected=views.filter(view=>view.connected).length;
+  card.el.querySelector('.status').textContent=views.length===1?views[0].state:paused?'Viewing paused':
+    connected===views.length?`VNC connected · ${views.length} heads`:`${connected}/${views.length} heads connected`;
+  card.el.querySelector('.stamp').textContent=card.inputEnabled?(views.length===1?'Control enabled · click the screen to type':`Control enabled on all ${views.length} heads · click a screen to type`):
+    paused?'Viewing paused':connected?'Live stream · view only':'Connecting to VNC';
+}
+// One input gate per machine: every head follows it. Any head's connect or
+// reconnect returns the machine to view-only.
+function setInput(card,enabled){
+  const connected=card.views.some(view=>view.connected);
+  card.inputEnabled=Boolean(enabled && connected && !paused);
+  for(const view of card.views){const live=card.inputEnabled&&view.connected;if(view.rfb){view.rfb.viewOnly=!live;view.rfb.showDotCursor=live;}}
+  card.button.disabled=!connected || paused;
+  card.button.textContent=card.inputEnabled?'Disable KB + Mouse':'Enable KB + Mouse';
+  card.button.setAttribute('aria-pressed',String(card.inputEnabled));
+  renderStatus(card);
+}
+function machineDetails(m){return m.detail}
+function cardDetails(card){const first=card.views[0].machine;return machineDetails(first)+(card.views.length>1?` · ${card.views.length} heads`:'');}
+const screenMarkup='<div class="screen"><span>Waiting for display</span><div class="display"></div></div>';
+function makeCard(key,machines){
+  const el=document.createElement('article'), multi=machines.length>1;
+  const header='<header><div><h2></h2><span class="pid"></span></div><span class="status"></span></header>';
+  el.innerHTML=multi?`${header}<div class="screens"></div><div class="footer"><span class="stamp">Connecting to VNC</span><div class="tile-actions"><button class="input-toggle" aria-pressed="false" disabled>Enable KB + Mouse</button><button class="expand" aria-expanded="false">Expand</button></div></div>`:
+    `${header}${screenMarkup}<div class="footer"><span class="stamp">Connecting to VNC</span><div class="tile-actions"><button class="input-toggle" aria-pressed="false" disabled>Enable KB + Mouse</button><button class="expand" aria-expanded="false">Expand</button></div></div>`;
+  if(multi){el.classList.add('multi');el.querySelector('.screens').style.setProperty('--heads',machines.length);}
+  const card={key,el,views:[],inputEnabled:false,button:el.querySelector('.footer .input-toggle')};
+  card.button.onclick=()=>setInput(card,!card.inputEnabled);
+  card.el.querySelector('h2').textContent=machines[0].name;
+  if(machines[0].type!=='physical'){const kind=document.createElement('span');kind.className='kind';kind.textContent=machines[0].type==='vm'?'VM':'Container';card.el.querySelector('h2').append(kind)}
+  for(const [index,m] of machines.entries()){
+    let holder=el;
+    if(multi){holder=document.createElement('figure');holder.className='head';holder.innerHTML=`${screenMarkup}<figcaption><span class="head-name"></span></figcaption>`;el.querySelector('.screens').append(holder);}
+    const view={card,machine:m,number:(m.head??index)+1,screen:holder.querySelector('.screen'),display:holder.querySelector('.display'),rfb:null,retry:null,connected:false,state:''};
+    if(multi)holder.querySelector('.head-name').textContent=`Head ${view.number}`;
+    view.display.setAttribute('aria-label',multi?`Head ${view.number} of ${m.name}`:`Desktop of ${m.name}`);
+    card.views.push(view);
+  }
+  el.querySelector('.expand').onclick=async()=>{
+    try{if(document.fullscreenElement===el)await document.exitFullscreen();else await el.requestFullscreen();}
+    catch{el.querySelector('.stamp').textContent='Fullscreen unavailable in this browser';}
+  };
+  grid.append(el);
+  return card;
+}
+function removeCard(key){const card=cards.get(key);cards.delete(key);for(const view of card.views){clearTimeout(view.retry);view.retry=null;view.rfb?.disconnect();view.rfb=null}card.el.remove();}
+document.addEventListener('fullscreenchange',()=>{
+  for(const {el} of cards.values()){
+    const expanded=document.fullscreenElement===el;
+    const button=el.querySelector('.expand');
+    button.textContent=expanded?'Collapse':'Expand';
+    button.setAttribute('aria-expanded',String(expanded));
+  }
+});
+async function refresh(){if(busy)return;busy=true;try{const response=await fetch('/api/machines',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(response.status===401){location.href='/login';return}if(!response.ok)throw Error();
+const order=['container','physical','vm'],only=document.querySelector('#show').value;
+const machines=(await response.json()).filter(m=>!only||m.type===only).sort((a,b)=>order.indexOf(a.type)-order.indexOf(b.type));
+const groups=new Map();for(const m of machines){const key=m.group||m.id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(m)}
+for(const list of groups.values())list.sort((a,b)=>(a.head??0)-(b.head??0));
+for(const [key,card] of cards){const list=groups.get(key);if(!list||list.map(m=>m.id).join()!==card.views.map(view=>view.machine.id).join())removeCard(key)}
+for(const [index,[key,list]] of [...groups].entries()){let card=cards.get(key);if(!card){card=makeCard(key,list);cards.set(key,card)}for(const [i,m] of list.entries()){const view=card.views[i];view.machine=m;if(!m.available)view.state=view.screen.querySelector('span').textContent='Machine unreachable';else if(!view.retry)connect(view)}card.el.querySelector('.pid').textContent=cardDetails(card);renderStatus(card);if(grid.children[index]!==card.el)grid.insertBefore(card.el,grid.children[index]||null)}
+empty.hidden=groups.size!==0;document.querySelector('#count').textContent=`${groups.size} ${groups.size===1?'desktop':'desktops'}`}catch{document.querySelector('#count').textContent='Wall server disconnected'}finally{busy=false}}
+refresh();setInterval(refresh,3000);
+</script></body></html>

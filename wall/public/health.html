@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>put.gd lab · Health</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141b28'/%3E%3Cpath d='M4 17h6l3-8 5 15 3-7h7' fill='none' stroke='%237bb4ff' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/common.css"><style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0b1019;color:#e8eef8;
+--surface:#141c29;--raised:#192335;--border:#29344a;--ink:#e8eef8;--ink2:#aebbd0;--muted:#8193ad;--grid:#232e42;--axis:#35445d;
+--accent:#7bb4ff;--cpu:#3987e5;--mem:#d95926;--track:#1f2a3d;--fill:#6f8fbf;--warn:#fab219;--crit:#d03b3b;--good:#0ca30c}
+*{box-sizing:border-box}body{margin:0;padding:32px;background:#0b1019}
+header.top{display:flex;justify-content:space-between;gap:24px;align-items:center;margin-bottom:24px}
+h1{font-size:26px;font-weight:600;letter-spacing:-.8px;margin:8px 0}p{color:#95a4bb;margin:0;font-size:14px}
+.eyebrow{font:11px monospace;letter-spacing:2px;color:var(--accent)}
+.controls{display:flex;align-items:center;gap:18px;flex-wrap:wrap}label{font-size:13px;color:var(--ink2)}
+select{background:var(--raised);border:1px solid var(--axis);border-radius:7px;color:var(--ink);padding:8px 12px;font:inherit;font-size:13px}
+.fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:24px}
+.fleet div{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
+.fleet span{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}.fleet strong{font-size:22px;font-weight:600}.fleet small{color:var(--ink2);font-size:13px;margin-left:6px}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:20px;align-items:start}
+article{border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden;min-width:0}
+article>header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:16px 18px;border-bottom:1px solid var(--border)}
+h2{font-size:16px;margin:0;font-weight:600}.sub{display:block;font-size:12px;color:var(--muted);margin-top:5px;overflow-wrap:anywhere}
+.chip{font-size:12px;padding:4px 10px;border-radius:20px;background:var(--raised);color:var(--ink2);white-space:nowrap;display:inline-flex;gap:6px;align-items:center}
+.chip i{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
+.chip.live i{background:var(--good)}.chip.stale i{background:var(--warn);border-radius:1px;transform:rotate(45deg)}.chip.unreachable i{background:var(--crit);border-radius:1px}
+.body{padding:16px 18px}
+.specs{display:grid;grid-template-columns:max-content 1fr;gap:5px 14px;margin:0 0 16px;padding-bottom:14px;border-bottom:1px solid var(--grid);font-size:12px}
+.specs dt{color:var(--muted);font-size:11px;letter-spacing:.3px;text-transform:uppercase;padding-top:1px}.specs dd{margin:0;color:var(--ink2);min-width:0;overflow-wrap:anywhere}
+.specs b{color:var(--ink);font-weight:500}.specs .tag{font-size:11px;color:var(--muted);border:1px solid var(--axis);border-radius:4px;padding:0 5px;margin-left:5px;white-space:nowrap}article.dim .body{opacity:.55}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
+.stats span{display:block;font-size:11px;color:var(--muted);letter-spacing:.3px;text-transform:uppercase;margin-bottom:4px}
+.stats strong{font-size:21px;font-weight:600}.stats small{display:block;font-size:12px;color:var(--ink2);margin-top:2px}
+.meters{display:grid;gap:10px;margin-bottom:18px}
+.meter .row{display:flex;justify-content:space-between;gap:10px;font-size:12px;margin-bottom:5px}
+.meter .name{color:var(--ink2)}.meter .name em{font-style:normal;color:var(--muted);margin-left:6px}
+.meter .val{color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.meter .flag{font-weight:600;margin-right:8px}.meter .flag.warn{color:var(--warn)}.meter .flag.crit{color:#f07070}
+.track{height:8px;border-radius:4px;background:var(--track);overflow:hidden}
+.track b{display:block;height:100%;border-radius:4px;background:var(--fill);transition:width .4s}
+.track b.warn{background:var(--warn)}.track b.crit{background:var(--crit)}
+figure{margin:0 0 18px;position:relative}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--ink2);margin-bottom:6px;align-items:center}
+.legend i{display:inline-block;width:14px;height:2px;border-radius:1px;vertical-align:middle;margin-right:6px}
+.legend .title{color:var(--muted);margin-right:auto}
+.plot{height:140px;position:relative}.plot svg{display:block;width:100%;height:100%;overflow:visible}
+.plot text{fill:var(--muted);font-size:10px;font-family:system-ui,sans-serif}
+.tip{position:absolute;pointer-events:none;background:#0b1019;border:1px solid var(--axis);border-radius:7px;padding:7px 10px;font-size:12px;line-height:1.6;white-space:nowrap;z-index:2;font-variant-numeric:tabular-nums}
+.tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+h3{font-size:13px;font-weight:600;margin:0 0 8px;color:var(--ink2);display:flex;gap:8px;align-items:center}
+h3 span{font-weight:400;color:var(--muted)}
+.vmwrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+th{text-align:left;font-weight:500;color:var(--muted);padding:6px 8px 6px 0;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:8px 8px 8px 0;border-bottom:1px solid var(--grid);vertical-align:top;white-space:nowrap}
+td.num,th.num{text-align:right}td .p{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+.mini{display:inline-block;width:44px;height:6px;border-radius:3px;background:var(--track);vertical-align:middle;margin-left:6px;overflow:hidden}
+.mini b{display:block;height:100%;background:var(--fill);border-radius:3px}.mini b.warn{background:var(--warn)}.mini b.crit{background:var(--crit)}
+.none{font-size:12px;color:var(--muted);padding:10px 0}
+.waiting{padding:40px 18px;text-align:center;color:var(--muted);font-size:13px}
+#notice{margin-top:22px;font-size:12px;color:#74859f}
+@media(max-width:650px){body{padding:20px 16px}header.top{align-items:flex-start;flex-direction:column}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head><body><nav aria-label="Pages"><a href="/">Desktops</a><a href="/health" aria-current=page>Health</a><a href="/cluster">Cluster</a></nav>
+<header class="top"><div><div class="eyebrow">PUT.GD LAB</div><h1>System health</h1><p>CPU, memory and disk of the cluster machines and the old build machines.</p></div>
+<div class="controls"><p id="count" role="status">Connecting…</p><label>Columns <select id="columns"><option value="auto">Auto</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label></div></header>
+<section class="fleet" id="fleet" aria-label="Fleet summary"></section>
+<main id="grid"></main>
+<p id="notice">Cluster machines report about every 15 seconds, the others every 2 · history starts again when the wall restarts</p>
+<script>
+const WARN=80, CRIT=92, cards=new Map(), grid=document.querySelector('#grid');
+let snapshot=null;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function bytes(n){if(n==null)return '–';const g=n/2**30;if(g>=1024)return (g/1024).toFixed(2)+' TiB';if(g>=100)return g.toFixed(0)+' GiB';if(g>=1)return +g.toFixed(1)+' GiB';return (n/2**20).toFixed(0)+' MiB'}
+function pct(v){return v==null?'–':(v>=10?v.toFixed(0):v.toFixed(1))+'%'}
+function span(s){if(s==null)return '–';const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${Math.floor(s)}s`}
+function drive(n){return n>=1e12?`${+(n/1e12).toFixed(1)} TB`:`${Math.round(n/1e9)} GB`}
+function cpuSpec(c){const ghz=c.maxGhz&&c.baseGhz&&c.maxGhz>c.baseGhz?`${c.baseGhz} GHz base · ${c.maxGhz} GHz boost`:(c.baseGhz||c.maxGhz)?`${c.baseGhz||c.maxGhz} GHz`:'';
+  return [`<b>${esc(c.model)}</b>`,c.sockets>1?`${c.sockets} sockets`:'',c.cores===c.threads?`${c.cores} cores`:`${c.cores} cores / ${c.threads} threads`,ghz,c.cacheBytes?`${bytes(c.cacheBytes)} L3`:''].filter(Boolean).join(' · ')}
+function ramSpec(m,total){if(!m.modules.length)return `<b>${bytes(total)}</b> · module details unavailable`;
+  const groups=new Map();for(const x of m.modules){const k=[x.size,x.type,x.speed,x.formFactor].join('|');groups.set(k,{...x,n:(groups.get(k)?.n||0)+1})}
+  const sum=m.modules.reduce((n,x)=>n+x.size,0), first=m.modules[0], same=groups.size===1;
+  const head=`<b>${bytes(sum)}${same&&first.type?` ${esc(first.type)}${first.speed?`-${first.speed}`:''}`:''}</b>`;
+  const parts=[...groups.values()].map(g=>`${g.n} × ${bytes(g.size)}${same?'':` ${esc(g.type??'')}${g.speed?`-${g.speed}`:''}`} ${esc(g.formFactor??'')}`.trim()+(g.ratedSpeed&&g.speed&&g.ratedSpeed>g.speed?` (rated ${g.ratedSpeed} MT/s)`:''));
+  return [head,...parts,m.slots?`${m.modules.length} of ${m.slots} slots used`:''].filter(Boolean).join(' · ')}
+function diskSpec(list){return list.length?list.map(d=>`<b>${esc(d.usb?'USB '+d.kind:d.kind)} ${drive(d.size)}</b> ${esc(d.model??d.name)}${d.system?'<span class="tag">system</span>':''}`).join('<br>'):'–'}
+function level(p){return p==null?'':p>=CRIT?'crit':p>=WARN?'warn':''}
+function flag(p){const l=level(p);return l==='crit'?'<span class="flag crit">■ Critical</span>':l==='warn'?'<span class="flag warn">▲ High</span>':''}
+function meter(name,detail,used,total,suffix){
+  const p=total?100*used/total:null;
+  return `<div class="meter"><div class="row"><span class="name">${esc(name)}${detail?`<em>${esc(detail)}</em>`:''}</span><span class="val">${flag(p)}${suffix??`${bytes(used)} / ${bytes(total)} · ${pct(p)}`}</span></div><div class="track" role="meter" aria-label="${esc(name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p==null?0:p.toFixed(0)}"><b class="${level(p)}" style="width:${p==null?0:Math.min(100,p)}%"></b></div></div>`;
+}
+try{const c=localStorage.getItem('health-columns');if(c){document.querySelector('#columns').value=c;applyColumns(c)}}catch{}
+function applyColumns(v){grid.style.gridTemplateColumns=v==='auto'?'':`repeat(${v},minmax(0,1fr))`}
+document.querySelector('#columns').onchange=e=>{applyColumns(e.target.value);try{localStorage.setItem('health-columns',e.target.value)}catch{}};
+
+function makeCard(host){
+  const card=document.createElement('article');
+  card.innerHTML=`<header><div><h2></h2><span class="sub"></span></div><span class="chip"><i></i><span></span></span></header><div class="waiting">Waiting for the first sample…</div>
+  <div class="body" hidden><dl class="specs"></dl><div class="stats"></div><div class="meters"></div>
+  <figure><div class="legend"><span class="title">Last 10 minutes</span><span><i style="background:var(--cpu)"></i>CPU <b class="lc"></b></span><span><i style="background:var(--mem)"></i>Memory <b class="lm"></b></span></div>
+  <div class="plot"><svg role="img"></svg><div class="tip" hidden></div></div></figure>
+  <h3>Virtual machines <span class="vmcount"></span></h3><div class="vmwrap"></div></div>`;
+  const entry={card,host,hover:null};
+  const plot=card.querySelector('.plot');
+  plot.addEventListener('pointermove',e=>{const r=plot.getBoundingClientRect();entry.hover=e.clientX-r.left;drawChart(entry)});
+  plot.addEventListener('pointerleave',()=>{entry.hover=null;drawChart(entry)});
+  new ResizeObserver(()=>drawChart(entry)).observe(plot);
+  return entry;
+}
+
+function render(entry){
+  const {card,host}=entry, d=host.data;
+  card.querySelector('h2').textContent=host.label;
+  card.querySelector('.sub').textContent=d?[host.kind==='node'?host.address:`${d.hostname} (${host.address})`,d.specs?.system,d.os,d.kernel].filter(Boolean).join(' · '):host.address;
+  const chip=card.querySelector('.chip'), ago=host.last?Math.round(snapshot.now-host.last):null;
+  chip.className='chip '+host.state;
+  chip.querySelector('span').textContent={live:'Live',stale:`Stale · ${span(ago)} ago`,unreachable:'Unreachable · retrying',connecting:'Connecting'}[host.state]||host.state;
+  card.classList.toggle('dim',host.state!=='live'&&Boolean(d));
+  card.querySelector('.waiting').hidden=Boolean(d);
+  card.querySelector('.waiting').textContent=host.state==='unreachable'?'No answer from this machine. Trying again every 5 seconds.':'Waiting for the first sample…';
+  card.querySelector('.body').hidden=!d;
+  if(!d)return;
+  const sp=d.specs;
+  card.querySelector('.specs').hidden=!sp;
+  if(sp)card.querySelector('.specs').innerHTML=`<dt>CPU</dt><dd>${cpuSpec(sp.cpu)}</dd><dt>RAM</dt><dd>${ramSpec(sp.memory,d.memory.total)}</dd><dt>Storage</dt><dd>${diskSpec(sp.storage)}</dd>`;
+  const m=d.memory, memP=m.total?100*m.used/m.total:null;
+  card.querySelector('.stats').innerHTML=
+    `<div><span>CPU</span><strong>${pct(d.cpu.percent)}</strong><small>${d.cpu.iowait==null?'':`${pct(d.cpu.iowait)} I/O wait`}</small></div>`+
+    `<div><span>Memory</span><strong>${pct(memP)}</strong><small>${bytes(m.used)} of ${bytes(m.total)}</small></div>`+
+    (d.load?`<div><span>Load</span><strong>${d.load[0].toFixed(2)}</strong><small>${d.load[1].toFixed(2)} · ${d.load[2].toFixed(2)} · ${d.cores} cores</small></div>`:`<div><span>Processors</span><strong>${d.cores}</strong><small>logical processors</small></div>`)+
+    `<div><span>Uptime</span><strong>${span(d.uptime)}</strong><small>${!d.vms?`${d.containers} container${d.containers===1?'':'s'} running`:d.vmError?'VM data unavailable':`${d.vms.length} VM${d.vms.length===1?'':'s'} running`}</small></div>`;
+  let meters=meter('CPU',`${d.cores} cores`,d.cpu.percent??0,100,pct(d.cpu.percent))+meter('Memory',m.cached==null?'':`${bytes(m.cached)} cache`,m.used,m.total);
+  if(d.swap.total)meters+=meter(d.platform==='windows'?'Page file':'Swap','',d.swap.used,d.swap.total);
+  for(const disk of d.disks)meters+=meter(`Disk ${disk.mount}`,`${disk.fstype} · ${bytes(disk.available)} free`,disk.used,disk.total);
+  card.querySelector('.meters').innerHTML=meters;
+  card.querySelector('.lc').textContent=pct(d.cpu.percent);
+  card.querySelector('.lm').textContent=pct(memP);
+  card.querySelector('h3').hidden=card.querySelector('.vmwrap').hidden=!d.vms;
+  if(d.vms){card.querySelector('.vmcount').textContent=d.vms.length?String(d.vms.length):'';
+  card.querySelector('.vmwrap').innerHTML=d.vms.length?`<table><thead><tr><th>VM</th><th class="num">vCPU</th><th class="num">${d.platform==='windows'?'CPU (Hyper-V)':'CPU'}</th><th class="num">${d.platform==='windows'?'Memory':'Memory (host / assigned)'}</th><th class="num">Overlay</th><th class="num">Up</th><th class="num">VNC</th></tr></thead><tbody>${
+    d.vms.map(vm=>{const mp=vm.memory&&vm.rss!=null?100*vm.rss/vm.memory:null;return `<tr><td>${esc(vm.name)}<span class="p">${esc([vm.profile,vm.hypervisor||(vm.kvm?'KVM':'TCG'),vm.pid==null?'':`PID ${vm.pid}`].filter(Boolean).join(' · '))}</span></td><td class="num">${vm.vcpus}</td><td class="num">${pct(vm.cpu)}<span class="mini"><b class="${level(vm.cpu)}" style="width:${Math.min(100,vm.cpu??0)}%"></b></span></td><td class="num">${vm.hypervisor==='Hyper-V'?`${bytes(vm.memory)}<span class="p">assigned RAM</span>`:`${bytes(vm.rss)} / ${bytes(vm.memory)}<span class="p">${pct(mp)} resident</span>`}</td><td class="num">${bytes(vm.disk)}</td><td class="num">${span(vm.uptime)}</td><td class="num">${vm.vnc??'–'}</td></tr>`}).join('')}</tbody></table>`
+    :`<div class="none">${d.vmError?'VM data unavailable. Host metrics are still live.':'No VMs running on this host.'}</div>`}
+  drawChart(entry);
+}
+
+function drawChart(entry){
+  const {card,host}=entry, svg=card.querySelector('svg'), tip=card.querySelector('.tip');
+  if(!host.data||!snapshot)return;
+  const W=svg.clientWidth, H=svg.clientHeight; if(!W||!H)return;
+  const L=30,R=58,T=6,B=18, pw=W-L-R, ph=H-T-B, span0=snapshot.historySeconds, t1=snapshot.now, t0=t1-span0;
+  const x=t=>L+(t-t0)/span0*pw, y=v=>T+(1-v/100)*ph, h=host.history, gap=host.kind==='node'?45:10;
+  const line=key=>{let d='',prev=null;h.t.forEach((t,i)=>{const v=h[key][i];if(v==null||t<t0){prev=null;return}d+=(prev==null||t-prev>gap?'M':'L')+x(t).toFixed(1)+','+y(v).toFixed(1);prev=t});return d};
+  let out='';
+  for(const g of [0,50,100])out+=`<line x1="${L}" x2="${L+pw}" y1="${y(g)}" y2="${y(g)}" stroke="${g?'var(--grid)':'var(--axis)'}" stroke-width="1"/><text x="${L-6}" y="${y(g)+3}" text-anchor="end">${g}%</text>`;
+  const mins=span0/60;
+  for(const [f,label] of [[0,`−${mins.toFixed(0)}m`],[.5,`−${(mins/2).toFixed(0)}m`],[1,'now']])out+=`<text x="${L+f*pw}" y="${H-4}" text-anchor="${f===0?'start':f===1?'end':'middle'}">${label}</text>`;
+  out+=`<path d="${line('mem')}" fill="none" stroke="var(--mem)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><path d="${line('cpu')}" fill="none" stroke="var(--cpu)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  // Direct end labels in text ink, nudged apart when the two lines meet.
+  const last=k=>{for(let i=h.t.length-1;i>=0;i--)if(h[k][i]!=null)return h[k][i];return null};
+  const lc=last('cpu'), lm=last('mem');
+  if(lc!=null||lm!=null){let yc=lc==null?null:y(lc), ym=lm==null?null:y(lm);if(yc!=null&&ym!=null&&Math.abs(yc-ym)<12){const mid=(yc+ym)/2, s=yc<=ym?-6:6;yc=mid+s;ym=mid-s}
+    if(yc!=null)out+=`<text x="${L+pw+6}" y="${yc+3}" style="fill:var(--ink2)">CPU</text>`;if(ym!=null)out+=`<text x="${L+pw+6}" y="${ym+3}" style="fill:var(--ink2)">Mem</text>`}
+  tip.hidden=true;
+  if(entry.hover!=null&&h.t.length){
+    const tx=t0+(entry.hover-L)/pw*span0;let best=-1,bd=Infinity;
+    h.t.forEach((t,i)=>{const dd=Math.abs(t-tx);if(dd<bd&&t>=t0){bd=dd;best=i}});
+    if(best>=0&&bd<=gap){const t=h.t[best],cx=x(t);
+      out+=`<line x1="${cx}" x2="${cx}" y1="${T}" y2="${T+ph}" stroke="var(--ink2)" stroke-width="1" stroke-dasharray="3 3"/>`;
+      for(const [k,c] of [['mem','var(--mem)'],['cpu','var(--cpu)']])if(h[k][best]!=null)out+=`<circle cx="${cx}" cy="${y(h[k][best])}" r="4.5" fill="${c}" stroke="var(--surface)" stroke-width="2"/>`;
+      tip.innerHTML=`<div style="color:var(--muted)">${span(Math.max(0,snapshot.now-t))} ago · ${new Date(t*1000).toLocaleTimeString()}</div><div><i style="background:var(--cpu)"></i>CPU ${pct(h.cpu[best])}</div><div><i style="background:var(--mem)"></i>Memory ${pct(h.mem[best])}</div>`;
+      tip.hidden=false;const tw=tip.offsetWidth;tip.style.left=Math.max(0,Math.min(W-tw,cx+(cx+tw+14>W?-tw-12:12)))+'px';tip.style.top='4px';}
+  }
+  svg.setAttribute('aria-label',`${host.label} CPU and memory over the last ${mins.toFixed(0)} minutes`);
+  svg.innerHTML=out;
+}
+
+function renderFleet(hosts){
+  const live=hosts.filter(h=>h.state==='live'&&h.data), all=hosts.filter(h=>h.data);
+  const vms=all.reduce((n,h)=>n+(h.data.vms?.length??0),0), containers=all.reduce((n,h)=>n+(h.data.containers??0),0);
+  const cores=live.reduce((n,h)=>n+h.data.cores,0);
+  const cpu=cores?live.reduce((n,h)=>n+(h.data.cpu.percent??0)*h.data.cores,0)/cores:null;
+  const used=live.reduce((n,h)=>n+h.data.memory.used,0), total=live.reduce((n,h)=>n+h.data.memory.total,0);
+  const worstDisk=all.flatMap(h=>h.data.disks.map(d=>({h,d,p:100*d.used/d.total}))).sort((a,b)=>b.p-a.p)[0];
+  document.querySelector('#fleet').innerHTML=
+    `<div><span>Hosts online</span><strong>${live.length}</strong><small>of ${hosts.length}</small></div>`+
+    `<div><span>Containers running</span><strong>${containers}</strong></div><div><span>VMs running</span><strong>${vms}${all.some(h=>h.data.vmError)?'+':''}</strong></div>`+
+    `<div><span>Fleet CPU</span><strong>${pct(cpu)}</strong><small>${cores} cores</small></div>`+
+    `<div><span>Fleet memory</span><strong>${total?pct(100*used/total):'–'}</strong><small>${bytes(used)} of ${bytes(total)}</small></div>`+
+    (worstDisk?`<div><span>Fullest disk</span><strong>${pct(worstDisk.p)}</strong><small>${esc(worstDisk.h.label)} ${esc(worstDisk.d.mount)}</small></div>`:'');
+}
+
+let busy=false;
+async function refresh(){
+  if(busy)return;busy=true;
+  try{
+    const r=await fetch('/api/health',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(r.status===401){location.href='/login';return}if(!r.ok)throw Error();
+    snapshot=await r.json();
+    const ids=new Set(snapshot.hosts.map(h=>h.id));
+    for(const [id,e] of cards)if(!ids.has(id)){e.card.remove();cards.delete(id)}
+    snapshot.hosts.forEach((host,i)=>{let e=cards.get(host.id);if(!e){e=makeCard(host);cards.set(host.id,e)}e.host=host;render(e);if(grid.children[i]!==e.card)grid.insertBefore(e.card,grid.children[i]||null)});
+    renderFleet(snapshot.hosts);
+    const live=snapshot.hosts.filter(h=>h.state==='live').length;
+    document.querySelector('#count').textContent=`${live} of ${snapshot.hosts.length} hosts live · updated ${new Date(snapshot.now*1000).toLocaleTimeString()}`;
+  }catch{document.querySelector('#count').textContent='Wall server disconnected'}
+  finally{busy=false}
+}
+refresh();setInterval(refresh,2000);
+</script></body></html>

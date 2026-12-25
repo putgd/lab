@@ -1,0 +1,202 @@
+// Reads the cluster through the Kubernetes API and each node's kubelet. It never changes anything.
+import https from 'node:https';
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+
+const account = '/var/run/secrets/kubernetes.io/serviceaccount';
+const HISTORY = 600; // seconds of chart history
+
+async function get(host, port, path) {
+  const [ca, token] = await Promise.all([readFile(`${account}/ca.crt`), readFile(`${account}/token`, 'utf8')]);
+  return new Promise((resolve, reject) => {
+    const request = https.get({ host, port, path, ca, headers: { Authorization: `Bearer ${token}` }, timeout: 5000 }, response => {
+      const parts = [];
+      response.on('data', part => parts.push(part));
+      response.on('error', reject);
+      response.on('end', () => {
+        if (response.statusCode !== 200) return reject(Error(`${path}: HTTP ${response.statusCode}`));
+        try { resolve(JSON.parse(Buffer.concat(parts))); } catch (error) { reject(error); }
+      });
+    });
+    request.on('timeout', () => request.destroy(Error(`${path}: timed out`)));
+    request.on('error', reject);
+  });
+}
+
+const api = path => get(process.env.KUBERNETES_SERVICE_HOST, process.env.KUBERNETES_SERVICE_PORT || 443, path);
+const seconds = time => time ? Date.parse(time) / 1000 : null;
+
+// A Kubernetes amount such as 500m, 16Gi or 20 as a number.
+export function amount(text) {
+  const match = /^([\d.]+)(m|[kMGT]i?|Ki)?$/.exec(String(text ?? ''));
+  if (!match) return 0;
+  const scale = { m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 2 ** 10, Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40 };
+  return Number(match[1]) * (scale[match[2]] ?? 1);
+}
+
+// The same words kubectl uses in its STATUS column.
+export function podStatus(pod) {
+  if (pod.metadata.deletionTimestamp) return 'Terminating';
+  const init = pod.status.initContainerStatuses ?? [];
+  const sidecars = new Set((pod.spec.initContainers ?? []).filter(c => c.restartPolicy === 'Always').map(c => c.name));
+  const pending = init.findIndex(c => sidecars.has(c.name) ? !c.started : c.state?.terminated?.exitCode !== 0);
+  if (pod.status.phase === 'Pending' && pending >= 0) {
+    const reason = init[pending].state?.waiting?.reason;
+    return `Init:${reason && reason !== 'PodInitializing' ? reason : `${pending}/${init.length}`}`;
+  }
+  for (const { state } of pod.status.containerStatuses ?? []) {
+    if (state?.waiting?.reason) return state.waiting.reason;
+    if (state?.terminated && pod.status.phase !== 'Running') return state.terminated.reason || `Exit ${state.terminated.exitCode}`;
+  }
+  return pod.status.reason || pod.status.phase || 'Unknown';
+}
+
+// Every running pod with a container port named vnc, vnc-1, vnc-2 ... is a machine on the wall.
+// Several such ports are the screens of one machine.
+export function podMachines(pods) {
+  const found = [];
+  for (const pod of pods) {
+    const { uid, name, namespace, annotations, deletionTimestamp } = pod.metadata;
+    if (pod.status.phase !== 'Running' || !pod.status.podIP || deletionTimestamp) continue;
+    const ports = [...(pod.spec.initContainers ?? []), ...pod.spec.containers]
+      .flatMap(c => c.ports ?? [])
+      .filter(p => /^vnc(-?\d+)?$/.test(p.name ?? '') && (p.protocol ?? 'TCP') === 'TCP')
+      .sort((a, b) => a.containerPort - b.containerPort);
+    for (const [head, port] of ports.entries()) {
+      found.push({
+        id: createHash('sha256').update(`pod:${uid}:${port.containerPort}`).digest('hex').slice(0, 20),
+        name: String(annotations?.['lab.put.gd/name'] || name).slice(0, 80),
+        type: 'container', detail: `${namespace}/${name} · on ${pod.spec.nodeName}`,
+        group: ports.length > 1 ? uid : null, head: ports.length > 1 ? head : null,
+        endpoint: { host: pod.status.podIP, port: port.containerPort },
+      });
+    }
+  }
+  return found;
+}
+
+export class Cluster {
+  nodes = [];
+  pods = [];
+  events = [];
+  usage = new Map(); // pod uid -> cpu and memory in use
+  stats = new Map(); // node name -> latest sample and history
+  ok = false;
+
+  start() {
+    const every = (time, work) => {
+      const run = () => work.call(this).catch(error => console.error(error.message)).finally(() => setTimeout(run, time));
+      run();
+    };
+    every(3000, this.readObjects);
+    every(5000, this.readUsage);
+    every(10000, this.readEvents);
+  }
+
+  async readObjects() {
+    try {
+      const [nodes, pods] = await Promise.all([api('/api/v1/nodes'), api('/api/v1/pods')]);
+      this.nodes = nodes.items;
+      this.pods = pods.items;
+      this.ok = true;
+    } catch (error) {
+      this.ok = false; // keep the last answer: the desktops don't depend on the API server
+      throw error;
+    }
+  }
+
+  async readEvents() {
+    this.events = (await api('/api/v1/events?fieldSelector=type%3DWarning&limit=500')).items;
+  }
+
+  async readUsage() {
+    const names = new Set(this.nodes.map(node => node.metadata.name));
+    for (const name of this.stats.keys()) if (!names.has(name)) this.stats.delete(name);
+    const usage = new Map();
+    await Promise.all(this.nodes.map(async node => {
+      const name = node.metadata.name;
+      const ip = node.status.addresses.find(a => a.type === 'InternalIP')?.address;
+      if (!this.stats.has(name)) this.stats.set(name, { state: 'connecting', last: null, data: null, history: [] });
+      const entry = this.stats.get(name);
+      try {
+        const summary = await get(ip, 10250, '/stats/summary');
+        for (const pod of summary.pods ?? [])
+          usage.set(pod.podRef.uid, { cpu: pod.cpu?.usageNanoCores / 1e9 || 0, memory: pod.memory?.workingSetBytes ?? 0 });
+        entry.data = nodeSample(node, summary.node, (summary.pods ?? []).reduce((n, pod) => n + pod.containers.length, 0));
+        entry.last = Date.now() / 1000;
+        entry.state = 'live';
+        const { ts, cpu, memory } = entry.data;
+        if (entry.history.at(-1)?.[0] !== ts) entry.history.push([ts, cpu.percent, Math.round(1000 * memory.used / memory.total) / 10]);
+        while (entry.history.length && entry.history[0][0] < ts - HISTORY) entry.history.shift();
+      } catch (error) {
+        entry.state = 'unreachable';
+        console.error(`${name}: ${error.message}`);
+      }
+    }));
+    this.usage = usage;
+  }
+
+  machines() { return podMachines(this.pods); }
+
+  hosts() {
+    return [...this.stats].map(([label, { history, ...entry }]) => ({
+      id: `node/${label}`, label, kind: 'node', ...entry,
+      address: this.nodes.find(n => n.metadata.name === label)?.status.addresses.find(a => a.type === 'InternalIP')?.address,
+      history: { t: history.map(h => h[0]), cpu: history.map(h => h[1]), mem: history.map(h => h[2]) },
+    }));
+  }
+
+  overview() {
+    const active = this.pods.filter(pod => !['Succeeded', 'Failed'].includes(pod.status.phase));
+    return {
+      now: Date.now() / 1000, ok: this.ok,
+      nodes: this.nodes.map(node => {
+        const { name, labels, creationTimestamp } = node.metadata, sample = this.stats.get(name)?.data;
+        const mine = active.filter(pod => pod.spec.nodeName === name);
+        const asked = kind => mine.reduce((sum, pod) => sum + pod.spec.containers.reduce((n, c) => n + amount(c.resources?.requests?.[kind]), 0), 0);
+        const condition = type => node.status.conditions.find(c => c.type === type)?.status;
+        return {
+          name, created: seconds(creationTimestamp),
+          server: 'node-role.kubernetes.io/control-plane' in labels,
+          ready: condition('Ready') === 'True', closed: Boolean(node.spec.unschedulable),
+          pressure: ['MemoryPressure', 'DiskPressure', 'PIDPressure'].filter(type => condition(type) === 'True'),
+          ip: node.status.addresses.find(a => a.type === 'InternalIP')?.address,
+          version: node.status.nodeInfo.kubeletVersion, os: node.status.nodeInfo.osImage, kernel: node.status.nodeInfo.kernelVersion,
+          cpu: { used: sample?.cpu.cores ?? null, asked: asked('cpu'), total: amount(node.status.allocatable.cpu) },
+          memory: { used: sample?.memory.used ?? null, asked: asked('memory'), total: amount(node.status.allocatable.memory) },
+          pods: { used: mine.length, total: amount(node.status.allocatable.pods) },
+        };
+      }),
+      pods: this.pods.map(pod => {
+        const states = pod.status.containerStatuses ?? [];
+        return {
+          id: pod.metadata.uid, name: pod.metadata.name, namespace: pod.metadata.namespace, node: pod.spec.nodeName ?? null,
+          owner: pod.metadata.ownerReferences?.[0]?.kind ?? null, status: podStatus(pod), phase: pod.status.phase,
+          ready: states.filter(c => c.ready).length, containers: pod.spec.containers.map(c => ({ name: c.name, image: c.image })),
+          restarts: states.reduce((n, c) => n + c.restartCount, 0), created: seconds(pod.metadata.creationTimestamp),
+          ip: pod.status.podIP ?? null, ...(pod.status.phase === 'Running' ? this.usage.get(pod.metadata.uid) : null),
+        };
+      }),
+      events: this.events.map(event => ({
+        time: seconds(event.series?.lastObservedTime || event.lastTimestamp || event.eventTime || event.metadata.creationTimestamp),
+        count: event.series?.count ?? event.count ?? 1, reason: event.reason, message: event.message,
+        object: `${event.involvedObject.kind} ${event.involvedObject.name}`, namespace: event.involvedObject.namespace ?? null,
+      })).sort((a, b) => b.time - a.time).slice(0, 30),
+    };
+  }
+}
+
+// The kubelet's numbers in the shape collector.py uses, so one page can draw both.
+function nodeSample(node, stats, containers) {
+  const cores = amount(node.status.capacity.cpu), used = (stats.cpu?.usageNanoCores ?? 0) / 1e9;
+  const memory = stats.memory ?? {}, total = amount(node.status.capacity.memory), swap = stats.swap ?? {};
+  return {
+    ts: seconds(stats.cpu?.time) ?? Date.now() / 1000, hostname: node.metadata.name,
+    os: node.status.nodeInfo.osImage, kernel: node.status.nodeInfo.kernelVersion, cores, containers,
+    uptime: Date.now() / 1000 - seconds(stats.startTime),
+    cpu: { percent: Math.round(1000 * used / cores) / 10, cores: used, iowait: null },
+    memory: { total, used: memory.workingSetBytes ?? 0, cached: Math.max(0, (memory.usageBytes ?? 0) - (memory.workingSetBytes ?? 0)) },
+    swap: { total: (swap.swapAvailableBytes ?? 0) + (swap.swapUsageBytes ?? 0), used: swap.swapUsageBytes ?? 0 },
+    disks: stats.fs?.capacityBytes ? [{ mount: '/var', fstype: 'system disk', total: stats.fs.capacityBytes, used: stats.fs.usedBytes, available: stats.fs.availableBytes }] : [],
+  };
+}

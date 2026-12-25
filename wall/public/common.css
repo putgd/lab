@@ -1,0 +1,5 @@
+nav{display:flex;gap:4px;margin:0 0 26px;border-bottom:1px solid #29344a}
+nav a{padding:9px 14px;color:#aebbd0;text-decoration:none;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-1px}
+nav a:hover{color:#fff}nav a[aria-current]{color:#fff;border-color:#7bb4ff}
+a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #7bb4ff;outline-offset:2px}
+[hidden]{display:none!important}code{font-family:monospace;color:#e8eef8}

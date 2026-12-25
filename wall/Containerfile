@@ -1,0 +1,16 @@
+FROM docker.io/library/node:24-alpine AS build
+RUN apk add --no-cache python3
+WORKDIR /wall
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && npm test && python3 -B test/test_collector.py && npm prune --omit=dev
+
+FROM docker.io/library/node:24-alpine
+RUN apk add --no-cache openssh-client
+WORKDIR /wall
+COPY --from=build /wall/node_modules node_modules
+COPY --from=build /wall/public public
+COPY --from=build /wall/server.mjs /wall/cluster.mjs /wall/builders.mjs /wall/package.json ./
+USER node
+CMD ["node", "server.mjs"]
