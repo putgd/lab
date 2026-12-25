@@ -8,8 +8,8 @@ RUN set -e; \
     DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
       systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session dbus-bin polkitd \
       budgie-desktop budgie-core budgie-desktop-view budgie-session budgie-control-center \
-      budgie-indicator-applet gnome-settings-daemon ubuntu-budgie-themes \
-      labwc wlr-randr wayvnc swaybg grim xkb-data \
+      budgie-indicator-applet gnome-settings-daemon ubuntu-budgie-themes nemo \
+      labwc wlr-randr wayvnc swaybg grim xkb-data python3-systemd gir1.2-pango-1.0 \
       gnome-keyring libpam-gnome-keyring libsecret-tools dconf-cli \
       xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
       adwaita-icon-theme fonts-ubuntu fonts-noto-color-emoji \
