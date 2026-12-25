@@ -66,7 +66,7 @@ RUN set -e; \
       PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin omarchy-toggle-idle stay-awake; \
     install -o lab -g lab -m 644 /etc/skel/.config/hypr/monitors.lua /home/lab/.config/hypr/monitors.lua; \
     runuser -u lab -- sh -e -c ' \
-      jq "(.bar.layout.right[] | select(.id == \"omarchy.tray\")).pinned = [\"putgd\"]" \
+      jq "(.bar.layout.right[] | select(.id == \"omarchy.tray\")).pinned = [\"putgd\"] | .bar.background = \"opaque\"" \
         /home/lab/.config/omarchy/shell.json > /home/lab/.config/omarchy/shell.json.new && \
       mv /home/lab/.config/omarchy/shell.json.new /home/lab/.config/omarchy/shell.json'; \
     systemctl set-default lab.target; \
