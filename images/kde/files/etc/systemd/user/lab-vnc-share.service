@@ -1,0 +1,17 @@
+[Unit]
+Description=Pass the screen on to any number of viewers, on port 5900
+PartOf=graphical-session.target
+After=graphical-session.target lab-vnc.service
+StartLimitIntervalSec=0
+
+[Service]
+Environment=X11VNC_REFLECT_PASSWORD=lab
+# x11vnc keeps an empty screen when it connects before krfb has a picture. Then start it again.
+ExecStartPre=/usr/bin/sh -c "until pw-cli ls Node | grep -q '\"krfb\"'; do sleep 0.2; done"
+ExecStart=/usr/bin/x11vnc -reflect 127.0.0.1:5901 -rfbport 5900 -shared -forever -nopw -quiet
+ExecStartPost=/usr/local/bin/lab-vnc-check
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=graphical-session.target

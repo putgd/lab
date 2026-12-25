@@ -6,11 +6,12 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | Image | What is in it |
 | --- | --- |
 | [gnome](gnome/Containerfile) | Fedora 45 with GNOME on Wayland and one 1920x1080 screen |
+| [kde](kde/Containerfile) | Fedora 45 with KDE Plasma on Wayland and one 1920x1080 screen |
 | [ubuntu](ubuntu/Containerfile) | Ubuntu 26.04 with its GNOME desktop on Wayland and one 1920x1080 screen |
 
 Nothing in an image may wait for a person. So the user `lab` is logged in from the start, the keyring is open, the
-screen never locks, GNOME starts on the desktop, and put.gd keeps its captures in `~/Documents/put.gd` because it has
-no upload destination.
+screen never locks, no welcome window or permission prompt opens, GNOME starts on the desktop, and put.gd keeps its
+captures in `~/Documents/put.gd` because it has no upload destination.
 
 ## Which put.gd
 

@@ -33,8 +33,8 @@ spec:
             {{- range $name := list "package" "format" "options" "image" "commit" "base" "tag" "repository" "registry" }}
             - { name: {{ upper $name }}, value: {{ get $.Values $name | quote }} }
             {{- end }}
-          resources: # a build may use every idle core, but the desktops on the same machine come first
-            requests: { cpu: "4", memory: 8Gi }
+          resources: # a build may use every idle core. A full machine shares its cores by these requests, so desktops (1) come first.
+            requests: { cpu: 250m, memory: 8Gi }
             limits: { memory: 20Gi }
           volumeMounts:
             - { name: script, mountPath: /lab }

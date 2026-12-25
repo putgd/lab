@@ -27,9 +27,9 @@ or use `putgd-cli`, so that it works for a package and for an AppImage.
 
 ## Which desktops and packages
 
-[lab.json](../lab.json) lists the desktops, which package each one installs, and how that package is built: GNOME on
-Fedora 45 with the RPM, and GNOME on Ubuntu 26.04 with the DEB. An AppImage is not built here: GitHub's can be tested
-with `--putgd`.
+[lab.json](../lab.json) lists the desktops, which package each one installs, and how that package is built. So far
+those are GNOME and KDE Plasma on Fedora 45 with the RPM, and GNOME on Ubuntu 26.04 with the DEB. An AppImage is not
+built here: GitHub's can be tested with `--putgd`.
 
 ## Builds
 
