@@ -28,7 +28,7 @@ or use `putgd-cli`, so that it works for a package and for an AppImage.
 ## Which desktops and packages
 
 [lab.json](../lab.json) lists the desktops, which package each one installs, and how that package is built. An AppImage
-is not built here: GitHub's can be tested with `--putgd`.
+is not built here: GitHub's can be tested with `--putgd` (required for `aurora`, which takes no RPM).
 
 ## Builds
 
