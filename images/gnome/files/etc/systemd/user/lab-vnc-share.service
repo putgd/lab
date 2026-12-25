@@ -1,7 +1,7 @@
 [Unit]
 Description=Pass the screen on to any number of viewers, on port 5900
 PartOf=graphical-session.target
-After=lab-vnc.service
+After=graphical-session.target lab-vnc.service
 
 [Service]
 # GNOME's server takes one client and crashes when a client hangs up early, so viewers don't talk to it.
