@@ -9,7 +9,7 @@ RUN set -e; \
     extra=; if [ "$FEDORA" = 44 ]; then extra=mesa-va-drivers; fi; \
     dnf -y --setopt=install_weak_deps=False install \
       systemd systemd-pam dbus-daemon dbus-tools polkit \
-      budgie-desktop budgie-desktop-view budgie-session budgie-control-center nemo \
+      budgie-desktop budgie-desktop-view budgie-session budgie-control-center nemo dolphin \
       labwc wlr-randr wayvnc swaybg grim xorg-x11-server-Xwayland python3-systemd \
       gnome-keyring gnome-keyring-pam libsecret dconf \
       xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk xdg-utils \

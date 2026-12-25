@@ -35,6 +35,7 @@ in
     adwaita-icon-theme
     hicolor-icon-theme
     kdePackages.kwin
+    kdePackages.dolphin
   ];
 
   fonts.packages = with pkgs; [

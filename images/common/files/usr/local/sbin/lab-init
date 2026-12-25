@@ -2,6 +2,11 @@
 # Kubernetes mounts the container's own control groups read-only, and systemd needs to write them.
 mount -o remount,rw /sys/fs/cgroup || exit 1
 
+# Where this file is a link into /run, systemd hides Kubernetes' file behind its own empty /run.
+if [ -L /etc/resolv.conf ]; then
+  servers=$(cat /etc/resolv.conf); rm /etc/resolv.conf; echo "$servers" > /etc/resolv.conf
+fi
+
 # Install the put.gd that the pod mounts at /putgd, if any, before anybody is logged in.
 for package in /putgd/*; do
   case $package in

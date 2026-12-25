@@ -60,6 +60,19 @@ Desktop-specific requirements:
 - **Wayland wlroots desktops** (Hyprland, Budgie) also include `grim` (and `wlr-randr` on Budgie).
 - **Budgie on Wayland can't take a second screen reliably.** Its window manager, labwc, stops with `head_send_state: Assertion 'found' failed` within one or two times of switching a screen on, and the whole session ends. It does so without put.gd, without the VNC server, and on both GPUs. So parity check 8 (and 9 and 10 after it) can fail on `budgie`, `budgie44` and `budgie-ubuntu`.
 
+## The screen on port 5900
+
+On GNOME and KDE the picture goes from the desktop's own VNC server through x11vnc to port 5900. Left alone, that pair
+gives checks wrong pictures or gets in their way. Each problem has its fix in the images:
+
+| Without the fix | Fix |
+| --- | --- |
+| Colours are slightly off, because x11vnc asks for a lossy picture. | `lab-lossless-vnc` |
+| The first picture after nobody watched is up to 10 seconds old. | `lab-lossless-vnc` keeps one silent viewer connected |
+| On KDE the last row and column never change, and now and then a whole window is missing. | `kde/krfb-whole-screen.c` |
+| On GNOME the pointer leaves the window under it by itself, because no mouse is plugged in. | the `lab@put.gd` extension |
+| On GNOME the viewer joins the next capture anyone starts after a display change, and that capture gets no picture. | `lab-vnc.service` and the extension |
+
 ## Which put.gd
 
 A desktop image holds no put.gd. Each version is a small image of its own with one package in it, and the desktop

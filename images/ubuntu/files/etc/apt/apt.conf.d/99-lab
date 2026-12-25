@@ -1,2 +1,2 @@
-# Never prompt about changed conffiles when lab-init installs a package.
-DPkg::Options { "--force-confdef"; "--force-confold"; };
+# Never prompt about changed conffiles when lab-init installs a package, and do not wait for the disk after every file.
+DPkg::Options { "--force-confdef"; "--force-confold"; "--force-unsafe-io"; };

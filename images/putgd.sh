@@ -3,7 +3,8 @@
 # Puts put.gd's own packages into the lab registry, one small image each, for desktops to install at startup.
 # VERSION is a published release. COMMIT is a full Git commit whose packages GitHub's CI has built: every commit
 # on nightly, and any branch after `gh workflow run CI --ref BRANCH`.
-# FORMAT is appimage, nix, or a package's distribution: fedora44, fedora45, ubuntu24.04, ubuntu26.04, debian13, archlinux.
+# FORMAT is appimage, nix, catalog (pictures of every window, which put.gd's own desktop checks compare with),
+# or a package's distribution: fedora44, fedora45, ubuntu24.04, ubuntu26.04, debian13, archlinux.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . images/lib.sh
@@ -48,6 +49,21 @@ FROM scratch
 COPY --from=builder /pkg/ /
 EOF
     tar -c -C "$dir" Containerfile | build_and_push "putgd:$what-$format" --build-arg "REF=$ref" >&2
+    find "$dir" -depth -delete
+    echo "putgd:$what-$format"
+    return
+  fi
+  if [ "$format" = catalog ]; then
+    local commit=$what found=
+    [ -n "$run" ] || commit=$(gh api "repos/$repo/commits/v$what" --jq .sha)
+    for id in $(gh api "repos/$repo/actions/runs?head_sha=$commit&per_page=100" --jq '.workflow_runs[].id'); do
+      gh run download "$id" -R "$repo" -n ui-catalog -D "$dir/package" 2>/dev/null && found=$id && break
+    done
+    [ -n "$found" ] || { echo "GitHub has no catalog for $what." >&2; exit 1; }
+    [ "$(jq -r '"\(.build.gitCommit) \(.build.dirty)"' "$dir/package/manifest.json")" = "$commit false" ] ||
+      { echo "The catalog is of another build." >&2; exit 1; }
+    printf 'FROM scratch\nCOPY package/ /\n' > "$dir/Containerfile"
+    tar -c -C "$dir" Containerfile package | build_and_push "putgd:$what-$format" >&2
     find "$dir" -depth -delete
     echo "putgd:$what-$format"
     return
