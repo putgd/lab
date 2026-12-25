@@ -51,6 +51,7 @@ RUN set -e; \
 COPY common/files/ /
 COPY kde/files/ /
 COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
+COPY kubuntu/files/ /
 
 RUN set -e; \
     userdel -r ubuntu; \
@@ -62,7 +63,7 @@ RUN set -e; \
     systemctl add-wants lab.target lab-plasma@lab.service; \
     systemctl --global enable lab-vnc.service lab-vnc-share.service; \
     systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
-      rtkit-daemon.service colord.service packagekit.service; \
+      rtkit-daemon.service colord.service packagekit.service tpm-udev.path tpm-udev.service; \
     systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
       plasma-startupsound.service oo7-daemon.service
 
