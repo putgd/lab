@@ -12,6 +12,6 @@ on_worker=(ssh -i ~/.ssh/awskey_110724 -o BatchMode=yes -o IdentitiesOnly=yes -o
 
 git archive HEAD:wall | "${on_worker[@]}" "set -e; d=\$(mktemp -d); trap 'rm -r \$d' EXIT; tar -x -C \$d; podman build -q -t $image -f \$d/Containerfile \$d"
 kubectl --context lab -n registry get secret registry -o jsonpath='{.data.password}' | base64 -d |
-  "${on_worker[@]}" "podman login -q --tls-verify=false -u lab --password-stdin localhost:30500 >/dev/null
+  "${on_worker[@]}" "podman login --tls-verify=false -u lab --password-stdin localhost:30500 >/dev/null || exit 1
     podman push -q --tls-verify=false $image; r=\$?; podman logout localhost:30500 >/dev/null; exit \$r"
 echo "Set wall_version = \"${image##*:}\" in terraform/cluster/cluster.auto.tfvars, then apply."
