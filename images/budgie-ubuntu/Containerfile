@@ -1,0 +1,71 @@
+# Ubuntu Budgie 26.04 with a real Budgie Wayland (labwc) login and no monitor. Its screen is on VNC port 5900.
+# Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
+# at /putgd, and lab-init installs it.
+FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
+
+RUN set -e; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+      systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session dbus-bin polkitd \
+      budgie-desktop budgie-core budgie-desktop-view budgie-session budgie-control-center \
+      budgie-indicator-applet gnome-settings-daemon ubuntu-budgie-themes nemo \
+      labwc wlr-randr wayvnc swaybg grim xkb-data python3-systemd gir1.2-pango-1.0 \
+      gnome-keyring libpam-gnome-keyring libsecret-tools dconf-cli \
+      xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
+      adwaita-icon-theme fonts-ubuntu fonts-noto-color-emoji \
+      locales libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
+      pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils gstreamer1.0-pipewire \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-tools gstreamer1.0-gtk3 gir1.2-gstreamer-1.0 \
+      ffmpeg at-spi2-core gir1.2-atspi-2.0 python3-gi python3-gi-cairo python3-pyatspi python3-dbus \
+      python3-pil python3-pyqt6 gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 \
+      wl-clipboard xclip zbar-tools zxing-cpp-tools tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
+      xdotool x11-utils x11-xserver-utils libglib2.0-bin libnotify-bin \
+      procps iproute2 fuse3 curl ca-certificates; \
+    # Ubuntu's firefox package is a Snap that cannot run in this container; install Mozilla's own .deb instead.
+    install -d -m 0755 /etc/apt/keyrings; \
+    curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg -o /etc/apt/keyrings/packages.mozilla.org.asc; \
+    printf 'Types: deb\nURIs: https://packages.mozilla.org/apt\nSuites: mozilla\nComponents: main\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n' \
+      > /etc/apt/sources.list.d/mozilla.sources; \
+    printf 'Package: firefox\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' \
+      > /etc/apt/preferences.d/mozilla; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install firefox; \
+    rm /etc/apt/sources.list.d/mozilla.sources /etc/apt/preferences.d/mozilla /etc/apt/keyrings/packages.mozilla.org.asc; \
+    apt-get clean
+
+COPY common/files/ /
+COPY gnome/files/etc/dconf/profile/user /etc/dconf/profile/user
+COPY gnome/files/etc/skel/ /etc/skel/
+COPY kde/files/etc/pam.d/lab-plasma /etc/pam.d/lab-budgie
+COPY kde/files/usr/local/bin/lab-vnc-check /usr/local/bin/lab-vnc-check
+COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
+COPY budgie/files/ /
+
+RUN set -e; \
+    userdel -r ubuntu; \
+    useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    chmod -R go= /home/lab/.local; \
+    locale-gen en_US.UTF-8; \
+    ln -sf /etc/locale.conf /etc/default/locale; \
+    dconf update; \
+    systemctl set-default lab.target; \
+    systemctl add-wants lab.target lab-budgie@lab.service; \
+    systemctl --global enable lab-vnc.service; \
+    systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service colord.service bluetooth.service netplan-configure.service \
+      tpm-udev.path tpm-udev.service
+
+# Download what put.gd's package needs (including Recommends), but don't install it:
+# an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    rm /etc/apt/apt.conf.d/docker-clean; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    deb=putgd-$PUTGD_VERSION-ubuntu26.04-x86_64.deb; \
+    curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"; \
+    rm "$deb"
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]

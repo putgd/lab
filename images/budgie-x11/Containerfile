@@ -1,0 +1,76 @@
+# Ubuntu Budgie 24.04 with a real Budgie 10.9 login on X11 and no monitor. Its screen is on VNC port 5900.
+# Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
+# at /putgd, and lab-init installs it.
+FROM ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+
+RUN set -e; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+      systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session dbus-x11 polkitd \
+      policykit-desktop-privileges locales \
+      xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils x11-utils x11-xkb-utils \
+      xkb-data xfonts-base x11vnc xauth libxtst6 \
+      budgie-desktop budgie-core budgie-desktop-view budgie-control-center \
+      budgie-indicator-applet gnome-session-bin gnome-settings-daemon \
+      ubuntu-budgie-themes ubuntu-wallpapers nemo \
+      gnome-keyring libpam-gnome-keyring libsecret-tools dconf-cli \
+      xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk xdg-utils desktop-file-utils \
+      adwaita-icon-theme fonts-ubuntu fonts-noto-color-emoji \
+      libgl1-mesa-dri libegl-mesa0 libgbm1 libglx-mesa0 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
+      pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils gstreamer1.0-pipewire \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-tools gstreamer1.0-gtk3 gir1.2-gstreamer-1.0 \
+      ffmpeg at-spi2-core gir1.2-atspi-2.0 python3-gi python3-gi-cairo python3-pyatspi python3-dbus \
+      python3-pil python3-pyqt6 gir1.2-glib-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 \
+      wl-clipboard xclip zbar-tools zxing-cpp-tools tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
+      xdotool libglib2.0-bin libnotify-bin \
+      procps iproute2 fuse3 curl ca-certificates; \
+    # Ubuntu's firefox package is a Snap that cannot run in this container; install Mozilla's own .deb instead.
+    install -d -m 0755 /etc/apt/keyrings; \
+    curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg -o /etc/apt/keyrings/packages.mozilla.org.asc; \
+    printf 'Types: deb\nURIs: https://packages.mozilla.org/apt\nSuites: mozilla\nComponents: main\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n' \
+      > /etc/apt/sources.list.d/mozilla.sources; \
+    printf 'Package: firefox\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' \
+      > /etc/apt/preferences.d/mozilla; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install firefox; \
+    rm /etc/apt/sources.list.d/mozilla.sources /etc/apt/preferences.d/mozilla /etc/apt/keyrings/packages.mozilla.org.asc; \
+    apt-get clean
+
+COPY common/files/ /
+COPY gnome/files/etc/dconf/profile/user /etc/dconf/profile/user
+COPY gnome/files/etc/skel/ /etc/skel/
+COPY kde/files/usr/local/bin/lab-vnc-check /usr/local/bin/lab-vnc-check
+COPY mint/files/etc/X11/xorg-lab.conf /etc/X11/xorg-lab.conf
+COPY mint/files/etc/pam.d/lab-cinnamon /etc/pam.d/lab-budgie
+COPY mint/files/etc/systemd/system/lab-xorg.service /etc/systemd/system/lab-xorg.service
+COPY mint/files/etc/systemd/system/lab-vnc.service /etc/systemd/system/lab-vnc.service
+COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
+COPY budgie/files/etc/dconf/db/local.d/00-lab /etc/dconf/db/local.d/00-lab
+COPY budgie-x11/files/ /
+
+RUN set -e; \
+    if id -nu 1000 >/dev/null 2>&1; then userdel -r "$(id -nu 1000)"; fi; \
+    useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    chmod -R go= /home/lab/.local; \
+    locale-gen en_US.UTF-8; \
+    ln -sf /etc/locale.conf /etc/default/locale; \
+    dconf update; \
+    systemctl set-default lab.target; \
+    systemctl add-wants lab.target lab-xorg.service lab-budgie-x11@lab.service lab-vnc.service; \
+    systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service colord.service bluetooth.service
+
+# Download what put.gd's package needs (including Recommends), but don't install it:
+# an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    [ ! -e /etc/apt/apt.conf.d/docker-clean ] || rm /etc/apt/apt.conf.d/docker-clean; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    deb=putgd-$PUTGD_VERSION-ubuntu24.04-x86_64.deb; \
+    curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"; \
+    rm "$deb"
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]

@@ -13,7 +13,11 @@
     "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" },
     "debian": { "image": "debian:415a8db7049e", "package": "debian13" },
     "neon": { "image": "neon:ed5c74c44a38", "package": "appimage" },
-    "neon-unstable": { "image": "neon:7bb137e01542", "package": "appimage" }
+    "neon-unstable": { "image": "neon:7bb137e01542", "package": "appimage" },
+    "budgie": { "image": "budgie:ff78c86d536d", "package": "fedora45" },
+    "budgie44": { "image": "budgie:0da55f520c80", "package": "fedora44" },
+    "budgie-ubuntu": { "image": "budgie-ubuntu:456638794080", "package": "ubuntu26.04" },
+    "budgie-x11": { "image": "budgie-x11:42c5cbdfaef8", "package": "ubuntu24.04" }
   },
   "packages": {
     "fedora44": {
