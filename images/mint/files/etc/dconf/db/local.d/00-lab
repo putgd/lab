@@ -1,6 +1,12 @@
 [org/cinnamon/desktop/session]
 idle-delay=uint32 0
 
+[org/cinnamon/desktop/interface]
+toolkit-accessibility=true
+
+[org/gnome/desktop/interface]
+toolkit-accessibility=true
+
 [org/cinnamon/desktop/screensaver]
 lock-enabled=false
 idle-activation-enabled=false
