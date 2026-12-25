@@ -23,13 +23,17 @@ RUN set -e; \
       systemd dbus-broker-units polkit sudo iproute2 procps-ng \
       omarchy folio foot xdg-terminal-exec \
       xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-utils \
-      pipewire-pulse pipewire-alsa gst-plugin-pipewire \
+      pipewire-pulse pipewire-alsa gst-plugin-pipewire libpulse \
       qt6-multimedia qt6-shadertools qt6-imageformats qtengine \
       adwaita-cursors gnome-themes-extra noto-fonts noto-fonts-emoji woff2-font-awesome maplemono-nf-cn-basic \
-      grim slurp wl-clipboard wayvnc \
+      grim slurp wl-clipboard xclip wayvnc \
       kwin \
-      mesa mesa-utils libva-utils \
-      fuse3 libsecret python-gobject; \
+      mesa mesa-utils libva-utils intel-media-driver \
+      firefox ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-plugin-gtk \
+      at-spi2-core python-atspi python-dbus python-gobject \
+      zbar zxing-cpp tesseract-data-eng tesseract-data-deu tesseract-data-fra tesseract \
+      python-pillow python-pyqt6 python-cairo gtk3 gtk4 qtkeychain-qt6 \
+      xdotool xorg-xprop xorg-xwininfo xorg-xrandr glib2 libnotify libsecret fuse3; \
     sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen; \
     locale-gen; \
     rm -f /var/cache/pacman/pkg/*
@@ -43,14 +47,23 @@ RUN set -e; \
     runuser -u lab -- env HOME=/home/lab OMARCHY_PATH=/usr/share/omarchy OMARCHY_SETUP_CONTEXT=iso-chroot \
       PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin omarchy-provision-user --first-install; \
     runuser -u lab -- env HOME=/home/lab OMARCHY_PATH=/usr/share/omarchy \
+      PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin dbus-run-session -- sh -e -c ' \
+        bash "$OMARCHY_PATH/install/user/first-run/gnome-theme.sh"; \
+        bash "$OMARCHY_PATH/install/user/first-run/gtk-primary-paste.sh"; \
+        bash "$OMARCHY_PATH/install/user/first-run/gtk-window-buttons.sh"'; \
+    runuser -u lab -- env HOME=/home/lab OMARCHY_PATH=/usr/share/omarchy \
       PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin omarchy-done mark first-run-user; \
     runuser -u lab -- env HOME=/home/lab OMARCHY_PATH=/usr/share/omarchy \
       PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin omarchy-toggle-idle stay-awake; \
     install -o lab -g lab -m 644 /etc/skel/.config/hypr/monitors.lua /home/lab/.config/hypr/monitors.lua; \
+    runuser -u lab -- sh -e -c ' \
+      jq "(.bar.layout.right[] | select(.id == \"omarchy.tray\")).pinned = [\"putgd\"]" \
+        /home/lab/.config/omarchy/shell.json > /home/lab/.config/omarchy/shell.json.new && \
+      mv /home/lab/.config/omarchy/shell.json.new /home/lab/.config/omarchy/shell.json'; \
     systemctl set-default lab.target; \
     systemctl enable dbus-broker.service; \
     systemctl add-wants lab.target lab-omarchy@lab.service; \
-    systemctl --global enable lab-vnc.service; \
+    systemctl --global enable lab-vnc.service pipewire-pulse.service; \
     systemctl mask --force \
       greetd.service systemd-oomd.service systemd-resolved.service systemd-networkd.service \
       rtkit-daemon.service bluetooth.service cups.service avahi-daemon.service \
@@ -62,7 +75,9 @@ RUN set -e; \
       omarchy-boot-notify.service omarchy-migrate-notify.service \
       omarchy-crash-watch.service omarchy-recover-internal-monitor.service \
       bt-agent.service omarchy-clock-resync.timer omarchy-clock-resync.service \
-      'app-limine\x2dsnapper\x2dnotify@autostart.service' 'app-print\x2dapplet@autostart.service'
+      'app-limine\x2dsnapper\x2dnotify@autostart.service' \
+      'app-limine\x2drestore\x2dnotify@autostart.service' \
+      'app-print\x2dapplet@autostart.service'
 
 # Download what put.gd's Arch package needs, but don't install it: an AppImage has to work without it.
 ARG PUTGD_VERSION
