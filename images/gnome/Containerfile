@@ -1,4 +1,5 @@
-# Fedora with a real GNOME login, no monitor, and put.gd. Its screen is on VNC port 5900. Nothing in it waits for a person.
+# Fedora with a real GNOME login and no monitor. Its screen is on VNC port 5900. Nothing in it waits for a person.
+# put.gd isn't in it: a pod mounts the package it wants to test at /putgd, and lab-init installs it.
 FROM registry.fedoraproject.org/fedora:45
 
 RUN dnf -y --setopt=install_weak_deps=False install \
@@ -8,7 +9,7 @@ RUN dnf -y --setopt=install_weak_deps=False install \
       glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils \
       pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer \
       gstreamer1-plugins-base gstreamer1-plugins-good openh264 gstreamer1-plugin-openh264 \
-      python3-gobject procps-ng iproute egl-utils libsecret x11vnc \
+      python3-gobject procps-ng iproute egl-utils libsecret x11vnc fuse3 \
     && dnf clean all
 
 COPY files/ /
@@ -20,15 +21,15 @@ RUN useradd --create-home --uid 1000 lab \
     && systemctl --global enable lab-vnc.service lab-vnc-share.service \
     && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service gdm.service \
          rtkit-daemon.service colord.service malcontent-timerd.timer malcontent-timerd.service \
-    && systemctl --global mask oo7-daemon.service xdg-document-portal.service
+    && systemctl --global mask oo7-daemon.service
 
-# Last, because it changes most often.
+# Download what put.gd's package needs, but don't install it: an AppImage has to work without it.
 ARG PUTGD_VERSION
 RUN set -e; cd /tmp; \
     url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
     rpm=putgd-$PUTGD_VERSION-fedora45-x86_64.rpm; \
     curl -fsSLO $url/$rpm; curl -fsSL $url/SHA256SUMS | grep " .*$rpm\$" | sha256sum -c; \
-    dnf -y --setopt=install_weak_deps=False install ./$rpm; dnf clean all; rm $rpm
+    dnf -y --setopt=keepcache=True install --downloadonly ./$rpm; rm $rpm
 
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/usr/local/sbin/lab-init"]

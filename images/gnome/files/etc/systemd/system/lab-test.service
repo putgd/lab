@@ -1,0 +1,17 @@
+[Unit]
+Description=Run the pod's test and end the container with its exit code
+ConditionPathExists=/lab-test/run
+After=gnome-headless-session@lab.service
+
+[Service]
+User=lab
+Environment=XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+Environment=WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland
+Environment=PATH=/home/lab/.local/bin:/usr/local/bin:/usr/bin PYTHONUNBUFFERED=1
+WorkingDirectory=/home/lab
+ExecStartPre=/bin/sh -c "until [ -s /run/user/1000/lab-ready ]; do sleep 0.2; done; cat /run/user/1000/lab-ready"
+TimeoutStartSec=120
+ExecStart=/lab-test/run
+StandardOutput=append:/var/log/lab-test.log
+StandardError=append:/var/log/lab-test.log
+ExecStopPost=+/bin/sh -c "sleep 0.5; [ $SERVICE_RESULT = success ] && systemctl exit 0 || systemctl exit 1"

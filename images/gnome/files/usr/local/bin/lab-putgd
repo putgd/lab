@@ -1,10 +1,36 @@
 #!/bin/sh
-# Starts put.gd and lets it save captures on this machine. A new put.gd has no place to put them and would ask.
+# Starts the installed put.gd at login and does what it would otherwise ask a person to do.
+# When everything is ready, it writes put.gd's version to $XDG_RUNTIME_DIR/lab-ready.
+ready=$XDG_RUNTIME_DIR/lab-ready
+appimage=$HOME/.local/bin/putgd.AppImage
+if [ -x "$appimage" ]; then
+  putgd() { "$appimage" "$@"; }
+  cli() { "$appimage" --cli "$@"; }
+elif command -v putgd >/dev/null; then
+  putgd() { command putgd "$@"; }
+  cli() { putgd-cli "$@"; }
+else
+  echo "no put.gd" > "$ready"; exit
+fi
+
 putgd --background &
-for _ in $(seq 100); do
-  revision=$(putgd-cli settings.get | grep -o '"observedRevision":"[^"]*"' | cut -d'"' -f4)
+for _ in $(seq 150); do
+  revision=$(cli settings.get | grep -o '"observedRevision":"[^"]*"' | cut -d'"' -f4)
   [ -n "$revision" ] && break
   sleep 0.2
 done
-putgd-cli settings.patch "{\"expectedRevision\":\"$revision\",\"patch\":{\"archive\":{\"keepUploads\":true}}}"
+# A new put.gd has no upload destination, and would ask where to put a capture.
+cli settings.patch "{\"expectedRevision\":\"$revision\",\"patch\":{\"archive\":{\"keepUploads\":true}}}"
+
+# GNOME loads the extension that an AppImage brings only at the next login. Log out once, as put.gd asks.
+for _ in $(seq 50); do
+  setup=$(cli desktop.setup | grep -o '"state":"[^"]*"' | cut -d'"' -f4)
+  case $setup in ready | not_applicable) break ;; esac
+  if [ "$setup" = login_required ] && [ ! -e ~/.cache/lab-logged-out ]; then
+    mkdir -p ~/.cache && touch ~/.cache/lab-logged-out
+    exec gnome-session-quit --logout --no-prompt
+  fi
+  sleep 0.2
+done
+echo "$(cli --version) setup=$setup" > "$ready"
 wait

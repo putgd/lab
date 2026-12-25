@@ -1,4 +1,20 @@
 #!/bin/sh
 # Kubernetes mounts the container's own control groups read-only, and systemd needs to write them.
 mount -o remount,rw /sys/fs/cgroup || exit 1
+
+# Install the put.gd that the pod mounts at /putgd, if any, before anybody is logged in.
+for package in /putgd/*; do
+  case $package in
+    *.rpm) # Its dependencies were downloaded into the image. A newer package may need more: then use the network.
+      dnf -y --offline install "$package" || dnf -y install "$package" || exit 1 ;;
+    *.AppImage)
+      install -D -o lab -g lab -m 755 "$package" /home/lab/.local/bin/putgd.AppImage || exit 1 ;;
+  esac
+done
+
+# A test writes here. systemd takes over the container's own output, so pass it on for "kubectl logs".
+touch /var/log/lab-test.log && chown lab /var/log/lab-test.log
+tail -n +1 -F /var/log/lab-test.log 2>/dev/null &
+
+export container=kubernetes # tells systemd that it may end with a test's exit code
 exec /sbin/init
