@@ -7,8 +7,11 @@ for package in /putgd/*; do
   case $package in
     *.rpm) # Its dependencies were downloaded into the image. A newer package may need more: then use the network.
       dnf -y --cacheonly install "$package" || dnf -y install "$package" || exit 1 ;;
-    *.deb) # Its dependencies and recommends were downloaded into the image. Use the network only if more are needed.
-      DEBIAN_FRONTEND=noninteractive apt-get -y --no-download install "$package" \
+    *.deb) # Its dependencies and recommends were downloaded into the image. apt-get --no-download fails on a
+           # local .deb ("Pathname to install is not absolute"), so disable HTTP/HTTPS methods instead and
+           # fall back to the network only when the package needs more than the image holds.
+      DEBIAN_FRONTEND=noninteractive apt-get -y \
+        -o Dir::Bin::Methods::http=/bin/false -o Dir::Bin::Methods::https=/bin/false install "$package" \
         || { DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y install "$package"; } \
         || exit 1 ;;
     *.AppImage)
