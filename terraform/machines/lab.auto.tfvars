@@ -17,6 +17,12 @@ machines = {
     disk       = "/dev/disk/by-path/pci-0000:01:00.0-nvme-1"
     update_day = "Fri"
   }
+  lab74 = {
+    role       = "agent"
+    ip         = "192.168.68.74"
+    disk       = "/dev/disk/by-path/pci-0000:00:17.0-ata-1"
+    update_day = "Thu"
+  }
 }
 
 # Cleared for erasing right now. Empty between installs; a stick made then erases nothing.
