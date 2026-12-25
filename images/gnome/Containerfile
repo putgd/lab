@@ -1,4 +1,4 @@
-# Fedora with a real GNOME login, no monitor, and put.gd. Its screen is on VNC port 5900, password "lab".
+# Fedora with a real GNOME login, no monitor, and put.gd. Its screen is on VNC port 5900. Nothing in it waits for a person.
 FROM registry.fedoraproject.org/fedora:45
 
 RUN dnf -y --setopt=install_weak_deps=False install \
@@ -8,16 +8,19 @@ RUN dnf -y --setopt=install_weak_deps=False install \
       glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils \
       pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer \
       gstreamer1-plugins-base gstreamer1-plugins-good openh264 gstreamer1-plugin-openh264 \
-      python3-gobject procps-ng iproute egl-utils \
+      python3-gobject procps-ng iproute egl-utils libsecret x11vnc \
     && dnf clean all
 
 COPY files/ /
 RUN useradd --create-home --uid 1000 lab \
+    && chmod -R go= /home/lab/.local \
     && dconf update \
     && systemctl set-default lab.target \
     && systemctl enable gnome-headless-session@lab.service \
-    && systemctl --global enable lab-vnc.service \
-    && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service gdm.service
+    && systemctl --global enable lab-vnc.service lab-vnc-share.service \
+    && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service gdm.service \
+         rtkit-daemon.service colord.service malcontent-timerd.timer malcontent-timerd.service \
+    && systemctl --global mask oo7-daemon.service
 
 # Last, because it changes most often.
 ARG PUTGD_VERSION

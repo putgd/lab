@@ -1,14 +1,14 @@
 [Unit]
-Description=Share the screen over VNC
+Description=GNOME's own VNC server, for one local client
 PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-# The password is no secret: the port is only open inside the cluster. GNOME insists on having one.
+# GNOME insists on a password. It is no secret: the next service passes the screen on without one.
 Environment=GNOME_REMOTE_DESKTOP_TEST_VNC_PASSWORD=lab
-ExecStart=/usr/libexec/gnome-remote-desktop-daemon --vnc-port 5900
-Restart=on-failure
-RestartSec=2
+ExecStart=/usr/libexec/gnome-remote-desktop-daemon --vnc-port 5901
+Restart=always
+RestartSec=1
 
 [Install]
 WantedBy=graphical-session.target

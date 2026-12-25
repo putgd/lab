@@ -4,7 +4,7 @@ view-only=false
 auth-method='password'
 
 [org/gnome/shell]
-enabled-extensions=['putgd@put.gd']
+enabled-extensions=['lab@put.gd', 'putgd@put.gd']
 welcome-dialog-last-shown-version='99'
 
 [org/gnome/desktop/session]
