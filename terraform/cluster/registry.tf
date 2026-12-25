@@ -3,7 +3,26 @@
 # Pods name images as localhost:30500/NAME: every machine answers on that port, and containerd
 # needs no extra settings for localhost.
 
+data "external" "desktop_pins" {
+  program = ["python3", "${path.module}/desktop-pins.py"]
+}
+
 locals {
+  desktop_images       = [for d in jsondecode(file("${path.module}/../../lab.json")).desktops : d.image]
+  desktop_repositories = distinct([for image in local.desktop_images : split(":", image)[0]])
+  desktop_pins = setunion(
+    toset(jsondecode(data.external.desktop_pins.result.images)),
+    toset([for d in var.desktops : d.image])
+  )
+  desktop_retention = [for repo in sort(local.desktop_repositories) : {
+    repositories = [repo]
+    keepTags = [
+      # The same repository can hold more than one desktop. Pin each tag independently.
+      { patterns = [for image in sort(tolist(local.desktop_pins)) : "^${split(":", image)[1]}$" if startswith(image, "${repo}:")] },
+      { patterns = [".*"], mostRecentlyPushedCount = 3 },
+      { patterns = [".*"], pushedWithin = "24h" },
+    ]
+  }]
   registry_port  = 30500
   registry_owner = { users = ["lab"], actions = ["read", "create", "update", "delete"] }
   registry_config = jsonencode({
@@ -15,11 +34,11 @@ locals {
       gcInterval    = "24h"
       retention = {
         delay = "24h"
-        policies = [
+        policies = concat(local.desktop_retention, [
           # Packages built from somebody's working folder go after a week without use.
           { repositories = ["dev/**"], keepTags = [{ patterns = [".*"], pushedWithin = "168h", pulledWithin = "168h" }] },
           { repositories = ["**"], keepTags = [{ patterns = [".*"] }] }, # everything else stays
-        ]
+        ])
       }
     }
     log = { level = "warn" }
@@ -57,6 +76,16 @@ resource "kubernetes_namespace_v1" "registry" {
 }
 
 resource "kubernetes_secret_v1" "registry" {
+  lifecycle {
+    precondition {
+      condition = length(local.desktop_images) > 0 && alltrue([
+        for image in local.desktop_images : can(regex("^[a-z0-9-]+:[0-9a-f]{12}$", image)) &&
+        fileexists("${path.module}/../../images/${split(":", image)[0]}/Containerfile") &&
+        contains(local.desktop_pins, image)
+      ])
+      error_message = "Each desktop must have a pinned build tag and a desktop Containerfile."
+    }
+  }
   metadata {
     name      = "registry"
     namespace = kubernetes_namespace_v1.registry.metadata[0].name
