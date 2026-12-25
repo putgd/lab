@@ -57,6 +57,7 @@ Terraform ──> one config per machine ──> USB image ──> k72 installs 
 terraform/
   state/       the private bucket that holds Terraform's state (exists)
   machines/    machine list, tokens, host keys, and the config each machine boots with (written)
+  secrets/     the secret in AWS that holds the test logins; its value is set in the AWS console
   cluster/     what runs on Kubernetes: the image registry, the wall and the desktops (part 2, started)
 usb/
   build.sh     runs the official CoreOS tool to make the image (written)
@@ -66,7 +67,7 @@ images/        desktops as container images, and the script that builds every im
 docs/
 ```
 
-Three separate Terraform folders, because the cluster can't be managed before it exists, and a mistake in one
+Separate Terraform folders, because the cluster can't be managed before it exists, and a mistake in one
 shouldn't be able to touch another.
 
 ### Terraform providers
@@ -242,14 +243,19 @@ because a new server has new certificates. That is the price of one server inste
     region by shortcut and recorded the screen in 1080p at 30 frames per second.
   - **GPU sharing.** Up to 8 containers per worker use its GPU at once, without being privileged.
 
+  - **Test logins.** They are one secret in AWS Secrets Manager, `putgd-lab/test-logins`. External Secrets copies the
+    fields a test asks for into the cluster, with an AWS key that can read that secret and nothing else. Only the
+    `desktops` namespace may ask. See [secrets.tf](../terraform/cluster/secrets.tf).
+
   Still to do: a Plasma image, other distributions, a job queue and k3s upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list.
   - **aurora-amd is next, as `lab71`.** It is in the machine list, and the stick in lab66 was written for it on
     2026-12-24. **aurora-amd is not cleared for erasing.** The stick erases it without asking, so don't start it
     from the stick before Patrick says yes.
-  - Not safe yet on aurora-amd: the `fg27-9027` and `ug27-9027` images have only one other copy (f44), and its
-    unpushed work and test folders are not archived. It also runs the nightly's Aurora row, and it has a saved
-    Proton test session.
+  - Checked on 2026-12-24: its unsaved code is old test copies for issues that are closed. The `fg27-9027` and
+    `ug27-9027` images are Fedora 44 and Ubuntu 26.04 desktops for the old VM tests; f44 has a copy of each. Patrick
+    doesn't need either kept there. `~/work/map-suite` was still in use that day, so look again first.
+  - Erasing it ends the nightly's Aurora row and its saved Proton test session.
   - Its network link runs at 100 Mbit. Its card offers gigabit and the other end offers only 10 and 100, so check
     the cable first, then the switch or router port.
   - It starts in UEFI mode with Secure Boot off. For a one-time boot entry, use partition 2 of the stick and

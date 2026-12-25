@@ -32,6 +32,19 @@ It builds on `lab66`, pushes to the lab's registry and prints the tag. Put the t
 
 More copies: `kubectl -n desktops scale deploy/gnome --replicas=5`. The next `terraform apply` sets it back to one.
 
+A test login: add an `ExternalSecret` that names the fields it needs. Only the `desktops` namespace may ask.
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: { name: s3-login, namespace: desktops }
+spec:
+  secretStoreRef: { kind: ClusterSecretStore, name: test-logins }
+  data:
+    - secretKey: accessKeyId
+      remoteRef: { key: putgd-lab/test-logins, property: aws.accessKeyId }
+```
+
 A command inside the desktop:
 
 ```sh

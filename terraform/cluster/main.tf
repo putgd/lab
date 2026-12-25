@@ -4,6 +4,14 @@ terraform {
   required_version = ">= 1.11"
 
   required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+    helm = {
+      source  = "hashicorp/helm"
+      version = "~> 3.0"
+    }
     kubernetes = {
       source  = "hashicorp/kubernetes"
       version = "~> 3.6"
@@ -30,6 +38,24 @@ terraform {
 provider "kubernetes" {
   config_path    = "~/.kube/config"
   config_context = "lab"
+}
+
+provider "helm" {
+  kubernetes = {
+    config_path    = "~/.kube/config"
+    config_context = "lab"
+  }
+}
+
+provider "aws" {
+  region = "us-east-2"
+
+  default_tags {
+    tags = {
+      project    = "putgd-lab"
+      managed-by = "terraform"
+    }
+  }
 }
 
 # The lab's own services run on the server, away from the test jobs on the workers.

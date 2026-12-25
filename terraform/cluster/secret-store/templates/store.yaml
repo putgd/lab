@@ -1,0 +1,15 @@
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: test-logins
+spec:
+  conditions:
+    - namespaces: [desktops]
+  provider:
+    aws:
+      service: SecretsManager
+      region: us-east-2
+      auth:
+        secretRef:
+          accessKeyIDSecretRef: { name: aws-key, key: id, namespace: {{ .Release.Namespace }} }
+          secretAccessKeySecretRef: { name: aws-key, key: secret, namespace: {{ .Release.Namespace }} }
