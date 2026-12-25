@@ -66,9 +66,7 @@ def captured(action):
     """The size of the picture that the newest finished capture of this kind saved."""
     for operation in cli('operation.recent')['operations']:
         if operation['action'] == action and operation.get('state') == 'completed':
-            name = operation['items'][0]['artifact']['name']
-            for picture in (HOME / 'Documents/put.gd').rglob(name):
-                return struct.unpack('>II', picture.read_bytes()[16:24])
+            return struct.unpack('>II', pathlib.Path(operation['items'][0]['local']['path']).read_bytes()[16:24])
 
 
 print('put.gd', subprocess.run([*CLI, '--version'], capture_output=True, text=True).stdout.strip(), flush=True)
