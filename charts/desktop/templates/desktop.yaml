@@ -1,0 +1,70 @@
+{{- $labels := dict "app" .Release.Name }}
+{{- if .Values.test }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  run: {{ .Values.test | toJson }}
+---
+apiVersion: batch/v1
+kind: Job
+{{- else }}
+apiVersion: apps/v1
+kind: Deployment
+{{- end }}
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{ $labels | toJson }}
+spec:
+  {{- if .Values.test }}
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ mul .Values.minutes 60 }}
+  ttlSecondsAfterFinished: 86400
+  {{- else }}
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: {{ $labels | toJson }} }
+  {{- end }}
+  template:
+    metadata:
+      labels: {{ $labels | toJson }}
+      annotations: { lab.put.gd/name: {{ .Values.title | default .Release.Name | quote }} }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      {{- if .Values.test }}
+      restartPolicy: Never
+      {{- end }}
+      {{- with .Values.node }}
+      nodeSelector: { kubernetes.io/hostname: {{ . }} }
+      {{- end }}
+      containers:
+        - name: desktop
+          image: {{ .Values.registry }}/{{ required "image" .Values.image }}
+          ports: [{ name: vnc, containerPort: 5900 }]
+          resources:
+            requests: { cpu: "1", memory: 2Gi, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }
+            limits: { memory: 6Gi, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }
+          securityContext:
+            capabilities: { add: [SYS_ADMIN, SYS_NICE] } # systemd needs the first, GNOME Shell the second
+          readinessProbe: # the screen can be watched, and put.gd is installed and set up
+            exec: { command: [sh, -c, "ss -Hltn | grep -q :5900 && test -s /run/user/1000/lab-ready"] }
+            periodSeconds: 3
+          volumeMounts:
+            - { name: shm, mountPath: /dev/shm }
+            {{- if .Values.putgd }}
+            - { name: putgd, mountPath: /putgd }
+            {{- end }}
+            {{- if .Values.test }}
+            - { name: test, mountPath: /lab-test }
+            {{- end }}
+      volumes:
+        - { name: shm, emptyDir: { medium: Memory, sizeLimit: 1Gi } }
+        {{- with .Values.putgd }}
+        - { name: putgd, image: { reference: {{ printf "%s/%s" $.Values.registry . | quote }} } }
+        {{- end }}
+        {{- if .Values.test }}
+        - { name: test, configMap: { name: {{ .Release.Name }}, defaultMode: 0755 } }
+        {{- end }}

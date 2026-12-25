@@ -1,0 +1,7 @@
+title: ""       # its name on the wall
+image: ""       # the desktop, for example gnome:e92f6bffa122
+putgd: ""       # the put.gd to install, for example putgd:26.1224.11720-nightly-fedora45; empty for none
+test: ""        # a script to run once put.gd is ready. The pod then ends, and passes or fails with it.
+node: ""        # the machine to run on; empty for any worker
+minutes: 15     # how long a test may take
+registry: localhost:30500
