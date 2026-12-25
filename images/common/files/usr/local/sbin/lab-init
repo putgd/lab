@@ -33,7 +33,7 @@ if [ -f /putgd/nix-package ]; then
   fi
   out=$(cat /putgd/nix-package)
   nix --extra-experimental-features nix-command copy --no-check-sigs --from file:///putgd/nix-cache "$out" || exit 1
-  nix-env -p /nix/var/nix/profiles/default --option substituters "" -i "$out" || exit 1
+  nix-env -p /nix/var/nix/profiles/default --option sandbox false --option substituters "" -i "$out" || exit 1
 fi
 
 # A test writes here. systemd takes over the container's own output, so pass it on for "kubectl logs".

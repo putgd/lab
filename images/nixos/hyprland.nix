@@ -105,15 +105,6 @@ in
     '';
   };
 
-  # Wait until Waybar owns the StatusNotifier tray host so put.gd starts quietly in the bar instead of opening Settings.
-  systemd.user.units."app-putgd\\x2dlab@autostart.service" = {
-    overrideStrategy = "asDropin";
-    text = ''
-      [Service]
-      ExecStartPre=${pkgs.coreutils}/bin/timeout 20 ${pkgs.bash}/bin/sh -c 'until ${pkgs.systemd}/bin/busctl --user status org.kde.StatusNotifierWatcher >/dev/null 2>&1; do sleep 0.1; done'
-    '';
-  };
-
   # Ensure PipeWire's PulseAudio sink and Hyprland's polkit agent are active at login.
   systemd.user.services.pipewire-pulse.wantedBy = [ "graphical-session.target" ];
   systemd.user.units."hyprpolkitagent.service" = {

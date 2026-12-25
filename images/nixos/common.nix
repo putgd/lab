@@ -122,11 +122,12 @@ in
   systemd.targets.hibernate.enable = false;
   systemd.targets.hybrid-sleep.enable = false;
 
-  # AppImage support (matching put.gd's tools/lab/nixos66/target/appimage.nix) plus GI/GStreamer paths.
+  # AppImage support (matching put.gd's tools/lab/nixos66/target/appimage.nix) plus GI/GStreamer/VA-API paths.
   environment.sessionVariables = {
     XKB_CONFIG_ROOT = "${pkgs.xkeyboard-config}/share/X11/xkb";
     GI_TYPELIB_PATH = giTypelibPath;
     GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
+    LIBVA_DRIVERS_PATH = "/run/opengl-driver/lib/dri";
   };
   programs.nix-ld = {
     enable = true;
@@ -140,6 +141,7 @@ in
   };
 
   nix.settings = {
+    sandbox = false;
     experimental-features = [ "nix-command" "flakes" ];
     substituters = [ "https://cache.nixos.org" "https://putgd.cachix.org" ];
     trusted-public-keys = [
@@ -178,6 +180,16 @@ in
     Environment=PATH=/home/lab/.local/bin:/home/lab/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/run/wrappers/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin PYTHONUNBUFFERED=1
   '';
   environment.etc."xdg/autostart/putgd-lab.desktop".source = ./common/etc/xdg/autostart/putgd-lab.desktop;
+
+  # Wait until the desktop owns the StatusNotifier tray host so put.gd starts quietly in the tray
+  # instead of opening its Settings window on startup.
+  systemd.user.units."app-putgd\\x2dlab@autostart.service" = {
+    overrideStrategy = "asDropin";
+    text = ''
+      [Service]
+      ExecStartPre=${pkgs.coreutils}/bin/timeout 20 ${pkgs.bash}/bin/sh -c 'until ${pkgs.systemd}/bin/busctl --user status org.kde.StatusNotifierWatcher >/dev/null 2>&1; do sleep 0.1; done'
+    '';
+  };
 
   # Disable/mask services that don't apply in a container.
   systemd.oomd.enable = false;
