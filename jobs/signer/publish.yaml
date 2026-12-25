@@ -1,0 +1,130 @@
+# Inert until the publisher has a dedicated node, the existing state, and its nightly credentials.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: package-signer
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: no-inbound, namespace: package-signer}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: repository-state, namespace: package-signer}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 80Gi}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: publish-packages, namespace: package-signer}
+spec:
+  suspend: true
+  schedule: "*/10 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 7200
+      template:
+        spec:
+          nodeSelector: {lab.put.gd/signer: dedicated}
+          tolerations:
+          - {key: lab.put.gd/signer, operator: Equal, value: dedicated, effect: NoSchedule}
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          terminationGracePeriodSeconds: 120
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+          - name: publisher
+            image: localhost:30500/signer@sha256:6c01ff82d71a478a600c5333bb8e1a2503f49e0bcb48e9e428617173ca0e1358
+            command: [/bin/bash, -ec]
+            args:
+            - |
+              set -o pipefail
+              umask 077
+              ulimit -c 0
+              test -f /state/.cutover-approved
+              test -s /state/workspaces/live/nightly/current/published.json
+              test -s /state/workspaces/live/stable/current/published.json
+              test -d /state/published
+              test -d /state/receipts
+              install -m 0700 -d "$GNUPGHOME" /tmp/rpm
+              printf '%%_dbpath /tmp/rpm\n%%_tmppath /tmp\n' > "$HOME/.rpmmacros"
+              gpg --batch --quiet --import /input/nightly.gpg >/dev/null 2>&1
+              # Require exactly the installed nightly primary key, and no other private keys.
+              public=$(gpg --batch --with-colons --show-keys packaging/linux/repo/keys/putgd-nightly.asc 2>/dev/null |
+                awk -F: '$1=="fpr" {print $10; exit}')
+              actual=$(gpg --batch --with-colons --list-secret-keys 2>/dev/null |
+                awk -F: '$1=="sec"{primary=1} $1=="fpr" && primary{print $10;primary=0}')
+              test -n "$public" && test "$public" = "$actual"
+              python3 -I - <<'PY'
+              import json, pathlib
+              settings = json.loads(pathlib.Path('/input/signer.json').read_text())
+              settings.update(state='/state', gnupghome='/home/signer/gnupg',
+                              minisign_key='/input/nightly.key', keys='/opt/signer/packaging/linux/repo/keys')
+              pathlib.Path('/home/signer/signer.json').write_text(json.dumps(settings))
+              PY
+              exec python3 -I tools/releases/pkgrepo.py --config /home/signer/signer.json run
+            env:
+            - {name: GNUPGHOME, value: /home/signer/gnupg}
+            - {name: AWS_CONFIG_FILE, value: /input/aws-config}
+            - {name: AWS_SHARED_CREDENTIALS_FILE, value: /input/aws-credentials}
+            - {name: AWS_SDK_LOAD_CONFIG, value: "1"}
+            - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
+            resources:
+              requests: {cpu: "1", memory: 1Gi}
+              limits: {cpu: "4", memory: 6Gi}
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: {drop: [ALL]}
+            volumeMounts:
+            - {name: state, mountPath: /state}
+            - {name: credentials, mountPath: /input, readOnly: true}
+            - {name: home, mountPath: /home/signer}
+            - {name: temporary, mountPath: /tmp}
+            - {name: scratch, mountPath: /var/tmp}
+          volumes:
+          - name: state
+            persistentVolumeClaim: {claimName: repository-state}
+          - name: credentials
+            secret:
+              secretName: nightly-signing
+              defaultMode: 288
+              items:
+              - {key: nightly.gpg, path: nightly.gpg}
+              - {key: nightly.key, path: nightly.key}
+              - {key: signer.json, path: signer.json}
+              - {key: aws-config, path: aws-config}
+              - {key: aws-credentials, path: aws-credentials}
+          - name: home
+            emptyDir: {medium: Memory, sizeLimit: 128Mi}
+          - name: temporary
+            emptyDir: {sizeLimit: 8Gi}
+          - name: scratch
+            emptyDir: {sizeLimit: 4Gi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: offline-handoff, namespace: package-signer}
+spec:
+  podSelector:
+    matchLabels: {app: stable-handoff}
+  policyTypes: [Egress]
