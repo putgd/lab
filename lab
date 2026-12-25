@@ -268,6 +268,8 @@ def checks(source, desktop, version, recipes, package, node, minutes):
     if not passed and all(r['result'] == 'passed' for r in results):   # it ended before its last check, or could not start
         results.append({'recipe': recipes, 'result': 'couldnt-run', 'seconds': 0, 'reason': tail(folder / 'log.txt', 5)})
     say(desktop, f'{sum(r["result"] == "passed" for r in results)} of {len(results)} passed, all of it is in {folder}')
+    for result in results:
+        result['folder'] = str(folder)
     return results
 
 

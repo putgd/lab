@@ -21,6 +21,16 @@
     "nixos-plasma": { "image": "nixos:42f5631e73dc", "package": "nix" },
     "nixos-hyprland": { "image": "nixos:2563d7b2e084", "package": "nix", "checks": "nixos-hyprland-wayland" }
   },
+  "nightly": [
+    ["ubuntu", "ubuntu26.04"],
+    ["kubuntu", "ubuntu26.04"],
+    ["mint", "ubuntu24.04"],
+    ["gnome44", "fedora44"],
+    ["budgie", "fedora45"],
+    ["aurora", "appimage"],
+    ["omarchy", "appimage"],
+    ["nixos-hyprland", "appimage"]
+  ],
   "packages": {
     "fedora44": {
       "format": "RPM",

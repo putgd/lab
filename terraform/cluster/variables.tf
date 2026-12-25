@@ -14,6 +14,11 @@ variable "wall_version" {
   type        = string
 }
 
+variable "nightly_version" {
+  description = "The image tag that images/build.sh printed for nightly."
+  type        = string
+}
+
 variable "desktops" {
   description = "The desktops that are always on the wall."
   type = map(object({

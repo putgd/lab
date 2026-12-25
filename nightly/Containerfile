@@ -1,0 +1,6 @@
+# The tools of the nightly. The lab's and put.gd's own files are fetched at every start, so they are always the newest.
+FROM docker.io/library/alpine:3.23
+RUN apk add --no-cache bash crane git github-cli helm jq kubectl python3 && adduser -D -u 1000 lab
+COPY start.sh /start.sh
+USER lab
+CMD ["/start.sh"]

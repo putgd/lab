@@ -88,12 +88,8 @@ resource "kubernetes_secret_v1" "agent" {
   type = "kubernetes.io/service-account-token"
 }
 
-# Written on the computer that runs Terraform. The lab command reads it.
-resource "local_sensitive_file" "agent" {
-  filename             = pathexpand("~/.kube/lab-agent")
-  file_permission      = "0600"
-  directory_permission = "0700"
-  content = yamlencode({
+locals {
+  agent_kubeconfig = yamlencode({
     apiVersion      = "v1"
     kind            = "Config"
     current-context = "lab-agent"
@@ -107,6 +103,14 @@ resource "local_sensitive_file" "agent" {
     users    = [{ name = "agent", user = { token = kubernetes_secret_v1.agent.data["token"] } }]
     contexts = [{ name = "lab-agent", context = { cluster = "lab", user = "agent", namespace = "runs" } }]
   })
+}
+
+# Written on the computer that runs Terraform. The lab command reads it. The nightly has it too: see nightly.tf.
+resource "local_sensitive_file" "agent" {
+  filename             = pathexpand("~/.kube/lab-agent")
+  file_permission      = "0600"
+  directory_permission = "0700"
+  content              = local.agent_kubeconfig
 }
 
 # A pod here may not reach the machine it runs on.

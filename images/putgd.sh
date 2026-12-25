@@ -20,6 +20,17 @@ if [[ $what =~ ^[0-9a-f]{40}$ ]]; then
   [ -n "$run" ] || { echo "GitHub has no finished packages for $what." >&2; exit 1; }
 fi
 
+# push_folder DIR NAME:TAG   makes an image of the files in DIR/package
+push_folder() {
+  if command -v crane >/dev/null; then # in the nightly, which has no way to a worker
+    tar -czf "$1/layer.tar.gz" -C "$1/package" .
+    crane append --insecure -f "$1/layer.tar.gz" -t "192.168.68.72:30500/$2"
+  else
+    printf 'FROM scratch\nCOPY package/ /\n' > "$1/Containerfile"
+    tar -c -C "$1" Containerfile package | build_and_push "$2"
+  fi
+}
+
 one() {
   local format=$1 dir artifact pattern files
   dir=$(mktemp -d "$PWD/build/putgd.XXXXXX")
@@ -62,14 +73,12 @@ EOF
     [ -n "$found" ] || { echo "GitHub has no catalog for $what." >&2; exit 1; }
     [ "$(jq -r '"\(.build.gitCommit) \(.build.dirty)"' "$dir/package/manifest.json")" = "$commit false" ] ||
       { echo "The catalog is of another build." >&2; exit 1; }
-    printf 'FROM scratch\nCOPY package/ /\n' > "$dir/Containerfile"
-    tar -c -C "$dir" Containerfile package | build_and_push "putgd:$what-$format" >&2
+    push_folder "$dir" "putgd:$what-$format" >&2
     find "$dir" -depth -delete
     echo "putgd:$what-$format"
     return
   fi
   mkdir "$dir/package"
-  printf 'FROM scratch\nCOPY package/ /\n' > "$dir/Containerfile"
   case $format in
     appimage) artifact=release-appimage pattern="*.AppImage" ;;
     *) artifact=release-native-$format pattern="*$format*" ;;
@@ -83,7 +92,7 @@ EOF
   files=$(find "$dir/all" -type f \( -name '*.AppImage' -o -name '*.rpm' -o -name '*.deb' -o -name '*.pkg.tar.zst' \))
   [ "$(wc -l <<< "$files")" = 1 ] && [ -n "$files" ] || { echo "$format: expected one package, got: $files" >&2; exit 1; }
   mv "$files" "$dir/package/"
-  tar -c -C "$dir" Containerfile package | build_and_push "putgd:$what-$format" >&2
+  push_folder "$dir" "putgd:$what-$format" >&2
   find "$dir" -depth -delete
   echo "putgd:$what-$format"
 }
