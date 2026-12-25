@@ -86,7 +86,7 @@ resource "kubernetes_config_map_v1" "providers" {
     name      = "runner"
     namespace = kubernetes_namespace_v1.providers.metadata[0].name
   }
-  data = { for name in ["prepare", "start", "run"] : name => file("${path.module}/../../nightly/providers/${name}") }
+  data = { for name in ["prepare", "start", "run", "drives.py", "recipient.py"] : name => file("${path.module}/../../nightly/providers/${name}") }
 }
 
 # The tests keep their own History for recovery, never the drive sessions or each other's logins.

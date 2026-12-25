@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ulimit -c 0
-printf '%s\n' "$1" "$2" >/etc/lab/nightly
+printf '%s\n' "$1" "$2" "$3" >/etc/lab/nightly
 if [ "$1" = stores ]; then
   install -d -m 0700 -o lab -g lab /dev/shm/stores
   install -m 0400 -o lab -g lab /stores/s3 /stores/restricted /stores/r2 /dev/shm/stores/

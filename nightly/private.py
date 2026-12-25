@@ -5,6 +5,7 @@ import re
 import ssl
 import subprocess
 import time
+import urllib.error
 import urllib.request
 import sys
 
@@ -13,9 +14,28 @@ NS = 'nightly-providers'
 LANES = {'stores': ('s3', 'r2'), 'imgur': ('imgur',), 'drives': ('proton-drive', 'google-drive', 'dropbox')}
 
 
-def pod(version, lane='drives', enroll=False):
+def transfer(action):
+    if action not in ('initialize', 'checkout', 'return'):
+        raise ValueError('Unknown transfer')
+    mounts = [dict(name='sessions', mountPath='/sessions'),
+              dict(name='transfer', mountPath='/runner', readOnly=True),
+              dict(name='access', mountPath='/access', readOnly=True)]
+    helper = dict(name='transfer', image='localhost:30500/session-store:54c6874a2124', args=[action],
+                  volumeMounts=mounts, securityContext=dict(allowPrivilegeEscalation=False,
+                  capabilities=dict(drop=['ALL'], add=['CHOWN', 'DAC_OVERRIDE'])))
+    volumes = [dict(name='sessions', persistentVolumeClaim=dict(claimName='sessions')),
+               dict(name='transfer', configMap=dict(name='transfer')),
+               dict(name='access', secret=dict(secretName='drive-access', defaultMode=0o400))]
+    return dict(apiVersion='v1', kind='Pod', metadata=dict(name='providers', namespace=NS, labels={'mode': action}),
+                spec=dict(automountServiceAccountToken=False, enableServiceLinks=False, restartPolicy='Never',
+                          activeDeadlineSeconds=180, volumes=volumes, containers=[helper]))
+
+
+def pod(version, lane='drives', enroll=False, commit=None):
     if lane not in LANES or (enroll and lane != 'drives'):
         raise ValueError('Unknown provider group')
+    if not enroll and not re.fullmatch('[a-f0-9]{40}', commit or ''):
+        raise ValueError('Expected a verified build')
     name = 'providers' if lane == 'drives' else lane
     if not re.fullmatch(r'\d+\.\d+\.\d+-nightly', version):
         raise ValueError('Expected a nightly version')
@@ -40,11 +60,16 @@ def pod(version, lane='drives', enroll=False):
         mounts.append(dict(name='stores', mountPath='/stores', readOnly=True))
     init = dict(name='prepare', image=image, command=['/lab-test/prepare'],
                 volumeMounts=[runner, dict(name='sessions', mountPath='/sessions')])
-    desktop = dict(name='desktop', image=image, command=['/lab-test/start', 'enroll' if enroll else lane, version],
+    desktop = dict(name='desktop', image=image, command=['/lab-test/start', 'enroll' if enroll else lane, version, commit or 'enroll'],
                    securityContext=dict(capabilities=dict(add=['SYS_ADMIN', 'SYS_NICE', 'IPC_OWNER'])),
                    volumeMounts=mounts, terminationMessagePath='/verdict',
                    resources=dict(requests={'cpu': '1', 'memory': '2Gi'},
                                   limits={'memory': '6Gi', 'lab.put.gd/gpu': 1, 'lab.put.gd/fuse': 1}))
+    init_containers = [init]
+    if lane == 'drives':
+        checkout = transfer('checkout')['spec']
+        volumes.extend(checkout['volumes'][1:])
+        init_containers.insert(0, checkout['containers'][0])
     if enroll:
         desktop['ports'] = [dict(name='vnc', containerPort=5900)]
     return dict(apiVersion='v1', kind='Pod', metadata=dict(name=name, namespace=NS,
@@ -52,7 +77,7 @@ def pod(version, lane='drives', enroll=False):
                 labels={'mode': 'enroll' if enroll else 'check'}),
                 spec=dict(automountServiceAccountToken=False, enableServiceLinks=False, restartPolicy='Never',
                           activeDeadlineSeconds=7200 if enroll else 2400, terminationGracePeriodSeconds=45,
-                          volumes=volumes, initContainers=[init], containers=[desktop]))
+                          volumes=volumes, initContainers=init_containers, containers=[desktop]))
 
 
 STATUS = {
@@ -80,35 +105,57 @@ def api(method, suffix='', body=None):
         return json.load(response)
 
 
+def execute(manifest):
+    """Return only a successfully finished container. Leave failed checkouts for recovery."""
+    created = api('POST', body=manifest)
+    uid = created['metadata']['uid']
+    path = '/' + created['metadata']['name']
+    until = time.monotonic() + manifest['spec']['activeDeadlineSeconds'] + 180
+    while time.monotonic() < until:
+        current = api('GET', path)
+        if current['metadata']['uid'] != uid:
+            raise ValueError('Owner changed')
+        status = current.get('status', {})
+        if status.get('phase') == 'Failed':
+            raise ValueError('Private pod failed')
+        if status.get('phase') == 'Succeeded':
+            done = status['containerStatuses'][0]['state']['terminated']
+            if done['exitCode']:
+                raise ValueError('Private container failed')
+            api('DELETE', path, dict(preconditions=dict(uid=uid)))
+            for _ in range(60):
+                try:
+                    api('GET', path)
+                except urllib.error.HTTPError as error:
+                    if error.code == 404:
+                        return done
+                    raise
+                time.sleep(1)
+            raise ValueError('Private pod did not retire')
+        time.sleep(3)
+    raise TimeoutError()
+
+
 def run(version, lane, commit):
-    """A single named pod excludes sign-in and other runs. Never replace or stop a different owner."""
+    """Only the matching desktop can release the loan. Write back before accepting any pass."""
     unavailable = dict.fromkeys(LANES[lane], 'unavailable')
+    if not commit:
+        return unavailable
     try:
-        created = api('POST', body=pod(version, lane))
-        uid = created['metadata']['uid']
-        path = '/' + created['metadata']['name']
-        until = time.monotonic() + 2600
-        while time.monotonic() < until:
-            current = api('GET', path)
-            if current['metadata']['uid'] != uid:
-                return unavailable
-            status = current['status']
-            if status['phase'] in ('Succeeded', 'Failed'):
-                api('DELETE', path, dict(preconditions=dict(uid=uid)))
-                if status['phase'] != 'Succeeded':
-                    return unavailable
-                done = status['containerStatuses'][0]['state']['terminated']
-                result = json.loads(done['message'])
-                if done['exitCode'] or not commit or result['build'] != commit:
-                    return unavailable
-                return {key: value if value in STATUS else 'unavailable' for key in LANES[lane]
-                        for value in [result['checks'].get(key)]}
-            time.sleep(3)
+        done = execute(pod(version, lane, commit=commit))
+        if lane == 'drives':
+            execute(transfer('return'))
+        result = json.loads(done['message'])
+        if result['build'] != commit or set(result['checks']) != set(LANES[lane]):
+            return unavailable
+        if any(code not in STATUS for code in result['checks'].values()):
+            return unavailable
+        return result['checks']
     except (KeyError, ValueError, TypeError, IndexError, OSError):
-        pass
-    return unavailable
+        return unavailable
 
 
 if __name__ == '__main__':
+    manifest = transfer('return') if sys.argv[1] == 'return' else pod(sys.argv[1], enroll=True)
     subprocess.run(['kubectl', '--context', 'lab', 'create', '-f', '-'],
-                   input=json.dumps(pod(sys.argv[1], enroll=True)), text=True, check=True)
+                   input=json.dumps(manifest), text=True, check=True)

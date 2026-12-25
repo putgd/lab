@@ -14,8 +14,9 @@ def summary(result, local, labels):
     release = result['release']
     if not re.fullmatch(r'v\d+\.\d+\.\d+-nightly', release):
         raise ValueError('Invalid release')
-    lines = ['> [!NOTE]', '> 🤖 **GPT-6.3 Astra responding on behalf of Patrick Hudson**', '',
-             f'### Container nightly · {release}', '', '| Desktop | ' + ' | '.join(labels[name] for name in local) + ' |',
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', result['date']):
+        raise ValueError('Invalid date')
+    lines = [f'Release: **{release}** · {result["date"]}', '', '### Kubernetes desktop checks', '', '| Desktop | ' + ' | '.join(labels[name] for name in local) + ' |',
              '| --- |' + ' --- |' * len(local)]
     for row in result['desktops']:
         if 'long_recording' in row['cells']:
@@ -35,11 +36,14 @@ def summary(result, local, labels):
         lines.append(f"- {MARK[result['providers'][provider]['status']]} {label}")
     lines += ['', '🟢 Passed · 🔴 Failed · ⚪ Not verified · ➖ Unsupported', '',
               'The recording checks use virtual displays. Provider checks use synthetic files.']
+    repeats = [row['desktop'] for row in result['desktops'] if any(c.get('attempts') for c in row['cells'].values())]
+    if repeats:
+        lines += ['', 'Retried on a fresh desktop: ' + ', '.join(repeats) + '.']
     return '\n'.join(lines) + '\n'
 
 
 def api(url, body=None):
-    request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+    request = urllib.request.Request(url, method='PATCH' if body else 'GET', headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
                                                    'Content-Type': 'application/json'},
                                      data=json.dumps({'body': body}).encode() if body else None)
     with urllib.request.urlopen(request, timeout=60) as reply:
@@ -51,19 +55,20 @@ def publish(folder, result, local, labels):
     (folder / 'report.md').write_text(body)
     if os.environ.get('NIGHTLY_PUBLISH') != 'yes' or (folder / 'published').exists():
         return
-    # Never publish a manual trial or a report for an older release after a restart.
-    if os.environ['NIGHTLY'] != '/results' or not result.get('scheduled'):
+    if os.environ.get('NIGHTLY') != '/results/cluster' or not result.get('scheduled'):
         raise ValueError('Only scheduled results can be published')
-    if api(ISSUE)['title'] != 'Nightly desktop results':
+    issue = api(ISSUE)
+    if issue['title'] != 'Nightly desktop results' or issue['state'] != 'open':
         raise ValueError('Unexpected reporting issue')
-    marker = '<!-- putgd-container-nightly-' + result['release'] + ' -->'
-    page = 1
-    while True:
-        comments = api(f"{ISSUE}/comments?since={result['date']}&per_page=100&page={page}")
-        if any(c.get('body', '').endswith(marker) for c in comments):
-            break
-        if len(comments) < 100:
-            api(ISSUE + '/comments', body + '\n' + marker)
-            break
-        page += 1
+    previous = re.search(r'Release: \*\*(v[0-9.]+-nightly)\*\*', issue['body'])
+
+    def number(tag):
+        return tuple(map(int, tag[1:].split('-')[0].split('.')))
+
+    if not previous or number(previous[1]) > number(result['release']):
+        raise ValueError('Refusing to overwrite a newer or unknown report')
+    if issue['body'].strip() != body.strip():
+        api(ISSUE, body)
+    if api(ISSUE)['body'].strip() != body.strip():
+        raise ValueError('Could not verify the public report')
     (folder / 'published').touch()

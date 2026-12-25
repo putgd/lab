@@ -151,19 +151,20 @@ def check(provider):
             return store(provider)
         if provider == 'imgur':
             return imgur()
-        return 'enroll'
+        from drives import destination
+        return destination(provider, call, setup, begin, wait)
     except Exception:
         return 'cleanup' if (RECOVERY / provider).exists() else 'setup'
 
 
 def main():
     os.umask(0o077)
-    lane, version = Path('/etc/lab/nightly').read_text().splitlines()
+    lane, version, commit = Path('/etc/lab/nightly').read_text().splitlines()
     if lane == 'enroll':
         wait(lambda: Path('/run/user/1000/enrollment-done').exists(), 7200)
         return
     build = call('diagnostics')['build']
-    require(build['dirty'] is False and build['version'] == version and re.fullmatch('[0-9a-f]{40}', build['gitCommit']))
+    require(build['dirty'] is False and build['version'] == version and build['gitCommit'] == commit)
     groups = {'stores': ('s3', 'r2'), 'imgur': ('imgur',), 'drives': ('proton-drive', 'google-drive', 'dropbox')}
     verdict = {'build': build['gitCommit'], 'checks': {}}
     for provider in groups[lane]:
