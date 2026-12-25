@@ -99,7 +99,6 @@ in
     enable = true;
     policies = firefoxPolicy.policies;
   };
-  environment.etc."firefox/policies/policies.json".source = ./common/etc/firefox/policies/policies.json;
 
   qt.enable = true;
   security.polkit.enable = true;
