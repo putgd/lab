@@ -1,4 +1,5 @@
-# The lab's image registry. Everyone on the network may pull; pushing needs a password.
+# The lab's image registry, with a web page on the same port. Everyone on the network may look and pull; pushing
+# needs a password.
 # Pods name images as localhost:30500/NAME: every machine answers on that port, and containerd
 # needs no extra settings for localhost.
 
@@ -22,6 +23,10 @@ locals {
       }
     }
     log = { level = "warn" }
+    extensions = { # its own web page, with the size, age and downloads of every image
+      search = { enable = true }
+      ui     = { enable = true }
+    }
     http = {
       address = "0.0.0.0"
       port    = "5000"
@@ -102,7 +107,7 @@ resource "kubernetes_deployment_v1" "registry" {
         }
         container {
           name  = "zot"
-          image = "ghcr.io/project-zot/zot-minimal:v2.1.24@sha256:a28ce4b659c680e367de58595122805028b6d73b5487fb48c7219b46f6a82430"
+          image = "ghcr.io/project-zot/zot:v2.1.24@sha256:d8e106547699efc16c0267d7ff29efd7b17d93ecfc8c3b4d76437c2a690d9030"
           args  = ["serve", "/etc/zot/config.json"]
           port {
             name           = "http"

@@ -33,8 +33,9 @@ git commit images/gnome                                        # only committed 
 images/build.sh images/gnome PUTGD_VERSION=26.1224.11720-nightly
 ```
 
-It builds on `lab66`, pushes to the lab's registry and prints the tag. `PUTGD_VERSION` only decides which dependencies
-are downloaded into the image in advance. If a newer put.gd needs more, the desktop gets it from the network.
+It builds on `lab66`, pushes to [the lab's registry](http://192.168.68.72:30500) and prints the tag. `PUTGD_VERSION`
+only decides which dependencies are downloaded into the image in advance. If a newer put.gd needs more, the desktop gets
+it from the network.
 
 ## Use one
 
