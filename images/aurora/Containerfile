@@ -36,7 +36,7 @@ RUN set -e; \
     systemctl mask \
       plasmalogin.service plasma-setup.service \
       systemd-oomd.service systemd-resolved.service systemd-networkd.service \
-      rtkit-daemon.service colord.service auditd.service audit-rules.service \
+      rtkit-daemon.service colord.service bluetooth.service auditd.service audit-rules.service \
       bootloader-update.service tailscaled.service \
       aurora-groups.service rechunker-group-fix.service input-remapper.service \
       ublue-system-setup.service \
@@ -51,7 +51,7 @@ RUN set -e; \
       aurora-iwd-deprecation-notifier.timer aurora-iwd-deprecation-notifier.service; \
     systemctl --global mask \
       plasma-powerdevil.service plasma-restoresession.service plasma-startupsound.service \
-      ublue-user-setup.service \
+      ublue-user-setup.service 'app-input\x2dremapper\x2dautoload@autostart.service' \
       podman-auto-update.timer podman-auto-update.service grub-boot-success.timer \
       drkonqi-coredump-launcher.socket drkonqi-coredump-pickup.service \
       drkonqi-sentry-postman.path drkonqi-sentry-postman.timer \
