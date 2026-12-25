@@ -4,7 +4,7 @@ metadata:
   name: test-logins
 spec:
   conditions:
-    - namespaces: [desktops]
+    - namespaces: [desktops, nightly]
   provider:
     aws:
       service: SecretsManager

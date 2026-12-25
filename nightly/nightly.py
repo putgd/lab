@@ -29,7 +29,9 @@ from tools.lab import nightly_desktops as putgd  # noqa: E402
 
 
 def newest():
-    with urllib.request.urlopen(RELEASES + '?per_page=50', timeout=60) as reply:
+    headers = {'Authorization': f"Bearer {os.environ['GH_TOKEN']}"} if os.environ.get('GH_TOKEN') else {}
+    request = urllib.request.Request(RELEASES + '?per_page=50', headers=headers)
+    with urllib.request.urlopen(request, timeout=60) as reply:
         return putgd.select_release(json.load(reply))['tag_name'][1:]
 
 

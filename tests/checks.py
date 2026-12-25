@@ -68,11 +68,22 @@ if '-hyprland-' in settings['profile']:
     # A screen without a monitor has no pointer of its own: Hyprland draws it into the screen, and so into what put.gd captures.
     os.environ['HYPRLAND_INSTANCE_SIGNATURE'] = next(pathlib.Path('/run/user/1000/hypr').iterdir()).name
     subprocess.run(['hyprctl', 'eval', 'hl.config({cursor={invisible=true}})'], check=True)
+# labwc captures modal dialogs alone as 1x1; install the profile's window rules so the witness finds them at a known corner.
+subprocess.run([sys.executable, '-c',
+                'import inspect, json, subprocess, sys\n'
+                'from tools.lab import nightly_desktop_guest as guest\n'
+                'from tools.lab.surface_driver import profiles\n'
+                'rules = profiles.load_profile(sys.argv[1]).get("compositor", {}).get("window_rules", [])\n'
+                'if rules:\n'
+                '    script = guest.LABWC_RULES.replace("MERGE", inspect.getsource(guest.merge_labwc_rules))'
+                '.replace("RULES_JSON", repr(json.dumps(rules)))\n'
+                '    subprocess.run(["sh", "-e"], input=script, text=True, check=True)\n',
+                settings['profile']], cwd=REPO, check=True)
 subprocess.run([sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'], '--package', kind,
                 '--recipes', settings['recipes'], '--parked', '--in-a-row', '99'], cwd=REPO, stderr=subprocess.STDOUT)
 runs = list((SUITE / 'runs').glob('*/results.json'))
 results = json.loads(runs[0].read_text())['results'] if runs else []
 planned = len(json.loads((runs[0].parent / 'run.json').read_text())['recipes']) if runs else 0
 print('RESULTS ' + json.dumps([{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]), flush=True)
-wait('Someone to take the results', (HOME / 'results-taken').exists, 120)
+wait('Someone to take the results', (HOME / 'results-taken').exists, 300)
 sys.exit(0 if results and len(results) == planned and all(r['result'] == 'passed' for r in results) else 1)

@@ -251,8 +251,9 @@ def checks(source, desktop, version, recipes, package, node, minutes):
                             'settings': {'profile': config['checks'], 'recipes': recipes},
                             'title': f'{recipes} on {desktop}, {version}'})
     where = pod(name, desktop)
-    as_lab = [*KUBECTL, 'exec', '-i', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c']
-    run(*as_lab, 'mkdir ~/repo && tar -xz -C ~/repo && touch ~/repo-sent',
+    as_lab = [*KUBECTL, 'exec', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c']
+    run(*KUBECTL, 'exec', '-i', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c',
+        'mkdir ~/repo && tar -xz -C ~/repo && touch ~/repo-sent',
         input=run('git', '-C', source.root, 'archive', '--format=tar.gz', source.commit, *SOURCES, env=source.env))
     results = []
 
@@ -261,8 +262,17 @@ def checks(source, desktop, version, recipes, package, node, minutes):
             say(desktop, f'{match[1]}, {match[2]} s, {match[3] if match[1] != "passed" else match[3].split(":")[0]}'[:400])
         if line.startswith('RESULTS '):
             results.extend(json.loads(line[8:]))
-            archive = run(*as_lab, 'tar -cz -C ~/work/map-suite/runs . && touch ~/results-taken')
-            run('tar', '-xz', '-C', folder, input=archive)
+            # Stream out and unpack before signalling results-taken, so the container stays alive until the stream finishes.
+            with subprocess.Popen([*as_lab, 'tar -cz -C ~/work/map-suite/runs .'],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as sender:
+                extract = subprocess.run(['tar', '-xz', '-C', folder], stdin=sender.stdout, capture_output=True)
+                sender.stdout.close()
+                sender_err = sender.stderr.read().decode(errors='replace').strip()
+                if sender.wait():
+                    raise Failed(f'copying results from {desktop} failed: {sender_err}')
+                if extract.returncode:
+                    raise Failed(f'tar -xz -C {folder} ...: {extract.stderr.decode(errors="replace").strip()}')
+            run(*as_lab, 'touch ~/results-taken')
     passed = follow(name, folder / 'log.txt', step)
     remove(name)
     if not passed and all(r['result'] == 'passed' for r in results):   # it ended before its last check, or could not start

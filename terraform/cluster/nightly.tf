@@ -37,7 +37,7 @@ resource "kubernetes_cron_job_v1" "nightly" {
   }
   spec {
     schedule                      = "30 12 * * *" # UTC, after GitHub has published the release
-    suspend                       = true          # until it has the GitHub token for the picture catalog
+    suspend                       = true          # until put.gd's nightly branch carries the container changes
     concurrency_policy            = "Forbid"
     starting_deadline_seconds     = 3600
     successful_jobs_history_limit = 3
@@ -74,6 +74,15 @@ resource "kubernetes_cron_job_v1" "nightly" {
               env {
                 name  = "DOCKER_CONFIG"
                 value = "/secrets"
+              }
+              env {
+                name = "GH_TOKEN"
+                value_from {
+                  secret_key_ref {
+                    name = "github-token"
+                    key  = "token"
+                  }
+                }
               }
               resources {
                 requests = { cpu = "200m", memory = "256Mi" }

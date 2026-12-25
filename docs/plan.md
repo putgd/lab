@@ -258,7 +258,7 @@ because a new server has new certificates. That is the price of one server inste
 
   - **Test logins.** They are one secret in AWS Secrets Manager, `putgd-lab/test-logins`. External Secrets copies the
     fields a test asks for into the cluster, with an AWS key that can read that secret and nothing else. Only the
-    `desktops` namespace may ask. See [secrets.tf](../terraform/cluster/secrets.tf).
+    `desktops` and `nightly` namespaces may ask. See [secrets.tf](../terraform/cluster/secrets.tf).
 
   Still to do: starting tests by themselves for each new commit on nightly, put.gd's own desktop checks on these
   containers (part 4), and k3s upgrades.

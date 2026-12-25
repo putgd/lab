@@ -1,0 +1,17 @@
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: github-token
+  namespace: nightly
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: test-logins
+  target:
+    name: github-token
+  data:
+    - secretKey: token
+      remoteRef:
+        key: putgd-lab/test-logins
+        property: github.token

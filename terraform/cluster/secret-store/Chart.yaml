@@ -1,4 +1,4 @@
 apiVersion: v2
 name: secret-store
 description: Where External Secrets reads the lab's test logins, and which namespaces may ask for them
-version: 1.0.0
+version: 1.0.1
