@@ -1,0 +1,100 @@
+# Omarchy (Arch Linux, Hyprland) with a real login and no monitor. Its screen is on VNC port 5900.
+# Nothing in it waits for a person.
+# put.gd isn't in it: a pod mounts the package or AppImage it wants to test at /putgd, and lab-init installs it.
+#
+# Base image: docker.io/library/archlinux:latest (pinned by manifest index digest).
+# Packages come from Omarchy's own stable repository and pinned Arch mirror.
+FROM docker.io/library/archlinux@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334
+
+COPY omarchy/files/etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist
+COPY omarchy/files/etc/pacman.conf /etc/pacman.conf
+
+# Split installs into smaller layers so each blob uploads cleanly to the lab registry.
+# 1. Bootstrap Omarchy's signing key, sync base packages to Omarchy's pinned mirror, and install Omarchy itself.
+RUN set -e; \
+    sed -i '/^\[omarchy\]/a SigLevel = Optional TrustAll' /etc/pacman.conf; \
+    pacman-key --init; \
+    pacman-key --populate archlinux; \
+    pacman -Sy --noconfirm omarchy-keyring; \
+    pacman-key --populate omarchy; \
+    sed -i '/^SigLevel = Optional TrustAll$/d' /etc/pacman.conf; \
+    pacman -Syuu --noconfirm; \
+    pacman -S --noconfirm --needed \
+      systemd dbus-broker-units polkit sudo iproute2 procps-ng omarchy; \
+    rm -f /var/cache/pacman/pkg/*
+
+# 2. Omarchy desktop apps, headless parent compositor (kwin_wayland), VNC server and graphics drivers.
+RUN set -e; \
+    pacman -S --noconfirm --needed \
+      folio foot xdg-terminal-exec \
+      xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-utils \
+      pipewire-pulse pipewire-alsa gst-plugin-pipewire libpulse \
+      qt6-multimedia qt6-shadertools qt6-imageformats qtengine \
+      adwaita-cursors gnome-themes-extra noto-fonts noto-fonts-emoji woff2-font-awesome \
+      grim slurp wl-clipboard wayvnc kwin \
+      mesa mesa-utils libva-utils intel-media-driver fuse3; \
+    rm -f /var/cache/pacman/pkg/*
+
+# 3. Shared test tools (see images/README.md) and locale generation.
+RUN set -e; \
+    pacman -S --noconfirm --needed \
+      firefox ffmpeg gstreamer gst-plugins-base gst-plugins-good gst-plugin-gtk gst-plugin-va \
+      at-spi2-core python-atspi python-dbus python-gobject \
+      xclip zbar zxing-cpp tesseract-data-eng tesseract-data-deu tesseract-data-fra tesseract \
+      python-pillow python-pyqt6 python-cairo gtk3 gtk4 qtkeychain-qt6 \
+      xdotool xorg-xprop xorg-xwininfo xorg-xrandr glib2 libnotify libsecret; \
+    sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen; \
+    locale-gen; \
+    rm -f /var/cache/pacman/pkg/*
+
+COPY common/files/ /
+COPY omarchy/files/ /
+COPY kde/files/usr/local/bin/lab-vnc-check /usr/local/bin/lab-vnc-check
+
+RUN set -e; \
+    useradd --create-home --uid 1000 lab; \
+    runuser -u lab -- env HOME=/home/lab OMARCHY_PATH=/usr/share/omarchy OMARCHY_SETUP_CONTEXT=iso-chroot \
+      PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin omarchy-provision-user --first-install; \
+    runuser -u lab -- env HOME=/home/lab OMARCHY_PATH=/usr/share/omarchy \
+      PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin dbus-run-session -- sh -e -c ' \
+        bash "$OMARCHY_PATH/install/user/first-run/gnome-theme.sh"; \
+        bash "$OMARCHY_PATH/install/user/first-run/gtk-primary-paste.sh"; \
+        bash "$OMARCHY_PATH/install/user/first-run/gtk-window-buttons.sh"'; \
+    runuser -u lab -- env HOME=/home/lab OMARCHY_PATH=/usr/share/omarchy \
+      PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin omarchy-done mark first-run-user; \
+    runuser -u lab -- env HOME=/home/lab OMARCHY_PATH=/usr/share/omarchy \
+      PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin omarchy-toggle-idle stay-awake; \
+    install -o lab -g lab -m 644 /etc/skel/.config/hypr/monitors.lua /home/lab/.config/hypr/monitors.lua; \
+    runuser -u lab -- sh -e -c ' \
+      jq "(.bar.layout.right[] | select(.id == \"omarchy.tray\")).pinned = [\"putgd\"]" \
+        /home/lab/.config/omarchy/shell.json > /home/lab/.config/omarchy/shell.json.new && \
+      mv /home/lab/.config/omarchy/shell.json.new /home/lab/.config/omarchy/shell.json'; \
+    systemctl set-default lab.target; \
+    systemctl enable dbus-broker.service; \
+    systemctl add-wants lab.target lab-omarchy@lab.service; \
+    systemctl --global enable lab-vnc.service pipewire-pulse.service; \
+    systemctl mask --force \
+      greetd.service systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service bluetooth.service cups.service avahi-daemon.service \
+      NetworkManager.service docker.service \
+      omarchy-boot-confirm.service omarchy-boot-sync.service \
+      omarchy-provision-hardware.service omarchy-provision-owner.service omarchy-high-memory.service; \
+    systemctl --global mask --force \
+      omarchy-browser-prewarm.service omarchy-sleep-lock.service \
+      omarchy-boot-notify.service omarchy-migrate-notify.service \
+      omarchy-crash-watch.service omarchy-recover-internal-monitor.service \
+      bt-agent.service omarchy-clock-resync.timer omarchy-clock-resync.service \
+      'app-limine\x2dsnapper\x2dnotify@autostart.service' \
+      'app-limine\x2drestore\x2dnotify@autostart.service' \
+      'app-print\x2dapplet@autostart.service'
+
+# Download what put.gd's Arch package needs, but don't install it: an AppImage has to work without it.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    pkg=putgd-$PUTGD_VERSION-archlinux-x86_64.pkg.tar.zst; \
+    curl -fsSLO "$url/$pkg"; curl -fsSL "$url/SHA256SUMS" | grep " .*$pkg\$" | sha256sum -c; \
+    pacman -Uw --noconfirm "./$pkg"; rm "$pkg"
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]

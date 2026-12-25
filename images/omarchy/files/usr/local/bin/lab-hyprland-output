@@ -1,0 +1,7 @@
+#!/bin/sh
+# Replace the nested parent's WAYLAND-1 output with a single 1920x1080 headless output LAB.
+set -eu
+eval "$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|HYPRLAND_INSTANCE_SIGNATURE)=' | sed 's/^/export /')"
+hyprctl output create headless LAB
+hyprctl eval 'hl.monitor({ output = "LAB", mode = "1920x1080@60", position = "0x0", scale = 1 })'
+hyprctl output remove WAYLAND-1
