@@ -376,7 +376,8 @@ def check_two_screens():
                 subprocess.run(['xrandr', '--output', second, '--mode', '1280x800', '--right-of', primary], capture_output=True, timeout=10)
                 return 'current 3200 x 1080' in subprocess.check_output(['xrandr', '--query'], text=True, timeout=10)
             set_second(); time.sleep(1.5)
-            cleanup.append(lambda: subprocess.run(['xrandr', '--output', second, '--off'], capture_output=True))
+            cleanup.append(lambda: (subprocess.run(['xrandr', '--output', second, '--off'], capture_output=True),
+                                    wait_for(lambda: 'current 1920 x 1080' in subprocess.check_output(['xrandr', '--query'], text=True, timeout=10), 10)))
             if not wait_for(set_second, 10, 0.5):
                 return False, 'xrandr did not settle at 3200x1080'
             time.sleep(1.0)
@@ -411,6 +412,7 @@ def check_two_screens():
         for fn in reversed(cleanup):
             try: fn()
             except Exception: pass
+    time.sleep(1.0)
     if wait_for(lambda: s if (s := capture_desktop_size()) == (1920, 1080) else None, 15, 1) != (1920, 1080):
         return False, f'after removing second screen, expected 1920x1080, got {capture_desktop_size()}'
     return True, 'added 1280x800 -> 3200x1080, removed -> 1920x1080'
