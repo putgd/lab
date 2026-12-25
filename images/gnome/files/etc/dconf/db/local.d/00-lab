@@ -1,4 +1,5 @@
 [org/gnome/desktop/remote-desktop/vnc]
+port=uint16 5901
 enable=true
 view-only=false
 auth-method='password'
