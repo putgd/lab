@@ -13,6 +13,9 @@ else
   echo "no put.gd" > "$ready"; exit
 fi
 
+# Enable AT-SPI before put.gd starts so Qt exposes its windows and buttons to accessibility probes.
+busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true 2>/dev/null || true
+
 putgd --background &
 for _ in $(seq 150); do
   settings=$(cli settings.get)
