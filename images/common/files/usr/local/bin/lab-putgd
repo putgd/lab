@@ -36,5 +36,13 @@ for _ in $(seq 50); do
   fi
   sleep 0.2
 done
+
+# On a busy machine the desktop's own tray and notifications can come later than put.gd. A test needs them as well.
+for _ in $(seq 100); do
+  busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher \
+    IsStatusNotifierHostRegistered 2>/dev/null | grep -q true &&
+    busctl --user list --no-legend | grep -q '^org.freedesktop.Notifications ' && break
+  sleep 0.2
+done
 echo "$(cli --version) setup=$setup" > "$ready"
 wait
