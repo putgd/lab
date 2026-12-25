@@ -40,8 +40,8 @@ RUN set -e; \
     [ -n "$sum" ]; \
     printf '%s  %s\n' "$sum" "$tmp/$archive" | sha512sum -c; \
     tar -xf "$tmp/$archive" -C /usr/lib; \
-    ln -s /usr/lib/firefox/firefox /usr/local/bin/firefox; \
-    printf '[Desktop Entry]\nType=Application\nName=Firefox\nExec=/usr/local/bin/firefox %%u\nTerminal=false\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n' \
+    ln -s /usr/lib/firefox/firefox /usr/bin/firefox; \
+    printf '[Desktop Entry]\nType=Application\nName=Firefox\nExec=/usr/bin/firefox %%u\nTerminal=false\nCategories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n' \
       > /usr/share/applications/firefox.desktop
 
 COPY common/files/ /
