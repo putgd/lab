@@ -1,6 +1,0 @@
-[Unit]
-Description=Headless desktop
-Requires=basic.target
-Wants=dbus.service systemd-logind.service systemd-user-sessions.service gnome-headless-session@lab.service lab-test.service
-After=basic.target
-AllowIsolate=yes

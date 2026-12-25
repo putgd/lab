@@ -12,12 +12,13 @@ RUN dnf -y --setopt=install_weak_deps=False install \
       python3-gobject procps-ng iproute egl-utils libsecret x11vnc fuse3 \
     && dnf clean all
 
-COPY files/ /
+COPY common/files/ /
+COPY gnome/files/ /
 RUN useradd --create-home --uid 1000 lab \
     && chmod -R go= /home/lab/.local \
     && dconf update \
     && systemctl set-default lab.target \
-    && systemctl enable gnome-headless-session@lab.service \
+    && systemctl add-wants lab.target gnome-headless-session@lab.service \
     && systemctl --global enable lab-vnc.service lab-vnc-share.service \
     && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service gdm.service \
          rtkit-daemon.service colord.service malcontent-timerd.timer malcontent-timerd.service \
