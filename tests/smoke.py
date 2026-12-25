@@ -14,7 +14,7 @@ from gi.repository import Gio, GLib
 HOME = pathlib.Path.home()
 APPIMAGE = HOME / '.local/bin/putgd.AppImage'
 CLI = [str(APPIMAGE), '--cli'] if APPIMAGE.exists() else ['putgd-cli']
-CTRL, ALT, D, R, LEFT = 29, 56, 32, 19, 0x110  # Linux key and button codes
+CTRL, SHIFT, ALT, D, R, LEFT = 29, 42, 56, 32, 19, 0x110  # Linux key and button codes
 
 
 def cli(method, **params):
@@ -72,11 +72,11 @@ def captured(action):
 print('put.gd', subprocess.run([*CLI, '--version'], capture_output=True, text=True).stdout.strip(), flush=True)
 revision = cli('settings.get')['metadata']['observedRevision']
 cli('settings.patch', expectedRevision=revision, patch={'actions': {
-    'desktop': {'shortcut': 'Ctrl+Alt+D'}, 'region': {'shortcut': 'Ctrl+Alt+R'}}})
+    'desktop': {'shortcut': 'Ctrl+Alt+Shift+D'}, 'region': {'shortcut': 'Ctrl+Alt+R'}}})
 user = Input()
 time.sleep(1.5)  # GNOME takes over the new shortcuts
 
-user.chord(CTRL, ALT, D)
+user.chord(CTRL, SHIFT, ALT, D)
 size = until('whole screen by shortcut', lambda: captured('desktop'))
 if size != (1920, 1080):
     sys.exit(f'FAIL the screen is 1920x1080, the picture is {size}')
