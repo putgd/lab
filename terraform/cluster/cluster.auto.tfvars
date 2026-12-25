@@ -21,6 +21,11 @@ desktops = {
     image = "ubuntu:da8266047531"
     putgd = "putgd:26.1224.11720-nightly-ubuntu26.04"
   }
+  kubuntu-deb = {
+    title = "Kubuntu 26.04 (KDE Plasma), DEB"
+    image = "kubuntu:717a50a3c664"
+    putgd = "putgd:26.1224.11720-nightly-ubuntu26.04"
+  }
 }
 
 builders = {

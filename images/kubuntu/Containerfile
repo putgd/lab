@@ -1,0 +1,83 @@
+# Kubuntu 26.04 with a real KDE Plasma Wayland login and no monitor. Its screen is on VNC port 5900.
+# Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
+# at /putgd, and lab-init installs it.
+FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
+
+# Kubuntu's desktop packages, taken from kubuntu-desktop (26.04 has no kubuntu-desktop-minimal),
+# with kubuntu-settings-desktop active. Left out from kubuntu-desktop because they make no sense
+# in a container or would pop up dialogs:
+# - kernel, firmware, boot, display manager, disks, firewalls: sddm, plymouth-*, fwupd*, grub-*,
+#   memtest86+, cryptsetup*, partitionmanager, udisks2, upower, powerdevil, power-profiles-daemon,
+#   plasma-disks, plasma-firewall, plasma-thunderbolt, plasma-vault, kde-config-{plymouth,sddm,tablet}
+# - networking, wireless, Bluetooth, modems, VM/laptop hardware: network-manager*, avahi-daemon,
+#   bluedevil, bluez*, libspa-0.2-bluetooth, iio-sensor-proxy, inputattach, iw, laptop-detect,
+#   mobile-broadband-provider-info, modemmanager, pcmciautils, rfkill, spice-vdagent,
+#   switcheroo-control, usb-modeswitch, wpasupplicant, wvdial, alsa-base, alsa-utils
+# - printing and scanning: cups*, foomatic-*, ghostscript, hplip, openprinting-ppds,
+#   print-manager, printer-driver-*, skanpage
+# - installer, snap, update/release/welcome/driver/crash pop-ups: kubuntu-installer-prompt, snapd,
+#   plasma-discover*, plasma-distro-release-notifier, plasma-welcome, ubuntu-drivers-common,
+#   ubuntu-release-upgrader-qt, apport*, drkonqi, whoopsie, systemd-coredump, synaptic,
+#   kde-config-updates, kwalletmanager
+# - office, browser, games, media apps and indexing: firefox, libreoffice-*, elisa, haruna,
+#   neochat, okular*, gwenview, kmahjongg, kmines, kpat, ksudoku, remmina, kde-spectacle,
+#   kdeconnect, ark, kcalc, kcharselect, khelpcenter, ksystemlog, baloo6, plocate, orca
+RUN set -e; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+      systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session dbus-x11 polkitd \
+      policykit-desktop-privileges locales \
+      kubuntu-settings-desktop kubuntu-wallpapers plasma-workspace-wallpapers \
+      plasma-desktop plasma-workspace plasma-session-wayland kwin-wayland kwin-common kglobalacceld \
+      breeze breeze-gtk-theme kde-config-gtk-style frameworkintegration6 plasma-integration \
+      kde-style-oxygen-qt6 oxygen-sounds layer-shell-qt \
+      kactivitymanagerd kde-cli-tools kde-config-screenlocker kgamma kinfocenter kio6 kio-extras \
+      kio-fuse kmenuedit kscreen ksystemstats kwrited milou plasma-pa plasma-systemmonitor \
+      polkit-kde-agent-1 systemsettings \
+      qml6-module-org-kde-breeze qml6-module-org-kde-desktop qml6-module-org-kde-ksysguard \
+      qt6-translations-l10n libqt6svg6 kimageformat6-plugins \
+      dolphin konsole kate kdialog \
+      xdg-desktop-portal-kde xdg-desktop-portal-gtk xdg-user-dirs xdg-utils desktop-file-utils \
+      xkb-data xsettingsd x11-utils at-spi2-core libglib2.0-bin libnotify-bin \
+      fontconfig fonts-dejavu-core fonts-ubuntu fonts-ibm-plex fonts-noto-core \
+      fonts-noto-color-emoji fonts-liberation \
+      libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers vainfo \
+      pipewire wireplumber pipewire-pulse pipewire-bin gstreamer1.0-pipewire \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+      krfb x11vnc gnome-keyring libpam-gnome-keyring libsecret-tools \
+      libei1 python3-gi gir1.2-glib-2.0 procps iproute2 fuse3 curl ca-certificates; \
+    apt-get clean
+
+COPY common/files/ /
+COPY kde/files/ /
+COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
+COPY kubuntu/files/ /
+
+RUN set -e; \
+    userdel -r ubuntu; \
+    useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    chmod -R go= /home/lab/.local; \
+    locale-gen en_US.UTF-8; \
+    ln -sf /etc/locale.conf /etc/default/locale; \
+    systemctl set-default lab.target; \
+    systemctl add-wants lab.target lab-plasma@lab.service; \
+    systemctl --global enable lab-vnc.service lab-vnc-share.service; \
+    systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service colord.service packagekit.service tpm-udev.path tpm-udev.service; \
+    systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
+      plasma-startupsound.service oo7-daemon.service
+
+# Download what put.gd's package needs (including Recommends), but don't install it:
+# an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    rm /etc/apt/apt.conf.d/docker-clean; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    deb=putgd-$PUTGD_VERSION-ubuntu26.04-x86_64.deb; \
+    curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"; \
+    rm "$deb"
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]

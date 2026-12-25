@@ -3,7 +3,8 @@
   "desktops": {
     "gnome": { "image": "gnome:a7a0d9e7725c", "package": "fedora45" },
     "kde": { "image": "kde:734d71631182", "package": "fedora45" },
-    "ubuntu": { "image": "ubuntu:da8266047531", "package": "ubuntu26.04" }
+    "ubuntu": { "image": "ubuntu:da8266047531", "package": "ubuntu26.04" },
+    "kubuntu": { "image": "kubuntu:717a50a3c664", "package": "ubuntu26.04" }
   },
   "packages": {
     "fedora45": {
