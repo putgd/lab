@@ -68,6 +68,14 @@ td .p{display:block;color:var(--muted);font-size:11px;margin-top:2px;white-space
   .repo-meta{font-size:12px;gap:6px 12px}
   .repo-body{padding:10px 14px 14px}
   input[type=search]{width:100%}
+  .wrap{overflow-x:visible}
+  thead{display:none}
+  table,tbody,tr,td{display:block;width:100%}
+  tbody tr{padding:10px 0;border-bottom:1px solid var(--border)}
+  tbody tr:last-child{border-bottom:0}
+  td{padding:3px 0;border:0;white-space:normal;display:flex;justify-content:space-between;align-items:baseline;gap:12px;text-align:right}
+  td.tagcell{display:block;text-align:left;min-width:0;padding-bottom:6px}
+  td[data-label]::before{content:attr(data-label);color:var(--muted);text-align:left;flex:none}
 }
 </style></head><body><nav aria-label="Pages"><a href="/">Desktops</a><a href="/health">Health</a><a href="/cluster">Cluster</a><a href="/images" aria-current=page>Images</a></nav>
 <header class="top"><div><div class="eyebrow">PUT.GD LAB</div><h1>Images</h1><p>What is in the lab registry and how much each tag is really used.</p></div><p id="count" role="status">Loading…</p></header>
@@ -192,12 +200,12 @@ function draw(){
             :'–';
           return `<tr>`+
             `<td class="tagcell"><a class="taglink" href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.tag)}</a>${badges?`<div class="tags-badges">${badges}</div>`:''}</td>`+
-            `<td title="${esc(iso(t.pushedAt))}">${ago(t.pushedAt,s.now)}</td>`+
-            `<td class="num">${bytes(t.sizeBytes)}</td>`+
-            `<td class="num">${t.downloads}<span class="p" title="${esc(iso(t.lastPulledAt))}">${t.lastPulledAt?`last ${ago(t.lastPulledAt,s.now)}`:'never pulled'}</span></td>`+
-            `<td>${where}</td>`+
-            `<td class="num">${t.runs.h24.total} / ${t.runs.d7.total} / ${t.runs.d30.total}${runDetail}</td>`+
-            `<td>${last}</td>`+
+            `<td data-label="Pushed" title="${esc(iso(t.pushedAt))}">${ago(t.pushedAt,s.now)}</td>`+
+            `<td data-label="Tag size" class="num">${bytes(t.sizeBytes)}</td>`+
+            `<td data-label="Downloads" class="num"><span>${t.downloads}<span class="p" title="${esc(iso(t.lastPulledAt))}">${t.lastPulledAt?`last ${ago(t.lastPulledAt,s.now)}`:'never pulled'}</span></span></td>`+
+            `<td data-label="Where now"><span>${where}</span></td>`+
+            `<td data-label="Runs (24h/7d/30d)" class="num"><span>${t.runs.h24.total} / ${t.runs.d7.total} / ${t.runs.d30.total}${runDetail}</span></td>`+
+            `<td data-label="Last run"><span>${last}</span></td>`+
           `</tr>`;
         }).join('')
       }</tbody></table></div></div>`:'';
