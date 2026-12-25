@@ -23,7 +23,7 @@ desktops = {
   }
   kubuntu-deb = {
     title = "Kubuntu 26.04 (KDE Plasma), DEB"
-    image = "kubuntu:717a50a3c664"
+    image = "kubuntu:33eb3b105c45"
     putgd = "putgd:26.1224.11720-nightly-ubuntu26.04"
   }
   mint-deb = {
