@@ -13,7 +13,9 @@ APPIMAGE = HOME / '.local/bin/putgd.AppImage'
 CLI = [str(APPIMAGE), '--cli'] if APPIMAGE.exists() else ['putgd-cli']
 IS_X11 = os.environ.get('XDG_SESSION_TYPE') == 'x11'
 DESKTOPS = set(os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'))
-IS_KDE, IS_GNOME, IS_CINNAMON = 'KDE' in DESKTOPS, 'GNOME' in DESKTOPS, bool(DESKTOPS & {'X-Cinnamon', 'Cinnamon'})
+IS_KDE, IS_GNOME, IS_CINNAMON, IS_BUDGIE = (
+    'KDE' in DESKTOPS, 'GNOME' in DESKTOPS and 'Budgie' not in DESKTOPS,
+    bool(DESKTOPS & {'X-Cinnamon', 'Cinnamon'}), 'Budgie' in DESKTOPS)
 
 HW_ENCODERS = {'vah264lpenc', 'vah264enc', 'vaapih264enc'}
 # Distributions whose stock VA-API driver omits H.264 encoding for a GPU family:
@@ -418,6 +420,11 @@ def check_two_screens():
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             cleanup.append(lambda: stop_proc(gst))
             time.sleep(2.5)
+        elif IS_BUDGIE:
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-2', '--on', '--custom-mode', '1280x800', '--pos', '1920,0'],
+                           check=True, timeout=10)
+            cleanup.append(lambda: subprocess.run(['wlr-randr', '--output', 'HEADLESS-2', '--off'], capture_output=True, timeout=10))
+            time.sleep(1.5)
         else:
             return False, f'unsupported desktop for two screens: {DESKTOPS}'
         if wait_for(lambda: s if (s := capture_desktop_size()) == (3200, 1080) else None, 15, 1) != (3200, 1080):
@@ -501,6 +508,8 @@ def check_relogin():
                            check=True, capture_output=True, timeout=15)
         elif IS_CINNAMON:
             subprocess.run(['cinnamon-session-quit', '--logout', '--no-prompt'], check=True, timeout=15)
+        elif IS_BUDGIE:
+            subprocess.run(['budgie-session-quit', '--logout', '--no-prompt'], check=True, timeout=15)
         else:
             return False, f'unknown logout command for {DESKTOPS}'
         if not wait_for(lambda: not (putgd_pids() & before), 30, 0.5):
