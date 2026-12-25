@@ -35,34 +35,38 @@ in
   ];
 
   # Headless Plasma 6 session for lab on lab.target.
-  systemd.services.lab-plasma = {
-    description = "Headless KDE Plasma Wayland session for lab";
-    after = [ "systemd-user-sessions.service" "dbus.service" ];
+  # Use systemd.units directly so NixOS doesn't inject a stripped PATH over pam_env's /etc/pam/environment.
+  systemd.units."lab-plasma.service" = {
     wantedBy = [ "lab.target" ];
-    serviceConfig = {
-      User = "lab";
-      PAMName = "lab-session";
-      Environment = [
-        "XDG_SESSION_TYPE=wayland"
-        "XDG_SESSION_CLASS=user"
-        "XDG_SESSION_DESKTOP=KDE"
-        "XDG_CURRENT_DESKTOP=KDE"
-        "DESKTOP_SESSION=plasma"
-        "USER=lab"
-      ];
-      ExecStart = "${pkgs.kdePackages.plasma-workspace}/bin/startplasma-wayland";
-      Restart = "always";
-      RestartSec = 1;
-    };
+    text = ''
+      [Unit]
+      Description=Headless KDE Plasma Wayland session for lab
+      After=systemd-user-sessions.service dbus.service
+
+      [Service]
+      User=lab
+      PAMName=lab-session
+      Environment=XDG_SESSION_TYPE=wayland
+      Environment=XDG_SESSION_CLASS=user
+      Environment=XDG_SESSION_DESKTOP=KDE
+      Environment=XDG_CURRENT_DESKTOP=KDE
+      Environment=DESKTOP_SESSION=plasma
+      Environment=USER=lab
+      ExecStart=${pkgs.kdePackages.plasma-workspace}/bin/startplasma-wayland
+      Restart=always
+      RestartSec=1
+    '';
   };
 
   # Give KWin one 1920x1080 virtual screen with no physical monitor.
-  systemd.user.services."plasma-kwin_wayland" = {
+  # Pure drop-in via systemd.user.units so KWin keeps the session's PATH (/run/wrappers/bin, /run/current-system/sw/bin).
+  systemd.user.units."plasma-kwin_wayland.service" = {
     overrideStrategy = "asDropin";
-    serviceConfig.ExecStart = [
-      ""
-      "${pkgs.kdePackages.kwin}/bin/kwin_wayland_wrapper --xwayland --virtual --width 1920 --height 1080"
-    ];
+    text = ''
+      [Service]
+      ExecStart=
+      ExecStart=${pkgs.kdePackages.kwin}/bin/kwin_wayland_wrapper --xwayland --virtual --width 1920 --height 1080
+    '';
   };
 
   # Serve the Plasma Wayland screen on VNC port 5900 without a password, for any number of viewers.

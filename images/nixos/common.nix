@@ -37,6 +37,8 @@ in
   networking.useNetworkd = false;
   networking.resolvconf.enable = false;
   environment.etc."hosts".enable = false;
+  environment.etc."hostname".enable = false;
+  system.installer.channel.enable = false;
 
   i18n.defaultLocale = "en_US.UTF-8";
   time.timeZone = "UTC";
