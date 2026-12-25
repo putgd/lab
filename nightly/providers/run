@@ -1,0 +1,179 @@
+#!/usr/bin/python3
+"""A private desktop. No screenshots, subprocess arguments, URLs or worker replies in evidence."""
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import time
+import uuid
+
+SOCKET = '/run/user/1000/putgd/session.sock'
+RECOVERY = Path.home() / '.recovery'
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition):
+    if not condition:
+        raise Refused()
+
+
+def call(method, **params):
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(130)
+        connection.connect(SOCKET)
+        request = dict(schemaVersion=1, requestId=uuid.uuid4().hex, session=SOCKET, method=method, params=params)
+        connection.sendall(json.dumps(request).encode() + b'\n')
+        reply = json.loads(connection.makefile('rb').readline())
+    require(reply['ok'])
+    return reply['result']
+
+
+def wait(read, seconds=240):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if answer := read():
+            return answer
+        time.sleep(.5)
+    raise Refused()
+
+
+def setup(profile, method, **values):
+    revision = call('settings.get')['metadata']['observedRevision']
+    job = call('setup.' + method, profileId=profile, expectedRevision=revision, **values)['setupId']
+    done = wait(lambda: (s := call('setup.inspect', id=job))['state'] != 'running' and s)
+    return done
+
+
+def select(profile):
+    config = call('settings.get')
+    saved = [p for p in config['document']['profiles'] if p['id'] != profile['id']]
+    call('settings.patch', expectedRevision=config['metadata']['observedRevision'], patch=dict(profiles=saved + [profile]))
+
+
+def begin(provider, name):
+    # An interrupted upload must be resolved in the same profile before it can run again.
+    path = RECOVERY / provider
+    with path.open('x') as stream:
+        stream.write(name + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    return path
+
+
+def store(provider):
+    values = json.loads((Path('/dev/shm/stores') / provider).read_text())
+    settings = dict(bucket=values['bucket'], connectTimeoutMs=5000, requestTimeoutMs=60000,
+                    lowSpeedBytesPerSecond=1, lowSpeedTimeSeconds=30, linkValidityDays=1)
+    if provider == 's3':
+        region = values['region']
+        require(values['bucket'] == 'put.gd' and re.fullmatch(r'[a-z]{2}-[a-z]+-\d+', region))
+        settings.update(region=region, endpoint='https://s3.' + region + '.amazonaws.com',
+                        storageClass='STANDARD', aclMode='public-read', addressing='auto')
+        hosts = ['restricted', 'https://put.gd', None]
+    else:
+        require(re.fullmatch('[a-f0-9]{32}', values['accountId']))
+        require(re.fullmatch(r'https://[a-z0-9-]+\.r2\.dev/?', values['publicUrl']))
+        settings.update(accountId=values['accountId'], jurisdiction='default')
+        hosts = ['https://cf.ul.gy', values['publicUrl'].rstrip('/'), None]
+    profile = dict(id='nightly-' + provider, label='Nightly ' + provider.upper(),
+                   provider='s3' if provider == 's3' else 'cloudflare-r2',
+                   settings=settings, credentials=dict(mode='session', reference=None))
+    journals = Path.home() / '.local/share/putgd/destination-tests'
+    for host in hosts:
+        negative = host == 'restricted'
+        login = json.loads(Path('/dev/shm/stores/restricted').read_text()) if negative else values
+        require(login['bucket'] == values['bucket'] and login.get('region') == values.get('region'))
+        keys = dict(accessKey=login['accessKeyId'], secretKey=login['secretAccessKey'])
+        prefix = 'acceptance/tier1-live/' + uuid.uuid4().hex + '/'
+        settings.update(objectPrefix=prefix, linkMode='public' if host else 'presigned',
+                        publicUrlBase='https://put.gd' if negative else host)
+        select(profile)
+        before = set(journals.glob('*.json'))
+        marker = begin(provider, prefix)
+        # Ephemeral credentials go over the session socket. The setup reply has only the
+        # outcome. put.gd saves the actual upload, link and cleanup steps in its journal.
+        done = setup(profile['id'], 'testDestination', credentials=keys)
+        journal, = set(journals.glob('*.json')) - before
+        trail = json.loads(journal.read_text())['checkpoints']
+        require(trail[-1]['phase'] == 'finished')
+        error = trail[-1]['error']
+        details = error.get('details') or {}
+        answer = trail[-1]['result']
+        if len(trail) == 1 and not answer and details.get('requestStage') == 'name_head':
+            marker.unlink()  # no upload intent
+            if negative and done['state'] == 'failed' and error['code'] == 's3_permission_denied' and details.get('httpStatus') == 403:
+                continue
+            return 'failed'
+        require(trail[0]['destination']['settings']['objectPrefix'] == prefix)
+        parts = answer.get('multipart') or {}
+        if answer.get('cleanupStatus') not in ('removed', 'missing') or parts.get('abort') != 'aborted':
+            return 'cleanup'
+        marker.unlink()
+        if negative or done['state'] != 'completed' or error['code'] or parts.get('status') != 'ok':
+            return 'failed'
+        if answer.get('uploadStatus') != 'uploaded' or answer.get('publicReachable') is not True:
+            return 'failed'
+        if not host and not (answer.get('presignedReachable') is True and answer.get('unsignedDenied') is True):
+            return 'failed'
+    return 'passed'
+
+
+def imgur():
+    profile = dict(id='nightly-imgur', label='Nightly Imgur', provider='imgur',
+                   credentials=dict(mode='session', reference=None),
+                   settings=dict(account='anonymous', browser='firefox', browserPath='',
+                                 uploadUrl='https://imgur.com/upload', requestTimeoutMs=180000))
+    select(profile)
+    marker = begin('imgur', 'anonymous')
+    done = setup(profile['id'], 'testDestination')
+    answer = done.get('result') or {}
+    code = (done.get('error') or {}).get('code')
+    if answer.get('uploaded') is False and code in ('imgur_challenge', 'imgur_sign_in_required', 'imgur_rate_limited'):
+        marker.unlink()
+        return 'challenge'
+    if answer.get('linkAfterDelete') != 'missing' or not answer.get('albumDeleted') or not answer.get('imageDeleted'):
+        return 'cleanup'
+    marker.unlink()
+    if done['state'] != 'completed' or not answer.get('uploaded') or not answer.get('linkIsImage'):
+        return 'failed'
+    return 'passed'
+
+
+def check(provider):
+    if (RECOVERY / provider).exists():
+        return 'pending'
+    try:
+        if provider in ('s3', 'r2'):
+            return store(provider)
+        if provider == 'imgur':
+            return imgur()
+        from drives import destination
+        return destination(provider, call, setup, begin, wait)
+    except Exception:
+        return 'cleanup' if (RECOVERY / provider).exists() else 'setup'
+
+
+def main():
+    os.umask(0o077)
+    lane, version, commit = Path('/etc/lab/nightly').read_text().splitlines()
+    if lane == 'enroll':
+        wait(lambda: Path('/run/user/1000/enrollment-done').exists(), 7200)
+        return
+    build = call('diagnostics')['build']
+    require(build['dirty'] is False and build['version'] == version and build['gitCommit'] == commit)
+    groups = {'stores': ('s3', 'r2'), 'imgur': ('imgur',), 'drives': ('proton-drive', 'google-drive', 'dropbox')}
+    verdict = {'build': build['gitCommit'], 'checks': {}}
+    for provider in groups[lane]:
+        verdict['checks'][provider] = check(provider)
+        Path('/verdict').write_text(json.dumps(verdict))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        raise SystemExit(1) from None

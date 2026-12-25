@@ -1,0 +1,25 @@
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: object-stores
+  namespace: nightly-providers
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: test-logins
+  target:
+    name: object-stores
+  data:
+    - secretKey: s3
+      remoteRef:
+        key: putgd-lab/test-logins
+        property: aws
+    - secretKey: restricted
+      remoteRef:
+        key: putgd-lab/test-logins
+        property: awsNoList
+    - secretKey: r2
+      remoteRef:
+        key: putgd-lab/test-logins
+        property: r2

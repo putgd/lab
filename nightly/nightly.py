@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader('lab', str(LAB / 'lab'))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
 loader.exec_module(lab)
+import private, report
 sys.path.insert(0, os.getcwd())
 from tools.lab import nightly_desktops as putgd  # noqa: E402
 
@@ -35,16 +37,17 @@ def newest():
         return putgd.select_release(json.load(reply))['tag_name'][1:]
 
 
-def attempt(source, version, desktop, package, flows):
+def attempt(source, version, desktop, package, flows, node=""):
     """One fresh desktop. A verdict for each flow, read from the receipt that put.gd's driver left."""
     try:
-        recipes = ','.join(f'outcomes.{flow}' for flow in flows)
-        results = {r['recipe']: r for r in lab.checks(source, desktop, version, recipes, package, '', 90)}
+        names = {f: 'recording_long.whole_monitor' if f == 'long_recording' else 'outcomes.' + f for f in flows}
+        recipes = ','.join(names.values())
+        results = {r['recipe']: r for r in lab.checks(source, desktop, version, recipes, package, node, 90)}
     except lab.Failed as problem:
         return {flow: putgd.cell(assertion=str(problem)[-500:]) for flow in flows}
     cells = {}
     for flow in flows:
-        recipe = f'outcomes.{flow}'
+        recipe = names[flow]
         receipts = [path for path in lab.LOGS.glob(f'*/*/recipes/{recipe}') if str(path).startswith(results.get(recipe, {}).get('folder', '-'))]
         cells[flow] = putgd.verdict(receipts[0], recipe) if receipts else putgd.cell(assertion='the desktop ended before this check')
         cells[flow]['seconds'] = results.get(recipe, {}).get('seconds', 0)
@@ -62,10 +65,30 @@ def row(source, version, desktop, package):
             'seconds': time.monotonic() - began}
 
 
+def recording(source, version, desktop, node):
+    cells = attempt(source, version, desktop, 'appimage', ['long_recording'], node)
+    return dict(desktop=desktop + ' (appimage)', host=node, cells=cells, evidence=str(lab.LOGS))
+
+
+def providers(version, commit):
+    live = os.environ.get('NIGHTLY_LIVE') == 'yes'
+    checks = {}
+    for lane, names in private.LANES.items():
+        codes = private.run(version, lane, commit) if live and commit else dict.fromkeys(names, 'disabled' if not live else 'unavailable')
+        for name, code in codes.items():
+            checks[name] = putgd.cell(*private.STATUS[code], reasonCode=code)
+    return checks
+
+
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else newest()
+    if not re.fullmatch(r'\d+\.\d+\.\d+-nightly', version):
+        raise ValueError('Invalid nightly version')
     lab.LOGS = pathlib.Path(os.environ.get('NIGHTLY', lab.LOGS)) / version
     if (lab.LOGS / 'results.json').exists():
+        previous = json.loads((lab.LOGS / 'results.json').read_text())
+        if 'providers' in previous:
+            report.publish(lab.LOGS, previous, putgd.LOCAL, putgd.LABELS)
         print(f'{version} is done already: {lab.LOGS}')
         return
     lab.LOGS.mkdir(parents=True, exist_ok=True)
@@ -74,15 +97,25 @@ def main():
     missing = [f for f in formats if not lab.has_image(f"http://{lab.CONFIG['registry']}/v2/putgd/manifests/{version}-{f}")]
     if missing:
         subprocess.run([LAB / 'images/putgd.sh', version, *missing], check=True)
-    result = {'release': f'v{version}', 'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+    result = {'scheduled': len(sys.argv) == 1, 'release': f'v{version}', 'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
     with tempfile.TemporaryDirectory() as temporary, concurrent.futures.ThreadPoolExecutor(len(rows)) as pool:
         source = lab.Source(pathlib.Path(temporary))
         result['driver'] = source.commit
         result['desktops'] = list(pool.map(lambda r: row(source, version, *r), rows))
-    result['build'] = next((c['observedBuild'] for r in result['desktops'] for c in r['cells'].values() if c.get('observedBuild')), None)
+        # Both tests load the processor. Start them after the suite, one on each GPU vendor.
+        result['desktops'].extend(pool.map(lambda r: recording(source, version, *r),
+                                            [('kubuntu', 'lab71'), ('aurora', 'lab66')]))
+    builds = {c['observedBuild'] for r in result['desktops'] for c in r['cells'].values() if c.get('observedBuild')}
+    if len(builds) > 1:
+        raise lab.Failed('The receipts disagree about the build')
+    result['build'] = next(iter(builds), None)
+    result['providers'] = providers(version, result['build'])
     (lab.LOGS / 'results.md').write_text(f"{result['release']} · {result['date']}\n\n{putgd.table(result)}")
-    (lab.LOGS / 'results.json').write_text(json.dumps(result, indent=1))
-    print((lab.LOGS / 'results.md').read_text())
+    temporary = lab.LOGS / 'results.tmp'
+    temporary.write_text(json.dumps(result, indent=1))
+    temporary.replace(lab.LOGS / 'results.json')
+    report.publish(lab.LOGS, result, putgd.LOCAL, putgd.LABELS)
+    print((lab.LOGS / 'report.md').read_text())
 
 
 if __name__ == '__main__':

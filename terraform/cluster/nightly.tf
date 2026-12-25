@@ -37,7 +37,7 @@ resource "kubernetes_cron_job_v1" "nightly" {
   }
   spec {
     schedule                      = "30 12 * * *" # UTC, after GitHub has published the release
-    suspend                       = true          # until put.gd's nightly branch carries the container changes
+    suspend                       = false
     concurrency_policy            = "Forbid"
     starting_deadline_seconds     = 3600
     successful_jobs_history_limit = 3
@@ -51,7 +51,8 @@ resource "kubernetes_cron_job_v1" "nightly" {
           metadata { labels = { app = "nightly" } }
           spec {
             restart_policy                  = "Never"
-            automount_service_account_token = false
+            service_account_name            = kubernetes_service_account_v1.nightly.metadata[0].name
+            automount_service_account_token = true
             node_selector                   = local.on_server.node_selector
             toleration {
               key      = local.on_server.toleration
@@ -68,8 +69,16 @@ resource "kubernetes_cron_job_v1" "nightly" {
               name  = "nightly"
               image = "localhost:${local.registry_port}/nightly:${var.nightly_version}"
               env {
+                name  = "NIGHTLY_LIVE"
+                value = "yes"
+              }
+              env {
+                name  = "NIGHTLY_PUBLISH"
+                value = "yes"
+              }
+              env {
                 name  = "NIGHTLY"
-                value = "/results"
+                value = "/results/cluster"
               }
               env {
                 name  = "DOCKER_CONFIG"

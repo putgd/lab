@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+# The image has an empty, unlocked keyring. Seed it once, before the first login.
+umask 077
+chmod 0700 /sessions
+for d in config data recovery; do
+  install -d -o lab -g lab -m 0700 /sessions/"$d"
+done
+if [ ! -d /sessions/keyrings ]; then
+  cp -a /home/lab/.local/share/keyrings /sessions/keyrings
+fi
