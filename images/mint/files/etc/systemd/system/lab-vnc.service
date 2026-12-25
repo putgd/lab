@@ -1,0 +1,12 @@
+[Unit]
+Description=Share the X11 screen on VNC port 5900
+Requires=lab-xorg.service
+After=lab-xorg.service
+
+[Service]
+User=lab
+Environment=DISPLAY=:0
+ExecStartPre=/bin/sh -c "until [ -S /tmp/.X11-unix/X0 ]; do sleep 0.1; done"
+ExecStart=/usr/bin/x11vnc -display :0 -rfbport 5900 -shared -forever -nopw -quiet
+Restart=always
+RestartSec=1

@@ -1,0 +1,13 @@
+[org/cinnamon/desktop/session]
+idle-delay=uint32 0
+
+[org/cinnamon/desktop/screensaver]
+lock-enabled=false
+idle-activation-enabled=false
+
+[org/cinnamon/settings-daemon/plugins/power]
+sleep-display-ac=0
+sleep-display-battery=0
+sleep-inactive-ac-timeout=0
+sleep-inactive-battery-timeout=0
+idle-dim-battery=false
