@@ -1,0 +1,85 @@
+# Debian 13 with a real KDE Plasma Wayland login and no monitor. Its screen is on VNC port 5900.
+# Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
+# at /putgd, and lab-init installs it.
+FROM debian:13@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+
+# Debian's installer KDE desktop (task-kde-desktop -> kde-standard -> kde-plasma-desktop, plus
+# task-desktop's desktop-base). Left out because they make no sense in a container or would pop up
+# dialogs:
+# - boot, display manager, disks, power, firewalls: sddm, plymouth-*, udisks2/upower/powerdevil
+#   services, plasma-disks, plasma-firewall, plasma-thunderbolt, plasma-vault, kde-config-sddm
+# - networking, wireless, Bluetooth, printing, accessibility: network-manager*, plasma-nm,
+#   avahi-daemon, bluedevil, bluez*, cups*, print-manager, orca, kdeaccessibility
+# - update/welcome/wallet/crash pop-ups: plasma-discover*, plasma-welcome, kwalletmanager
+#   (drkonqi is a hard dependency of plasma-workspace in Debian 13, so its user units are masked)
+# - office, browser, PIM, media apps: libreoffice-*, firefox-esr, gimp, okular, gwenview,
+#   akregator, kmail, korganizer, kaddressbook, dragonplayer, juk, ark, kcalc, khelpcenter,
+#   kde-spectacle, kdeconnect, konqueror, sweeper
+RUN set -e; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+      systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session dbus-x11 polkitd locales \
+      desktop-base plasma-workspace-wallpapers plasma-wallpapers-addons plasma-widgets-addons \
+      plasma-runners-addons plasma-dataengines-addons \
+      plasma-desktop plasma-workspace kwin-wayland kwin-common kglobalacceld \
+      breeze breeze-gtk-theme kde-config-gtk-style frameworkintegration6 plasma-integration \
+      kde-style-oxygen-qt6 oxygen-sounds ocean-sound-theme layer-shell-qt \
+      kactivitymanagerd kde-cli-tools kde-config-screenlocker kgamma kinfocenter kio6 kio-extras \
+      kio-fuse kmenuedit kscreen ksystemstats kwrited milou plasma-pa plasma-systemmonitor \
+      polkit-kde-agent-1 systemsettings \
+      qml6-module-org-kde-breeze qml6-module-org-kde-desktop qml6-module-org-kde-ksysguard \
+      qt6-translations-l10n libqt6svg6 kimageformat6-plugins \
+      dolphin konsole kate kdialog \
+      xdg-desktop-portal-kde xdg-desktop-portal-gtk xdg-user-dirs xdg-utils desktop-file-utils \
+      xkb-data xsettingsd x11-utils at-spi2-core libglib2.0-bin libnotify-bin \
+      fontconfig fonts-dejavu-core fonts-hack fonts-noto-core fonts-noto-color-emoji \
+      fonts-liberation \
+      libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
+      pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils \
+      gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+      gstreamer1.0-tools gstreamer1.0-gtk3 gir1.2-gstreamer-1.0 ffmpeg \
+      firefox-esr wl-clipboard xclip zbar-tools zxing-cpp-tools python3-zxing-cpp \
+      tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
+      gir1.2-atspi-2.0 python3-pyatspi python3-dbus \
+      python3-pil python3-pyqt6 python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 \
+      xdotool x11-xserver-utils \
+      krfb x11vnc gnome-keyring libpam-gnome-keyring libsecret-tools \
+      libei1 python3-gi gir1.2-glib-2.0 procps iproute2 fuse3 curl ca-certificates; \
+    apt-get clean
+
+COPY common/files/ /
+COPY kde/files/ /
+COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
+COPY debian/files/ /
+
+RUN set -e; \
+    useradd --create-home --uid 1000 --shell /bin/bash lab; \
+    chmod -R go= /home/lab/.local; \
+    sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen; \
+    locale-gen; \
+    ln -sf /etc/locale.conf /etc/default/locale; \
+    systemctl set-default lab.target; \
+    systemctl add-wants lab.target lab-plasma@lab.service; \
+    systemctl --global enable lab-vnc.service lab-vnc-share.service pipewire-pulse.service; \
+    systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service colord.service packagekit.service udisks2.service; \
+    systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
+      plasma-startupsound.service oo7-daemon.service \
+      drkonqi-coredump-launcher.socket drkonqi-coredump-pickup.service \
+      drkonqi-sentry-postman.path drkonqi-sentry-postman.timer \
+      drkonqi-coredump-cleanup.timer drkonqi-coredump-cleanup.service
+
+# Download what put.gd's package needs (including Recommends), but don't install it:
+# an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    [ ! -e /etc/apt/apt.conf.d/docker-clean ] || rm /etc/apt/apt.conf.d/docker-clean; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    deb=putgd-$PUTGD_VERSION-debian13-x86_64.deb; \
+    curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"; \
+    rm "$deb"
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]

@@ -11,7 +11,15 @@
     "mint": { "image": "mint:d18b8a55cb5a", "package": "ubuntu24.04" },
     "aurora": { "image": "aurora:8f5db72be2e9", "package": "appimage" },
     "omarchy": { "image": "omarchy:cbc745bc8e21", "package": "archlinux" },
-    "nixos-plasma": { "image": "nixos:440ba98a60b6", "package": "nix" }
+    "debian": { "image": "debian:415a8db7049e", "package": "debian13" },
+    "neon": { "image": "neon:ed5c74c44a38", "package": "appimage" },
+    "neon-unstable": { "image": "neon:7bb137e01542", "package": "appimage" },
+    "budgie": { "image": "budgie:ff78c86d536d", "package": "fedora45" },
+    "budgie44": { "image": "budgie:0da55f520c80", "package": "fedora44" },
+    "budgie-ubuntu": { "image": "budgie-ubuntu:456638794080", "package": "ubuntu26.04" },
+    "budgie-x11": { "image": "budgie-x11:42c5cbdfaef8", "package": "ubuntu24.04" },
+    "nixos-plasma": { "image": "nixos:440ba98a60b6", "package": "nix" },
+    "nixos-hyprland": { "image": "nixos:00a2187cc4f2", "package": "nix" }
   },
   "packages": {
     "fedora44": {
@@ -29,6 +37,10 @@
     "ubuntu24.04": {
       "format": "DEB",
       "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=ON -DPUTGD_KIO_PLUGIN=OFF -DPUTGD_BUNDLE_ORT=ON"
+    },
+    "debian13": {
+      "format": "DEB",
+      "options": "-DPUTGD_NAUTILUS_PLUGIN=ON -DPUTGD_CAJA_PLUGIN=ON -DPUTGD_PEONY_PLUGIN=ON -DPUTGD_KIO_PLUGIN=ON"
     }
   }
 }

@@ -13,7 +13,9 @@ APPIMAGE = HOME / '.local/bin/putgd.AppImage'
 CLI = [str(APPIMAGE), '--cli'] if APPIMAGE.exists() else ['putgd-cli']
 IS_X11 = os.environ.get('XDG_SESSION_TYPE') == 'x11'
 DESKTOPS = set(os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'))
-IS_KDE, IS_GNOME, IS_CINNAMON = 'KDE' in DESKTOPS, 'GNOME' in DESKTOPS, bool(DESKTOPS & {'X-Cinnamon', 'Cinnamon'})
+IS_KDE, IS_GNOME, IS_CINNAMON, IS_BUDGIE = (
+    'KDE' in DESKTOPS, 'GNOME' in DESKTOPS and 'Budgie' not in DESKTOPS,
+    bool(DESKTOPS & {'X-Cinnamon', 'Cinnamon'}), 'Budgie' in DESKTOPS)
 IS_HYPRLAND = 'Hyprland' in DESKTOPS
 
 HW_ENCODERS = {'vah264lpenc', 'vah264enc', 'vaapih264enc'}
@@ -383,6 +385,7 @@ def capture_desktop_size():
 
 def check_two_screens():
     cleanup = []
+    expected = (3200, 1080)
     try:
         if IS_X11:
             q = subprocess.check_output(['xrandr', '--query'], text=True, timeout=10)
@@ -401,12 +404,22 @@ def check_two_screens():
                 return False, 'xrandr did not settle at 3200x1080'
             time.sleep(1.0)
         elif IS_KDE:
-            proc = subprocess.Popen(['krfb-virtualmonitor', '--name', 'parity2', '--resolution', '1280x800',
-                                     '--port', '0', '--password', 'parity'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            cleanup.append(lambda: stop_proc(proc))
-            time.sleep(2.5)
-            if proc.poll() is not None:
-                return False, f'krfb-virtualmonitor exited early ({proc.returncode})'
+            ks = re.sub(r'\x1b\[[0-9;]*m', '', subprocess.run(['kscreen-doctor', '-o'], capture_output=True, text=True, timeout=10).stdout)
+            if re.search(r'Virtual-1\s*\n\s*disabled', ks):
+                # Stock KWin 6.3 (Debian 13) --virtual lacks runtime createVirtualOutput; toggle its second virtual output.
+                subprocess.run(['kscreen-doctor', 'output.Virtual-1.enable', 'output.Virtual-1.position.1920,0'],
+                               check=True, capture_output=True, timeout=10)
+                cleanup.append(lambda: subprocess.run(['kscreen-doctor', 'output.Virtual-1.disable'],
+                                                      capture_output=True, timeout=10))
+                expected = (3840, 1080)
+                time.sleep(2.0)
+            else:
+                proc = subprocess.Popen(['krfb-virtualmonitor', '--name', 'parity2', '--resolution', '1280x800',
+                                         '--port', '0', '--password', 'parity'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                cleanup.append(lambda: stop_proc(proc))
+                time.sleep(2.5)
+                if proc.poll() is not None:
+                    return False, f'krfb-virtualmonitor exited early ({proc.returncode})'
         elif IS_GNOME:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION)
             sc = 'org.gnome.Mutter.ScreenCast'
@@ -436,10 +449,16 @@ def check_two_screens():
                 check=True, env=henv, timeout=10,
             )
             time.sleep(1.5)
+        elif IS_BUDGIE:
+            subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--pos', '0,0',
+                            '--output', 'HEADLESS-2', '--on', '--custom-mode', '1280x800', '--pos', '1920,0'],
+                           check=True, timeout=10)
+            cleanup.append(lambda: subprocess.run(['wlr-randr', '--output', 'HEADLESS-2', '--off'], capture_output=True, timeout=10))
+            time.sleep(1.5)
         else:
             return False, f'unsupported desktop for two screens: {DESKTOPS}'
-        if wait_for(lambda: s if (s := capture_desktop_size()) == (3200, 1080) else None, 15, 1) != (3200, 1080):
-            return False, f'expected 3200x1080 with second screen, got {capture_desktop_size()}'
+        if wait_for(lambda: s if (s := capture_desktop_size()) == expected else None, 15, 1) != expected:
+            return False, f'expected {expected[0]}x{expected[1]} with second screen, got {capture_desktop_size()}'
     finally:
         for fn in reversed(cleanup):
             try: fn()
@@ -447,7 +466,7 @@ def check_two_screens():
     time.sleep(1.0)
     if wait_for(lambda: s if (s := capture_desktop_size()) == (1920, 1080) else None, 15, 1) != (1920, 1080):
         return False, f'after removing second screen, expected 1920x1080, got {capture_desktop_size()}'
-    return True, 'added 1280x800 -> 3200x1080, removed -> 1920x1080'
+    return True, f'added second screen -> {expected[0]}x{expected[1]}, removed -> 1920x1080'
 
 
 def check_clipboard():
@@ -521,6 +540,8 @@ def check_relogin():
             subprocess.run(['cinnamon-session-quit', '--logout', '--no-prompt'], check=True, timeout=15)
         elif IS_HYPRLAND:
             subprocess.run(['uwsm', 'stop'], check=True, timeout=15)
+        elif IS_BUDGIE:
+            subprocess.run(['budgie-session-quit', '--logout', '--no-prompt'], check=True, timeout=15)
         else:
             return False, f'unknown logout command for {DESKTOPS}'
         if not wait_for(lambda: not (putgd_pids() & before), 30, 0.5):

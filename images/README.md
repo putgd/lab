@@ -14,6 +14,11 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | [mint](mint/Containerfile) | Linux Mint 22.3 with Cinnamon on X11 and one 1920x1080 screen |
 | [aurora](aurora/Containerfile) | Aurora 45 (Universal Blue) with KDE Plasma on Wayland and one 1920x1080 screen, AppImage only |
 | [omarchy](omarchy/Containerfile) | Omarchy 4.6 (Arch Linux) with Hyprland on Wayland and one 1920x1080 screen |
+| [debian](debian/Containerfile) | Debian 13 with KDE Plasma on Wayland and one 1920x1080 screen |
+| [neon](neon/Containerfile) | KDE neon User and Unstable (Plasma on Wayland, Ubuntu 24.04 base) and one 1920x1080 screen, AppImage only |
+| [budgie](budgie/Containerfile) | Fedora 45 (and Fedora 44 with `FEDORA=44`) with Budgie on labwc Wayland and one 1920x1080 screen |
+| [budgie-ubuntu](budgie-ubuntu/Containerfile) | Ubuntu Budgie 26.04 with Budgie on labwc Wayland and one 1920x1080 screen |
+| [budgie-x11](budgie-x11/Containerfile) | Ubuntu Budgie 24.04 with Budgie 10.9 on X11 and one 1920x1080 screen |
 
 Nothing in an image may wait for a person. So the user `lab` is logged in from the start, the keyring is open, the
 screen never locks, no welcome window or permission prompt opens, GNOME starts on the desktop, and put.gd keeps its
@@ -51,6 +56,7 @@ Desktop-specific requirements:
 - **Fedora GNOME** installs `gnome-shell-extension-appindicator` and enables `appindicatorsupport@rgcjonas.gmail.com` in dconf so put.gd has a tray host.
 - **KDE Plasma** ensures `pipewire-pulse.service` runs at login (via `plasma-pa` and/or `systemctl --global enable pipewire-pulse.service`) so PipeWire's Dummy Output sink exists before any test connects to PulseAudio.
 - **Wayland wlroots desktops** (Hyprland, Budgie) also include `grim` (and `wlr-randr` on Budgie).
+- **Budgie on Wayland can't take a second screen reliably.** Its window manager, labwc, stops with `head_send_state: Assertion 'found' failed` within one or two times of switching a screen on, and the whole session ends. It does so without put.gd, without the VNC server, and on both GPUs. So parity check 8 (and 9 and 10 after it) can fail on `budgie`, `budgie44` and `budgie-ubuntu`.
 
 ## Which put.gd
 

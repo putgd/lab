@@ -1,0 +1,54 @@
+# Fedora with a real Budgie Wayland (labwc) login and no monitor. Its screen is on VNC port 5900.
+# Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
+# at /putgd, and lab-init installs it.
+ARG FEDORA=45
+FROM registry.fedoraproject.org/fedora:${FEDORA}
+
+ARG FEDORA=45
+RUN set -e; \
+    extra=; if [ "$FEDORA" = 44 ]; then extra=mesa-va-drivers; fi; \
+    dnf -y --setopt=install_weak_deps=False install \
+      systemd systemd-pam dbus-daemon dbus-tools polkit \
+      budgie-desktop budgie-desktop-view budgie-session budgie-control-center nemo \
+      labwc wlr-randr wayvnc swaybg grim xorg-x11-server-Xwayland python3-systemd \
+      gnome-keyring gnome-keyring-pam libsecret dconf \
+      xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
+      adwaita-icon-theme google-noto-sans-fonts google-noto-color-emoji-fonts \
+      glibc-langpack-en mesa-dri-drivers mesa-libEGL mesa-libgbm libva-utils libva-intel-media-driver $extra \
+      pipewire wireplumber pipewire-pulseaudio pipewire-utils pipewire-gstreamer pulseaudio-utils \
+      gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-good-gtk openh264 gstreamer1-plugin-openh264 \
+      ffmpeg-free firefox \
+      at-spi2-core gobject-introspection python3-gobject python3-pyatspi python3-dbus \
+      python3-pillow python3-pyqt6 gtk3 gtk4 \
+      wl-clipboard xclip zbar python3-zxing-cpp tesseract tesseract-langpack-deu tesseract-langpack-fra \
+      xdotool xprop xwininfo xrandr libnotify \
+      procps-ng iproute egl-utils fuse3 \
+    && dnf clean all
+
+COPY common/files/ /
+COPY gnome/files/etc/dconf/profile/user /etc/dconf/profile/user
+COPY gnome/files/etc/skel/ /etc/skel/
+COPY kde/files/etc/pam.d/lab-plasma /etc/pam.d/lab-budgie
+COPY kde/files/usr/local/bin/lab-vnc-check /usr/local/bin/lab-vnc-check
+COPY budgie/files/ /
+
+RUN useradd --create-home --uid 1000 lab \
+    && chmod -R go= /home/lab/.local \
+    && dconf update \
+    && systemctl set-default lab.target \
+    && systemctl add-wants lab.target lab-budgie@lab.service \
+    && systemctl --global enable lab-vnc.service \
+    && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+         rtkit-daemon.service colord.service \
+    && systemctl --global mask oo7-daemon.service
+
+# Download what put.gd's package needs, but don't install it: an AppImage has to work without it.
+ARG PUTGD_VERSION
+RUN set -e; cd /tmp; \
+    url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION; \
+    rpm=putgd-$PUTGD_VERSION-fedora${FEDORA}-x86_64.rpm; \
+    curl -fsSLO $url/$rpm; curl -fsSL $url/SHA256SUMS | grep " .*$rpm\$" | sha256sum -c; \
+    dnf -y --setopt=keepcache=True install --downloadonly ./$rpm; rm $rpm
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]
