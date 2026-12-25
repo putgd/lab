@@ -1,13 +1,30 @@
 # Ubuntu 26.04 with a real Ubuntu GNOME login and no monitor. Its screen is on VNC port 5900.
 # Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
 # at /putgd, and lab-init installs it.
+
+# Ubuntu builds gnome-remote-desktop with -Dvnc=false. Rebuild its own daemon with VNC enabled
+# so it serves the Wayland screen to lab-vnc-share.service just like the Fedora GNOME image.
+FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7 AS grd-vnc
+RUN set -e; \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources; \
+    DEBIAN_FRONTEND=noninteractive apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+      dpkg-dev xz-utils meson ninja-build pkg-config gcc \
+      libcairo2-dev libdbus-1-dev libdrm-dev libei-dev libepoxy-dev libgbm-dev libglib2.0-dev \
+      libgudev-1.0-dev libkrb5-dev libnotify-dev libpipewire-0.3-dev \
+      libsecret-1-dev libsystemd-dev libtss2-dev libvncserver-dev libxkbcommon-dev; \
+    cd /tmp; \
+    apt-get source gnome-remote-desktop; \
+    meson setup build gnome-remote-desktop-* -Drdp=false -Dfdk_aac=false -Dvnc=true -Dman=false -Dtests=false -Dsystemd=false; \
+    ninja -C build src/gnome-remote-desktop-daemon
+
 FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
 
 RUN set -e; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
       systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session polkitd \
-      gdm3 ubuntu-session gnome-shell gnome-remote-desktop \
+      gdm3 ubuntu-session gnome-shell gnome-remote-desktop libvncserver1 \
       ubuntu-settings yaru-theme-gtk yaru-theme-icon yaru-theme-sound fonts-ubuntu \
       gir1.2-dbusmenu-glib-0.4 \
       gnome-keyring libpam-gnome-keyring gnome-settings-daemon \
@@ -20,6 +37,7 @@ RUN set -e; \
       curl ca-certificates dconf-cli; \
     apt-get clean
 
+COPY --from=grd-vnc /tmp/build/src/gnome-remote-desktop-daemon /usr/libexec/gnome-remote-desktop-daemon
 COPY common/files/ /
 COPY gnome/files/etc/dconf/ /etc/dconf/
 COPY gnome/files/etc/skel/ /etc/skel/
