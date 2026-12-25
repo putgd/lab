@@ -10,7 +10,7 @@ RUN set -e; \
     dnf -y --setopt=install_weak_deps=False install \
       systemd systemd-pam dbus-daemon dbus-tools polkit \
       budgie-desktop budgie-desktop-view budgie-session budgie-control-center nemo \
-      labwc wlr-randr wayvnc swaybg grim \
+      labwc wlr-randr wayvnc swaybg grim xorg-x11-server-Xwayland python3-systemd \
       gnome-keyring gnome-keyring-pam libsecret dconf \
       xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk xdg-utils \
       adwaita-icon-theme google-noto-sans-fonts google-noto-color-emoji-fonts \
