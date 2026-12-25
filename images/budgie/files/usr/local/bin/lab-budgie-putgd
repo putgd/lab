@@ -1,0 +1,6 @@
+#!/bin/sh
+# Budgie starts labwc-bridge with a 10 s autostart delay. Wait for it so hotkeys work as soon as lab-ready appears.
+until pgrep -u "$(id -u)" -f labwc-bridge >/dev/null; do
+  sleep 0.2
+done
+exec lab-putgd
