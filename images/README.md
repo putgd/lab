@@ -7,6 +7,7 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | --- | --- |
 | [gnome](gnome/Containerfile) | Fedora 45 with GNOME on Wayland and one 1920x1080 screen |
 | [kde](kde/Containerfile) | Fedora 45 with KDE Plasma on Wayland and one 1920x1080 screen |
+| [kubuntu](kubuntu/Containerfile) | Kubuntu 26.04 with KDE Plasma on Wayland and one 1920x1080 screen |
 
 Nothing in an image may wait for a person. So the user `lab` is logged in from the start, the keyring is open, the
 screen never locks, no welcome window or permission prompt opens, GNOME starts on the desktop, and put.gd keeps its
