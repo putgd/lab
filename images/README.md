@@ -19,6 +19,7 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | [budgie](budgie/Containerfile) | Fedora 45 (and Fedora 44 with `FEDORA=44`) with Budgie on labwc Wayland and one 1920x1080 screen |
 | [budgie-ubuntu](budgie-ubuntu/Containerfile) | Ubuntu Budgie 26.04 with Budgie on labwc Wayland and one 1920x1080 screen |
 | [budgie-x11](budgie-x11/Containerfile) | Ubuntu Budgie 24.04 with Budgie 10.9 on X11 and one 1920x1080 screen |
+| [nixos](nixos/Containerfile) | NixOS 26.11 with KDE Plasma 6 (`DESKTOP=plasma`) or Hyprland + Waybar (`DESKTOP=hyprland`) on Wayland and one 1920x1080 screen |
 
 Nothing in an image may wait for a person. So the user `lab` is logged in from the start, the keyring is open, the
 screen never locks, no welcome window or permission prompt opens, GNOME starts on the desktop, and put.gd keeps its
@@ -61,12 +62,13 @@ Desktop-specific requirements:
 ## Which put.gd
 
 A desktop image holds no put.gd. Each version is a small image of its own with one package in it, and the desktop
-installs that package when it starts, before anybody is logged in. An RPM is installed with `dnf`, and a DEB with
-`apt-get`. An AppImage goes to `~/.local/bin`, and the desktop logs out and in again once, because GNOME loads its
-extension only then.
+installs that package when it starts, before anybody is logged in. An RPM is installed with `dnf`, a DEB with
+`apt-get`, an Arch package with `pacman`, and a Nix package by copying its cached store closure into `/nix/store`
+and installing it into `/nix/var/nix/profiles/default`. An AppImage goes to `~/.local/bin`, and the desktop logs out
+and in again once, because GNOME loads its extension only then.
 
 ```sh
-images/putgd.sh 26.1224.11720-nightly fedora45 ubuntu26.04 appimage           # a release
+images/putgd.sh 26.1224.11720-nightly fedora45 ubuntu26.04 appimage nix        # a release
 images/putgd.sh b0d6bbc4a58f986d7400365a6b99a15703f74f50 fedora45 appimage     # a commit
 ```
 
@@ -78,6 +80,7 @@ changes that are not on GitHub yet, [`lab test`](../tests/README.md) builds the 
 ```sh
 git commit images/gnome                                        # only committed files are built
 images/build.sh images/gnome PUTGD_VERSION=26.1224.11720-nightly
+images/build.sh images/nixos DESKTOP=plasma                    # or DESKTOP=hyprland
 ```
 
 It builds on `lab66`, pushes to [the lab's registry](http://192.168.68.72:30500) and prints the tag. `PUTGD_VERSION`

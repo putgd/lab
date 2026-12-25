@@ -112,8 +112,22 @@
     "C+ /home/lab/.config/krfbrc 0600 lab lab - ${./kde/etc/skel/.config/krfbrc}"
     "C+ /home/lab/.config/kscreenlockerrc 0644 lab lab - ${./kde/etc/skel/.config/kscreenlockerrc}"
     "C+ /home/lab/.config/ksmserverrc 0644 lab lab - ${./kde/etc/skel/.config/ksmserverrc}"
+    "C+ /home/lab/.config/ksplashrc 0644 lab lab - ${./kde/etc/skel/.config/ksplashrc}"
     "C+ /home/lab/.config/kwalletrc 0644 lab lab - ${./kde/etc/skel/.config/kwalletrc}"
     "C+ /home/lab/.config/plasma-welcomerc 0644 lab lab - ${./kde/etc/skel/.config/plasma-welcomerc}"
+    "C+ /home/lab/.config/kded6rc 0644 lab lab - ${pkgs.writeText "kded6rc" ''
+      [General]
+      CheckUpdates=false
+
+      [Module-smart]
+      autoload=false
+
+      [Module-freespacenotifier]
+      autoload=false
+
+      [Module-kded_plasma_welcome]
+      autoload=false
+    ''}"
   ];
 
   environment.etc."lab/session.env".text = ''
