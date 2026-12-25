@@ -57,10 +57,11 @@ Terraform ──> one config per machine ──> USB image ──> k72 installs 
 terraform/
   state/       the private bucket that holds Terraform's state (exists)
   machines/    machine list, tokens, host keys, and the config each machine boots with (written)
-  cluster/     what runs on Kubernetes (part 2)
+  cluster/     what runs on Kubernetes: the image registry and the wall (part 2, started)
 usb/
   build.sh     runs the official CoreOS tool to make the image (written)
   pick.sh      runs on the stick: which machine is this? (written)
+wall/          the wall: live desktops, machine health and cluster state
 docs/
 ```
 
@@ -75,7 +76,7 @@ shouldn't be able to touch another.
 | `hashicorp/random` | the k3s join tokens |
 | `hashicorp/tls` | each machine's SSH host key, so we know it before first boot and never trust an unknown key |
 | `hashicorp/aws` | the state bucket |
-| `hashicorp/helm`, `hashicorp/kubernetes` | part 2 |
+| `hashicorp/kubernetes` | what runs on the cluster |
 
 ### What a machine's config contains
 
@@ -124,7 +125,8 @@ This repository is public, so these never go in it:
   stick when both machines are up.
 - **Network card addresses.** Not secret, but nobody else needs them. They are in `macs.auto.tfvars` on the
   workstation. `ip link` on a machine shows its address if the file is lost.
-- **The cluster login (kubeconfig).** It is copied once from k72 over SSH to the workstation.
+- **The cluster login (kubeconfig).** It was copied once from lab72 over SSH to `~/.kube/config` on the workstation, as
+  the context `lab`.
 
 Pull requests from the public must never run on this cluster. GitHub's own runners keep that job.
 
@@ -228,8 +230,14 @@ because a new server has new certificates. That is the price of one server inste
 
 ## Later parts
 
-- **Part 2, the cluster:** sharing GPUs between containers, a place for our images, a job queue, k3s upgrades, and
-  the GNOME and Plasma test images.
+- **Part 2, the cluster.** Running since 2026-12-24:
+  - **The wall**, on <http://192.168.68.72:30080>. It replaces the display wall and the health monitor that ran on the
+    workstation, adds a cluster page, and shows every test pod that has a port named `vnc`. See
+    [wall/README.md](../wall/README.md).
+  - **An image registry**, on port 30500 of every machine. Anyone on the network can pull from it; pushing needs a
+    password. It has no cleanup of old tags yet.
+
+  Still to do: the GNOME and Plasma test images, sharing GPUs between containers, a job queue and k3s upgrades.
 - **Part 3, the other four machines:** same stick, more entries in the machine list. aurora-amd is next. Its network
   link runs at 100 Mbit and needs a look first. **d69 goes last.** It signs and publishes every put.gd
   update, and the manager thread says the nightly signing keys exist only there. Those jobs and keys need a new home
