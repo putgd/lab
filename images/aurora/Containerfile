@@ -1,0 +1,64 @@
+# Aurora 45 (Universal Blue, KDE Plasma on Wayland) with a real login and no monitor.
+# Its screen is on VNC port 5900. Nothing in it waits for a person.
+# put.gd isn't in it: a pod mounts the AppImage it wants to test at /putgd, and lab-init installs it.
+#
+# Base image: ghcr.io/ublue-os/aurora:stable, version 45.20261222.1 (Fedora 45, Plasma and KWin 6.8.4).
+FROM ghcr.io/ublue-os/aurora:stable@sha256:2efe6af6acf1821d2f7d77f5e369c34f31754bf9213aa6e7300e4807caa063a4
+
+# Packages added on top of Aurora (not shipped by Aurora itself):
+# - krfb, x11vnc: serve the headless Wayland screen on VNC port 5900 without a password.
+# - gnome-keyring: serves org.freedesktop.secrets unlocked with no login password or wizard.
+# Everything else the desktop and smoke test need (python3-gobject, libei, libsecret, fuse/fuse3,
+# pipewire, wireplumber, gstreamer, openh264) comes from Aurora itself.
+# Install with weak deps off and fail the build if dnf upgrades or replaces anything Aurora ships.
+RUN set -e; \
+    rpm -qa | sort > /tmp/rpm-before; \
+    dnf -y --setopt=install_weak_deps=False install krfb x11vnc gnome-keyring; \
+    rpm -qa | sort > /tmp/rpm-after; \
+    removed=$(comm -23 /tmp/rpm-before /tmp/rpm-after); \
+    [ -z "$removed" ] || { echo "dnf changed Aurora packages:" >&2; echo "$removed" >&2; exit 1; }; \
+    comm -13 /tmp/rpm-before /tmp/rpm-after; \
+    rm /tmp/rpm-before /tmp/rpm-after; \
+    dnf clean all
+
+COPY common/files/ /
+COPY kde/files/ /
+
+# /home links to /var/home and /var starts nearly empty in this bootc image, so create /var/home
+# and /var/log before creating user lab or running lab-init.
+RUN set -e; \
+    mkdir -p /var/home /var/log; \
+    useradd --create-home --uid 1000 lab; \
+    chmod -R go= /home/lab/.local; \
+    systemctl set-default lab.target; \
+    systemctl add-wants lab.target lab-plasma@lab.service; \
+    systemctl --global enable lab-vnc.service lab-vnc-share.service; \
+    systemctl mask \
+      plasmalogin.service plasma-setup.service \
+      systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+      rtkit-daemon.service colord.service auditd.service audit-rules.service \
+      bootloader-update.service tailscaled.service \
+      aurora-groups.service rechunker-group-fix.service input-remapper.service \
+      ublue-system-setup.service \
+      brew-setup.service brew-update.timer brew-update.service brew-upgrade.timer brew-upgrade.service \
+      flatpak-preinstall.service flatpak-nuke-fedora.service flatpak-add-fedora-repos.service \
+      uupd.timer uupd.service \
+      bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service \
+      rpm-ostreed-automatic.timer rpm-ostreed-automatic.service \
+      rpm-ostree-countme.timer rpm-ostree-countme.service \
+      dnf-makecache.timer dnf-makecache.service \
+      fwupd-refresh.timer fwupd-refresh.service \
+      aurora-iwd-deprecation-notifier.timer aurora-iwd-deprecation-notifier.service; \
+    systemctl --global mask \
+      plasma-powerdevil.service plasma-restoresession.service plasma-startupsound.service \
+      ublue-user-setup.service \
+      podman-auto-update.timer podman-auto-update.service grub-boot-success.timer \
+      drkonqi-coredump-launcher.socket drkonqi-coredump-pickup.service \
+      drkonqi-sentry-postman.path drkonqi-sentry-postman.timer \
+      drkonqi-coredump-cleanup.timer drkonqi-coredump-cleanup.service
+
+# Aurora is an immutable image and only runs put.gd's AppImage, never an RPM, so no RPM
+# dependencies are downloaded here. The AppImage runs against the libraries Aurora ships.
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]
