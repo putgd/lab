@@ -23,7 +23,8 @@ RUN useradd --create-home --uid 1000 lab \
     && systemctl --global enable lab-vnc.service lab-vnc-share.service \
     && systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
          rtkit-daemon.service colord.service \
-    && systemctl --global mask plasma-powerdevil.service plasma-restoresession.service oo7-daemon.service
+    && systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
+         plasma-startupsound.service oo7-daemon.service
 
 # Download what put.gd's package needs, but don't install it: an AppImage has to work without it.
 ARG PUTGD_VERSION
