@@ -8,7 +8,7 @@ For a walkthrough without a reported defect, use the recipe's own assertion. A p
 
 Use a workstation with Git, Python 3, Helm, kubectl, jq and the lab's restricted agent configuration. The [agent role](../terraform/cluster/runs.tf) is limited to the runs namespace. Use the provisioned login. No administrator context, registry credentials or provider session is needed.
 
-From your **app branch**, set the three checkout locations. These examples assume sibling repositories. Adjust the paths to the lab and harness if your worktree is elsewhere. Use a dedicated clean checkout of the harness at the lab's recommended commit. Never switch another worker's branch.
+From your **app branch**, set the three checkout locations. These examples assume sibling repositories. Adjust the paths to the lab and harness if your worktree is elsewhere. Use the nightly pin for ordinary checks. [Comparisons](#compare-nightly-and-a-branch) use a separate clean checkout. Never switch another worker's branch.
 
 ```sh
 APP=$(git rev-parse --show-toplevel)
@@ -114,15 +114,24 @@ Private source checks require a native package the lab builds. For an AppImage, 
 
 ## Compare nightly and a branch
 
-Run this **instead of** the single desktop command when you need a pair. Keep the branch unchanged for the entire comparison. At startup the controller resolves `refs/remotes/origin/nightly` in the app checkout once. The local `nightly` branch may point elsewhere. The controller builds that baseline, then snapshots the current app branch for a second build. It uses two fresh sessions on the same desktop worker. The same harness commit, desktop profile, package format, recipe and frame must appear on both sides.
+Run this **instead of** the single desktop command. Keep the app branch unchanged. The controller resolves the app's `refs/remotes/origin/nightly` once, builds that baseline, then snapshots the branch. Both runs use the same harness, desktop profile, worker, package format and recipe in fresh sessions.
+
+The nightly pin `8c38027` ignores `comparisonTheme`. Use a harness with [comparison support](https://github.com/putgd/test-harness/pull/45) so each side records its dark theme and assertion steps. The private worktree below leaves `nightly/harness.rev` unchanged.
 
 ```sh
-cd "$HARNESS"
-python3 -B "$LAB/compare.py" --source "$APP" --desktop "$DESKTOP" \
-  --recipe "$RECIPE" --frame 01-folder.png
+COMPARE_REV=dc84b7d3cc23faaef6f55ee1759b74e5faa3a272
+COMPARE_DIR=$(mktemp -d) &&
+git -C "$HARNESS" worktree add --detach "$COMPARE_DIR/harness" "$COMPARE_REV" &&
+(
+  cd "$COMPARE_DIR/harness" &&
+  python3 -B "$LAB/compare.py" --source "$APP" --desktop "$DESKTOP" \
+    --recipe "$RECIPE" --frame 01-folder.png
+)
 ```
 
-The example frame is specific to the configuration folder check. Omit the frame flag for the first matching named action in another check. If the issue happens during a particular action, name that frame explicitly. Generic opening and closing pictures may miss the bug.
+`01-folder.png` shows the open folder in the Kubuntu `settings_folders.config_file` example. For another check, omit `--frame` or name the exact picture. An explicit filename must appear at the same step on both sides. The controller never substitutes another frame.
+
+Without `--frame`, a failure paired with a pass needs a unique match for the failed interaction. The filenames can differ. A failure paired with `couldnt-run` has no match. Otherwise the controller tries the first shared numbered action, skipping `before` and `after`.
 
 The command prints the private manifest path at startup. Wait for it to finish before reading the final verdicts and matched frame. Confirm the baseline SHA in the manifest, then check the branch revision, the shared action and the files alongside it.
 
@@ -139,7 +148,11 @@ fi
 
 If the manifest lists a pair, open both pictures in a trusted private viewer and look for the expected change. If you need OCR, run it in a private lab pod. Never run OCR on the workstation. File hashes alone cannot verify the visible change.
 
-A matched pair does not turn a failing baseline into a pass. Exit 1 means at least one side failed or was blocked, with or without matching pictures. Exit 2 means a setup or integrity error, or two successful checks without a matching pair. The per-side logs and receipts stay under the comparison directory. Never substitute another frame to hide a failure.
+Read both results in the manifest. The comparison directory keeps each side's logs and receipts.
+
+- `0` — Both checks passed and the controller saved a pair. Inspect it to judge the change.
+- `1` — At least one check returned `failed` or `couldnt-run`, with or without a pair.
+- `2` — Setup, controller or evidence integrity errors take priority over a failed check. Two passes without a pair also return `2`.
 
 ## Inspect the result
 
@@ -168,10 +181,13 @@ kubectl --kubeconfig "$HOME/.kube/lab-agent" get pods -n runs -o wide
 Interrupt your own controller normally to cancel. It removes its jobs and temporary transfers. Leave other jobs, caches, images, storage, signers and provider sessions alone. Keep only the minimum private material needed to explain the issue. Respect holds and unique failures. Never upload a run folder, private picture, log, recording, credential or unreviewed crop. The scheduled publisher selects small crops only from allowlisted synthetic scenes with verified evidence. A private trial stays private.
 
 
-Keep each temporary checkout until its jobs finish. Return to the app and remove only the clean temporary checkouts you created in this shell. Remove the update checkout first.
+Keep each temporary checkout until its jobs finish. Return to the app and remove only the clean temporary checkouts you created in this shell.
 
 ```sh
 cd "$APP"
+if [ -n "${COMPARE_DIR:-}" ] && [ -d "$COMPARE_DIR/harness" ]; then
+  git -C "$HARNESS" worktree remove "$COMPARE_DIR/harness" && rmdir "$COMPARE_DIR"
+fi
 if [ -n "${UPDATES:-}" ] && [ -d "$UPDATES/harness" ]; then
   git -C "$HARNESS" worktree remove "$UPDATES/harness" && rmdir "$UPDATES"
 fi
