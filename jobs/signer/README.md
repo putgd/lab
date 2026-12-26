@@ -1,62 +1,80 @@
-# Move package publishing off d69
+# Package signing and publishing on lab72
 
-**The production writer is still d69.** The cluster's [CronJob](publish.yaml) is suspended. It has no signing
-secret, populated volume or assigned node. It polls GitHub every ten minutes once enabled. It uses the
-[same pinned signer](../../signer/Containerfile) as d69, independent of the release being signed. The
-publisher verifies release inputs, signs nightly packages, updates pkg.put.gd and checks read-back. Stable
-releases wait for signatures from the workstation. Never put the stable private keys on a worker.
+The [CronJob](publish.yaml) runs every ten minutes on lab72, the control-plane node. It runs one
+publisher at a time. Keep the old signer timer on d69 disabled. Never run two writers against
+the same repositories. The [pinned publisher](../../signer/Containerfile) is independent of the
+release it signs. It verifies downloads, signs nightly packages, publishes them and checks the
+CDN before advancing the feed. Stable releases wait for signatures from the workstation.
+
+## Access and storage
+
+- The [infrastructure](../../terraform/cluster/signing.tf) owns the Secrets Manager entry and
+  limits its dedicated reader to the current version. The value and reader access key are
+  provisioned outside Terraform. The secret is binary JSON with five base64-encoded
+  file values named `nightly.gpg`, `nightly.key`, `signer.json`, `aws-config` and `aws-credentials`. The role
+  and its source identity stayed the same at cutover. Never put stable private keys here.
+- Only the init container mounts the reader credential from the Kubernetes Secret
+  `signer-reader`. It retrieves the five inputs into a memory volume. The publisher imports
+  GPG into a temporary home in memory and checks both public keys against the pinned release
+  code. It does not mount the reader credential. Neither container has a Kubernetes API token.
+- Protect administrative access, pod creation, exec, logs and backups. The reader credential
+  can retrieve the signing keys. Rotate it outside Terraform by creating a second access key
+  for the existing reader, updating the `id` and `secret` fields through a private input stream,
+  verifying access
+  with the new key and retiring the old one. Never include material in arguments or logs.
+- Ordinary desktop pods run on workers. Admission rejects direct assignment to lab72 and broad
+  or control-plane tolerations in the three desktop namespaces. The control plane still hosts
+  other services. Its administrators are trusted with release credentials.
+- `repository-state` is an 80 GiB local-path claim on lab72. It holds both repository trees,
+  downloads, stages, publishing records and receipts. Monitor free disk on the node. The frozen
+  d69 copy only represents the cutover. Preserve current
+  backups separately and verify restoration before retiring its disk.
+
+## Check the live writer
+
+```sh
+kubectl --context lab -n package-signer get cronjob,jobs,pods,pvc -o wide
+kubectl --context lab -n package-signer logs "job/$JOB" -c publisher
+```
+
+Set `JOB` to a completed publisher job. An empty list of publications means the poll found
+nothing new to publish. Check the receipt and the public feed for a real release before
+calling it published. A manual job can publish immediately and can overlap a scheduled job.
+Suspending the CronJob leaves any active jobs running. Reapplying the manifest enables it.
 
 ## Rehearse without production access
 
-Run from the lab repository. The rehearsal namespace denies ingress and egress. Install the suspended
-manifest only during initial setup. Reapplying it to an active installation will pause publication.
+Run from the lab repository. The rehearsal namespace denies ingress and egress. These tests use the same node placement as the publisher.
 
 ```sh
 kubectl --context lab apply -f jobs/signer/rehearse.yaml
-kubectl --context lab -n signer-rehearsal wait job/signer-6cebf69802f2 --for=condition=complete --timeout=20m
-kubectl --context lab -n signer-rehearsal logs job/signer-6cebf69802f2
+kubectl --context lab -n signer-rehearsal wait job/signer-lab72-6cebf69802f2 --for=condition=complete --timeout=20m
+kubectl --context lab -n signer-rehearsal logs job/signer-lab72-6cebf69802f2
 jobs/signer/check-start.sh
 python3 -IB jobs/signer/test_handoff.py "$DESKTOP_REPO"
 ```
 
 Set `DESKTOP_REPO` to a local put.gd desktop Git checkout containing the pinned commit. The first job runs 18
 release tests with throwaway keys, real packaging tools and fake publishing clients. Its fixed name reuses a
-completed job until the one-day expiry. The startup check copies the installed CronJob template, replaces
-all volumes with memory, generates a temporary key and runs `status`. The transport test uses a temporary
+completed job until the one-day expiry. The startup check copies the installed CronJob template, removes
+the retrieval step, replaces all volumes with memory, generates a temporary key and runs `status`. The transport test uses a temporary
 offline pod and synthetic data. None of these exercises production AWS permissions or CDN propagation.
 When updating the signer, review the pinned revision in both the image and workstation adapter, build with
-`images/build.sh signer`, update the rehearsal tag and both digest references, and repeat the tests.
+`images/build.sh signer`, update the image references in both manifests and the workstation adapter, and repeat the tests.
 
-## Cut over once
+## Restore or roll back
 
-1. Assign a dedicated, trusted machine with enough free disk for the 80 GiB claim and working space.
-   Reserve it with label `lab.put.gd/signer=dedicated` and taint `lab.put.gd/signer=dedicated:NoSchedule`.
-   Verify admission rules prevent ordinary test workloads from selecting or tolerating that machine.
-   Restrict access to the namespace, node, storage, backups, pod creation and exec. A taint alone does not
-   provide isolation from users who can request arbitrary pods. Confirm encryption and restore procedures
-   before deploying secrets. The local-path volume binds on first use. Plan recovery on another machine.
-2. Verify a restorable encrypted backup of d69's nightly GPG and minisign keys. Compare both public keys
-   with the trusted keys in the pinned desktop revision. Provision `nightly-signing` through a dedicated
-   secret delivery path. The five file references in [publish.yaml](publish.yaml) are the nightly GPG
-   export, nightly minisign key, signer settings and the two AWS profile files. Use a separate identity
-   limited to the existing publisher role. Keep secret material out of manifests, Terraform state, shell
-   arguments and logs. Test AWS read access and review effective publish permissions before activation.
-3. Arrange a release freeze and get approval to transfer the writer. Wait for no pending stable stage and
-   no active publisher. Disable d69's signer timer **only at that point** and hold its state lock during
-   the final copy. Keep the cluster schedule suspended. Copy the complete state from
-   `~/.local/state/putgd-signer/` to the root of `repository-state` as uid and gid 1000. Preserve hard
-   links, permissions and relative links. Verify file hashes, both current workspace trees, receipts and
-   retirement records. The state measured about 22 GiB on 2026-12-25. Keep an independent backup.
-4. Run the pinned tool's `status` against the restored state in isolation. Compare both published versions
-   with d69 and the public feeds. Check the signing keys and AWS profile in isolation. After approval,
-   place `.cutover-approved` at the volume root. A manual copy of the CronJob can now publish and retire
-   files even while the schedule is suspended. Run one controlled job with d69 stopped. Inspect the
-   receipt and read back the signed repositories, mirrors and feeds. Enable the schedule in the manifest
-   after verification. Observe a real nightly publication and test restoring the new state before
-   retiring the old disk.
-5. For rollback, suspend Kubernetes and wait for active jobs and any handoff to finish. Reconcile partial
-   uploads, feed versions and retirement records. If anything advanced, restore the newest consistent
-   state to d69 under its lock before restarting its timer. Never publish from two independent copies.
+1. Suspend the CronJob and wait for all publisher and handoff pods to finish. Verify the old
+   timer is disabled. Reconcile any interrupted upload with the CDN, public feeds and receipts.
+2. Restore the latest consistent state under the signer's lock. Preserve hard links, relative
+   links, ownership and modes. Compare the file list and hashes, both channel versions, feed
+   signatures and the pending retirement records. Verify there is no unexpected stable stage.
+3. Test key retrieval, both public fingerprints and the assumed publishing role without
+   publishing. The publisher requires the `.cutover-approved` marker at the volume root.
+   Withhold that marker during a restore. The suspended schedule alone does not block manual jobs.
+4. Enable only the chosen writer after verification. If returning to d69, update its frozen
+   copy first and keep Kubernetes suspended. If returning to lab72, keep d69 disabled, reinstate
+   the marker, run one controlled poll and then resume the schedule.
 
 ## Sign an approved stable stage
 

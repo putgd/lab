@@ -286,9 +286,12 @@ because a new server has new certificates. That is the price of one server inste
   - The results and scripts of its `~/work/map-suite` (map tests) are saved on f44 in
     `~/archives/aurora-amd-map-suite-20261224.tar.zst`. No newer files were there before the erase. The rest of the
     old system is gone, with the nightly's Aurora row and its saved Proton test session.
-  - **d69 goes last.** It is still the sole publisher. The [Kubernetes replacement](../jobs/signer/README.md)
-    passed offline signing tests and is suspended. Move the nightly keys and repository state under a single
-    writer, verify backups and account for the other timers and historical archives before retiring d69.
+  - **m74 is now lab74.** The registry moved to its 1 TB SSD. The service still answers on port 30500
+    on every node. All 118 tags matched after the move. The old volume on lab72 was released.
+  - **d69 goes last.** The [package publisher](../jobs/signer/README.md) now runs on lab72.
+    The transfer verified all 1,148 files, the public feeds and repository metadata. The old signer
+    timer is disabled. Before retiring d69, verify a real publication, back up and restore current
+    state, and account for the other timers and historical archives.
 - **Parity check, 2026-12-25:** the smoke test and the ten checks in `tests/parity.py` ran on all 19 desktops, on both
   machines. 75 of the 76 runs passed. Budgie on Ubuntu failed on `lab66`, because its window manager crashes when a
   second screen is added. The whole set takes about seven minutes per machine.
