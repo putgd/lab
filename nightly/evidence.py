@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import urllib.error
@@ -50,20 +51,37 @@ def read(path, ref='main'):
     return base64.b64decode(reply['content']).decode()
 
 
-def _append_race(error, base):
+def _append_race(error, commit, base):
     # Git can reject before sending objects, or lose the ref lock after sending them.
     if error.returncode != 1:
         return False
-    for line in error.stdout.decode(errors='replace').splitlines():
-        if not line.startswith('!\t') or ':refs/heads/main\t' not in line:
+    for line in (error.stdout or b'').decode(errors='replace').splitlines():
+        if not line.startswith(f'!\t{commit}:refs/heads/main\t'):
             continue
         status = line.split('\t', 2)[2]
-        if status in ('[rejected] (fetch first)', '[rejected] (non-fast-forward)'):
+        if status in ('[rejected] (fetch first)', '[rejected] (non-fast-forward)',
+                      '[remote rejected] (incorrect old value provided)'):
             return True
         if status.startswith('[remote rejected] '):
             mismatch = rf"cannot lock ref 'refs/heads/main': is at {SHA} but expected {base}\b"
-            return bool(re.search(mismatch, status + '\n' + error.stderr.decode(errors='replace')))
+            return bool(re.search(mismatch, status + '\n' + (error.stderr or b'').decode(errors='replace')))
     return False
+
+
+def _push_failure(error, race):
+    # Keep diagnostics useful without logging arbitrary server output.
+    if race:
+        return 'another writer advanced main twice'
+    details = (error.stderr or b'') + (error.stdout or b'')
+    for needle, reason in ((b'Host key verification failed', 'SSH host verification failed'),
+                           (b'Permission denied', 'permission denied'),
+                           (b'[remote rejected]', 'remote rejected the update'),
+                           (b'Connection reset', 'connection reset'),
+                           (b'Could not resolve hostname', 'hostname lookup failed'),
+                           (b'timed out', 'connection timed out')):
+        if needle in details:
+            return reason
+    return 'unrecognized Git or SSH error'
 
 
 def push(path, text, images):
@@ -105,7 +123,12 @@ def push(path, text, images):
                 old_base, old_records = previous
                 if base == old_base or not old_records.issubset(records):
                     raise ValueError('Expected an append to evidence history')
-                git('merge-base', '--is-ancestor', old_base, base)
+                try:
+                    git('merge-base', '--is-ancestor', old_base, base)
+                except subprocess.CalledProcessError as error:
+                    if error.returncode != 1:
+                        raise
+                    raise ValueError('Expected an append to evidence history') from error
             listing = tree([e + b'\0' for e in records] + [entry(folder, record_tree)])
             siblings = [e + b'\0' for e in top if e.partition(b'\t')[2] != b'records']
             root = tree(siblings + [entry('records', listing)])
@@ -115,7 +138,10 @@ def push(path, text, images):
                 git('push', '--porcelain', 'origin', commit + ':refs/heads/main', stderr=subprocess.PIPE)
                 return commit
             except subprocess.CalledProcessError as error:
-                if previous is not None or not _append_race(error, base):
+                race = _append_race(error, commit, base)
+                if previous is not None or not race:
+                    print('Evidence push failed on attempt', 1 if previous is None else 2,
+                          '-', _push_failure(error, race), file=sys.stderr)
                     raise
                 previous = base, set(records)
 

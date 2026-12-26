@@ -1,5 +1,6 @@
 """Privacy, retry and retention contracts for scheduled evidence."""
 import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -143,9 +144,12 @@ class AppendRace(unittest.TestCase):
         self.git('init', '-q', '-b', 'writer')
         self.git('config', 'uploadpack.allowFilter', 'true')
         self.git('config', 'uploadpack.allowAnySHA1InWant', 'true')
+        for n in range(9):
+            self.write('index.txt', str(n))
         self.base = self.write(self.original, 'old')
         self.git('branch', 'main')
         self.fetches = self.pushes = 0
+        self.log = self.enterContext(patch('sys.stderr', new_callable=io.StringIO))
         self.enterContext(patch.object(evidence.subprocess, 'run', self.intercept))
         self.enterContext(patch.object(evidence, 'api', side_effect=AssertionError('Unexpected API call')))
 
@@ -167,12 +171,14 @@ class AppendRace(unittest.TestCase):
             cmd = [*cmd[:-1], str(self.repo)]
         if cmd[1] == 'fetch':
             self.fetches += 1
+            self.assertIn('--depth=1' if self.fetches == 1 else '--depth=8', cmd)
+            self.assertIn('--filter=tree:0', cmd)
         if cmd[1] == 'push':
             self.pushes += 1
             self.assertLessEqual(self.pushes, 2)
             self.assertEqual(cmd[2:-1], ['--porcelain', 'origin'])
             self.assertRegex(cmd[-1], r'^[a-f0-9]{40}:refs/heads/main$')
-            if self.pushes == 1:
+            if self.pushes == 1 and not (self.repo / '.git/hooks/pre-receive').exists():
                 self.git('update-ref', 'refs/heads/main', 'writer', self.base)
             if self.failures:
                 status, message = self.failures.pop(0)
@@ -201,6 +207,50 @@ class AppendRace(unittest.TestCase):
         api.assert_called_once_with('/contents/' + folder + '?ref=' + head)
         self.assertIn('/blob/' + head + '/', url)
 
+    def test_real_stale_push_deepens_and_preserves_the_other_append(self):
+        winner = self.write(self.other, 'other')
+        self.failures = []
+        commit = evidence.push(self.path, 'new', {})
+        self.assertEqual((self.fetches, self.pushes), (2, 2))
+        self.assertEqual(self.git('rev-parse', 'main^'), winner)
+        self.assertEqual(self.git('diff', '--name-only', winner, commit), self.path)
+        self.assertEqual(self.log.getvalue(), '')
+
+    def test_unrelated_history_even_with_identical_records_is_not_an_append(self):
+        self.git('checkout', '-q', '--orphan', 'unrelated')
+        winner = self.write('index.txt', 'replacement')
+        self.git('branch', '-M', 'writer')
+        self.assertEqual(self.git('rev-parse', 'writer:records'), self.git('rev-parse', 'main:records'))
+        self.failures = []
+        with self.assertRaisesRegex(ValueError, 'Expected an append'):
+            evidence.push(self.path, 'new', {})
+        self.assertEqual((self.fetches, self.pushes), (2, 1))
+        self.assertEqual(self.git('rev-parse', 'main'), winner)
+
+    def test_ancestry_beyond_the_depth_limit_is_not_assumed(self):
+        for n in range(9):
+            winner = self.write(self.other, str(n))
+        self.failures = []
+        with self.assertRaisesRegex(ValueError, 'Expected an append'):
+            evidence.push(self.path, 'new', {})
+        self.assertEqual((self.fetches, self.pushes), (2, 1))
+        self.assertEqual(self.git('rev-parse', 'main'), winner)
+
+    def test_receive_pack_loses_a_real_race_after_advertising_main(self):
+        winner = self.write(self.other, 'other')
+        self.failures = []
+        hook = self.repo / '.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nset -eu\n'
+                        'unset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES\n'
+                        f'git update-ref refs/heads/main {winner} {self.base}\n'
+                        'mv "$0" "$0.done"\n')
+        hook.chmod(0o700)
+        commit = evidence.push(self.path, 'new', {})
+        self.assertEqual((self.fetches, self.pushes), (2, 2))
+        self.assertEqual(self.git('rev-parse', 'main'), commit)
+        self.assertEqual(self.git('rev-parse', 'main^'), winner)
+        self.assertEqual(self.git('diff', '--name-only', winner, commit), self.path)
+
     def test_git_rejects_stale_push_and_winner_owns_folder(self):
         winner = self.write(self.path, 'winner')
         self.failures = []  # Let the local Git server reject the stale push.
@@ -222,6 +272,7 @@ class AppendRace(unittest.TestCase):
         with self.assertRaises(CalledProcessError):
             evidence.push(self.path, 'new', {})
         self.assertEqual((self.fetches, self.pushes), (2, 2))
+        self.assertIn('another writer advanced main twice', self.log.getvalue())
         self.assertEqual(self.git('rev-parse', 'main'), winner)
 
     def test_no_retry_against_unchanged_tip(self):
@@ -231,14 +282,21 @@ class AppendRace(unittest.TestCase):
         self.assertEqual((self.fetches, self.pushes), (2, 1))
 
     def test_unrelated_failures_are_final_even_if_main_moved(self):
+        wrong = "cannot lock ref 'refs/heads/main': is at " + '1' * 40 + ' but expected ' + '2' * 40
         for status, message in [('', 'Permission denied'), ('', 'Connection reset'),
                                 ('[remote rejected] (failed to update ref)', 'cannot lock ref'),
+                                ('[remote rejected] (failed to update ref)', wrong),
                                 ('[remote rejected] (pre-receive hook declined)', '')]:
             with self.subTest(message=message, status=status):
                 self.fetches = self.pushes = 0
                 self.base = self.git('rev-parse', 'main')
                 self.write('index.txt', status + message)
-                self.failures = [(status, message)]
+                self.log.seek(0)
+                self.log.truncate()
+                self.failures = [(status, message + ' private diagnostic')]
                 with self.assertRaises(CalledProcessError):
                     evidence.push(self.path, 'new', {})
+                self.assertIn('attempt 1', self.log.getvalue())
+                self.assertIn('remote rejected' if status else message.lower(), self.log.getvalue())
+                self.assertNotIn('private diagnostic', self.log.getvalue())
                 self.assertEqual((self.fetches, self.pushes), (1, 1))
