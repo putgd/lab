@@ -14,13 +14,16 @@ spec:
 ---
 apiVersion: batch/v1
 kind: Job
-metadata: {name: signer-6cebf69802f2, namespace: signer-rehearsal}
+metadata: {name: signer-lab72-6cebf69802f2, namespace: signer-rehearsal}
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 1200
   ttlSecondsAfterFinished: 86400
   template:
     spec:
+      nodeSelector: {kubernetes.io/hostname: lab72}
+      tolerations:
+      - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
       restartPolicy: Never
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -32,7 +35,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
       - name: signer
-        image: localhost:30500/signer:6cebf69802f2
+        image: localhost:30500/signer@sha256:6c01ff82d71a478a600c5333bb8e1a2503f49e0bcb48e9e428617173ca0e1358
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

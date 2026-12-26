@@ -16,7 +16,6 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run(stable.KUBE + ['create', '--dry-run=server', '-f', '-', '-o', 'name'],
                    input=json.dumps(pod), text=True, check=True)
     spec = pod['spec']
-    del spec['nodeSelector'], spec['tolerations']
     spec['securityContext']['fsGroup'] = 1000
     spec['volumes'] = [dict(name=name, emptyDir=dict(medium='Memory')) for name in ('stage', 'out')]
     spec['containers'][0]['volumeMounts'] = [dict(name=name, mountPath='/' + name) for name in ('stage', 'out')]

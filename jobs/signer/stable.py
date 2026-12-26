@@ -22,8 +22,8 @@ def handoff(tag):
               dict(name='state', mountPath='/out', subPath=stage + '/signatures')]
     return dict(apiVersion='v1', kind='Pod',
                 metadata=dict(generateName='stable-handoff-', labels=dict(app='stable-handoff')),
-                spec=dict(nodeSelector={'lab.put.gd/signer': 'dedicated'},
-                          tolerations=[dict(key='lab.put.gd/signer', value='dedicated', effect='NoSchedule')],
+                spec=dict(nodeSelector={'kubernetes.io/hostname': 'lab72'},
+                          tolerations=[dict(key='node-role.kubernetes.io/control-plane', operator='Exists', effect='NoSchedule')],
                           automountServiceAccountToken=False, enableServiceLinks=False, restartPolicy='Never',
                           activeDeadlineSeconds=1800, terminationGracePeriodSeconds=1,
                           securityContext=dict(runAsNonRoot=True, runAsUser=1000, runAsGroup=1000,
