@@ -65,6 +65,8 @@ class Publish(unittest.TestCase):
             run = self.run_folder(f'work/{dispatch_desktop}-appimage-abcd/one', **changes)
             item.archive_sha256 = 'e' * 64
             item.bind(run.resolve(), self.pin, self.harness.bundle)
+            if changes.get('result', 'passed') == 'passed':
+                item.audited = {'review.trim'}
         return item
 
     def sent(self):
@@ -108,13 +110,9 @@ class Publish(unittest.TestCase):
                         with self.assertRaises(map_publish.ProvenanceError):
                             map_publish.validate(Path(root).resolve(), item)
 
-    def test_unknown_failure_cannot_leave_its_dispatch_pass_in_the_queue(self):
-        # Two real terminal receipts. Only the failed recipe has an unknown
-        # check, which the pinned exporter silently leaves out of both lists.
-        desktop = self.profiles['mint']
-        run = self.run_folder('work/mint-appimage-abcd/run', desktop=desktop)
-        other = self.run_folder('second', desktop=desktop, result='failed', checks=['unknown.fixture'])
-        name = 'review.play'
+    def append_attempt(self, run, name, result, **changes):
+        desktop = json.loads((run / 'run.json').read_bytes())['desktop']
+        other = self.run_folder(name, desktop=desktop, result=result, **changes)
         out = run / 'recipes' / name
         (other / 'recipes/review.trim').rename(out)
         for file, field in [('receipt.json', 'interactions'), ('coverage.json', 'entries')]:
@@ -123,14 +121,117 @@ class Publish(unittest.TestCase):
             for row in doc[field]:
                 row.update(recipe=name)
             path.write_text(json.dumps(doc))
-        collect.mark_terminal(out, 1)
-        failed, = json.loads((other / 'results.json').read_bytes())['results']
-        failed.update(recipe=name, evidence=name, code=api.recipe_version(name))
-        for file, field, row in [('run.json', 'recipes', dict(name=name)), ('results.json', 'results', failed)]:
+        collect.mark_terminal(out, int(result == 'failed'))
+        attempt, = json.loads((other / 'results.json').read_bytes())['results']
+        attempt.update(recipe=name, evidence=name, code=api.recipe_version(name))
+        for file, field, row in [('run.json', 'recipes', dict(name=name)), ('results.json', 'results', attempt)]:
             path = run / file
             doc = json.loads(path.read_bytes())
             doc[field].append(row)
             path.write_text(json.dumps(doc))
+
+    def test_interrupted_pass_is_excluded_on_read_back(self):
+        self.exercise_interrupted_pass(outage=False)
+
+    def test_interrupted_pass_is_excluded_from_queue_and_retry(self):
+        self.exercise_interrupted_pass(outage=True)
+
+    def exercise_interrupted_pass(self, *, outage):
+        trim, play, speed = 'review.trim', 'review.playback', 'review.speeds'
+        mint = self.run_folder('mint', desktop=self.profiles['mint'])
+        self.append_attempt(mint, play, 'passed', interactions=['review.play'])
+        self.append_attempt(mint, speed, 'failed', interactions=['review.speed'])
+        out = mint / 'recipes' / trim
+        receipt = json.loads((out / 'receipt.json').read_bytes())
+        receipt['environment']['interrupted'] = True
+        (out / 'receipt.json').write_text(json.dumps(receipt))
+        collect.mark_terminal(out, 0)
+        # The real exporter accepts both passes. Only the matrix sees the interruption.
+        control = self.fixture.record([mint])
+        self.assertCountEqual([r['recipe'] for r in control['checks']], [trim, play])
+        self.assertFalse(nightly_desktops.verdict(out, trim)['green'])
+
+        args = SimpleNamespace(scheduled=True, tier='weekly', tag='v26.1222.9030-nightly',
+                               seed='123', desktop=None, recipe=[])
+        config = dict(registry='fixture', nightly=[], desktops={
+            key: dict(checks=profile, package='appimage') for key, profile in self.profiles.items()})
+
+        def plan(profile, tier, seed):
+            return [trim, play, speed] if profile == self.profiles['mint'] else [trim]
+
+        def worker(source, desktop, version, recipes, package, node, minutes, *, delivery):
+            run = lab.LOGS / f'{desktop}-appimage-abcd/run'
+            if desktop == 'mint':
+                run.parent.mkdir()
+                mint.rename(run)
+            else:
+                self.run_folder(run, desktop=self.profiles[desktop],
+                                result='failed' if desktop == 'kubuntu' else 'passed')
+            delivery.announced = True
+            delivery.archive_sha256 = 'e' * 64
+            delivery.bind(run, source.commit, source.bundle)
+            return [dict(recipe=row['recipe'], result=row['result'], folder=str(run.parent))
+                    for row in json.loads((run / 'results.json').read_bytes())['results']]
+
+        lab = SimpleNamespace(CONFIG=config, LOGS=self.root, Harness=lambda: self.harness,
+                              has_image=lambda _: True, checks=worker)
+        with patch.object(suite_plan, 'plan', plan), patch('matrix_samples.publish'):
+            deadline = time.monotonic() + 5400
+            if outage:
+                self.remote.side_effect = ConnectionError()
+                with self.assertRaises(map_publish.TransportError):
+                    matrix.run(lab, nightly_desktops, args, self.root, deadline)
+            else:
+                self.assertFalse(matrix.run(lab, nightly_desktops, args, self.root, deadline))
+
+        report = json.loads((self.root / 'weekly.json').read_bytes())
+        rows = {row['desktop']: row for row in report['rows']}
+        row = rows['mint']
+        self.assertEqual((row['passed'], row['unverified'], row['failed']), (1, [trim], [speed]))
+        self.assertNotIn('delivery_error', row)
+        self.assertEqual(rows['debian']['passed'], 1)
+        self.assertEqual(rows['kubuntu']['failed'], [trim])
+        doc = self.sent()
+        self.assertCountEqual([(r['desktop'], r['recipe'], r['result']) for r in doc['checks']],
+                              [(self.profiles['mint'], play, 'passed'), (self.profiles['debian'], trim, 'passed')])
+        self.assertCountEqual([(r['desktop'], r['recipe']) for r in doc['unexplained']],
+                              [(self.profiles['mint'], speed), (self.profiles['kubuntu'], trim)])
+        if outage:
+            self.assertEqual(row['delivery'], 'queued')
+            record, = self.queue.iterdir()
+            _, text, attachments = map_publish.checked_record(record)
+            self.assertEqual((text, attachments), self.remote.call_args.args[1:])
+            self.remote.side_effect = None
+            map_publish.flush(self.queue)
+            self.assertEqual(self.remote.call_args_list[0], self.remote.call_args_list[1])
+        self.assertFalse(list(self.queue.iterdir()))
+
+    def test_no_queue_entry_without_any_matrix_approval(self):
+        item = self.scheduled('mint')
+        item.audited = frozenset()
+        with self.assertRaisesRegex(ValueError, 'No eligible'):
+            map_publish.publish(self.fixture.base / 'work', [item], self.harness)
+        self.remote.assert_not_called()
+        self.assertFalse(self.queue.exists())
+
+    def test_unverified_pass_still_requires_exact_attempt_before_filtering(self):
+        item = self.scheduled('mint')
+        item.audited = frozenset()
+        map_publish.validate(item.run.parent.parent, item)
+        row = item.expected['review.trim']
+        for checks in ([], [dict(row, desktop=self.profiles['debian'])]):
+            with self.subTest(checks=checks):
+                item.rejection = None
+                map_publish.reconcile([item], {'one': checks})
+                self.assertEqual(item.rejection, 'evidence')
+
+    def test_unknown_failure_cannot_leave_its_dispatch_pass_in_the_queue(self):
+        # Two real terminal receipts. Only the failed recipe has an unknown
+        # check, which the pinned exporter silently leaves out of both lists.
+        desktop = self.profiles['mint']
+        run = self.run_folder('work/mint-appimage-abcd/run', desktop=desktop)
+        name = 'review.play'
+        self.append_attempt(run, name, 'failed', checks=['unknown.fixture'])
         names = ['review.trim', name]
         bad = map_publish.dispatch(dict(desktops=dict(mint=dict(checks=desktop))), 'mint', 'appimage',
                                    names, 'v26.1222.9030-nightly')

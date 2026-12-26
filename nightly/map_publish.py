@@ -212,7 +212,7 @@ def validate(work, item):
                 item.expected[done['recipe']]['issue'] = done['issue']
 
 
-def reconcile(deliveries, found):
+def reconcile(deliveries, found, *, filtered=False):
     """Only the current record may account for a scheduled pass or failure."""
     public = {}
     for group in found.values():
@@ -230,6 +230,10 @@ def reconcile(deliveries, found):
         # attempt of the same recipe cannot stand in for a missing one.
         passes = set()
         for name, expected in item.expected.items():
+            # Check the full exporter output first. Only the queue and its
+            # read-back intentionally omit passes the matrix did not verify.
+            if filtered and expected['result'] == 'passed' and name not in item.audited:
+                continue
             if any(expected.items() <= row.items() for row in public.get(name, ())):
                 if expected['result'] == 'passed':
                     passes.add(name)
@@ -280,7 +284,8 @@ def without_unverified_passes(record, found, attachments, items):
     # drop a failure, rerun a proof gate on a smaller input, or reopen a run.
     allowed = {(item.target['desktop'], item.target['package'], name): expected
                for item in items if not item.rejection
-               for name, expected in item.expected.items() if expected['result'] == 'passed'}
+               for name, expected in item.expected.items()
+               if expected['result'] == 'passed' and name in item.audited}
 
     def keep(row):
         if row['result'] != 'passed':
@@ -419,11 +424,11 @@ def publish(work: Path, deliveries, harness):
             # A backlog retry can fail before this record reaches send().
             if all(item.target is not None for item in deliveries):
                 found, _, _ = checked_record(record)
-                reconcile(deliveries, found)
+                reconcile(deliveries, found, filtered=True)
             raise
     except ValueError as error:
         raise ProvenanceError('Map queue or read-back validation failed') from error
     if verified is None:
         raise ProvenanceError('Missing published map record')
-    reconcile(deliveries, verified[1])
+    reconcile(deliveries, verified[1], filtered=True)
     return verified
