@@ -26,7 +26,7 @@ class Seed(unittest.TestCase):
                 compare.options(args + seed + extra)
 
     def test_refuse_an_unpublished_tip(self):
-        with patch.object(compare.lab, 'git', return_value='a' * 40), patch.object(compare.lab, 'Source') as source, \
+        with patch.object(compare.lab, 'run', return_value=b'a' * 40 + b'\trefs/heads/nightly\n'), patch.object(compare.lab, 'Source') as source, \
                 patch.object(compare.lab.SessionJobs, 'start') as start:
             source.return_value.base = 'b' * 40
             with self.assertRaisesRegex(compare.lab.Failed, 'Fetch origin/nightly'):
