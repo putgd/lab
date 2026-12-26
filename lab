@@ -9,6 +9,9 @@ compiled, installed or tested on this computer.
   lab test my_test.py         run your own script instead; several run at the same time
   lab test --putgd TAG        test a package that is already in the lab registry
   lab build                   only build the package
+  lab verify unit --target test_settings --test settings_contract
+  lab verify sanitizers       run the Clang ASan and UBSan contract preset
+  lab verify contracts        run all four Python contract groups
   lab checks --source ../put.gd auto --desktop kubuntu
                               private local checks of the working folder
   lab checks --source ../put.gd --pr 123 settings_folders.config_file --desktop kubuntu
@@ -150,8 +153,8 @@ def has_image(url, token=None):
 
 
 def image_tags(source, package):
-    """Mirror ci_images.tag for native profiles. Never import or run the selected desktop's Python locally."""
-    name = f'native-{package}'
+    """Mirror ci_images.tag for the native and Linux test profiles. Never import or run the selected desktop's Python locally."""
+    name = package if package in ('linux-26.04', 'sanitizers') else f'native-{package}'
     config = json.loads(source.blob('tools/ci/images/profiles.json'))
     profile = config['profiles'][name]
     paths = set(config['common']) | set(profile.get('inputs', ()))
@@ -198,7 +201,10 @@ def remove(*names):
 def pod(name, what, cancelled=None):
     """The job's pod once its container runs or has ended."""
     waiting = stuck = 0
+    deadline = time.monotonic() + 900 if name.startswith('verify-') else None
     while True:
+        if deadline and time.monotonic() >= deadline:
+            raise Failed(f'{what} did not start within fifteen minutes. Check available cluster capacity.')
         if cancelled is not None and cancelled.is_set():
             raise Failed(f'Cancelled {what}.')
         found = json.loads(run(*KUBECTL, 'get', 'pods', '-l', f'job-name={name}', '-o', 'json'))['items']
@@ -247,6 +253,29 @@ def tail(log, lines):
 
 
 # The three things it does
+
+def verify(source, args):
+    """Run the selected checkout in a private build job. Only the job exit status decides success."""
+    profile = 'sanitizers' if args.suite == 'sanitizers' else 'linux-26.04'
+    name = f'verify-{RUN}-{args.suite}'
+    log = LOGS / f'{name}.log'
+    say(args.suite, f'job {name}, log {log}')
+    start(name, 'build', dict(image=build_image(source, profile), package=profile, private=True,
+                              minutes=60, commit=source.commit, base=source.base, verify=args.suite,
+                              target=args.target, testName=args.test))
+    where = pod(name, args.suite)
+    run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
+        input=source.pack())
+
+    def progress(line):
+        if line.startswith('== '):
+            say(args.suite, line[3:])
+        return False
+
+    passed = follow(name, log, progress)
+    say(args.suite, 'passed' if passed else f'failed, see {log}')
+    return 0 if passed else 1
+
 
 def build(source, package, *, private=None, cancelled=None):
     """Return a registry tag for normal builds or a temporary package and catalog archive for private ones."""
@@ -612,7 +641,12 @@ def stopped(*_):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks')
+    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks|verify')
+    verification = commands.add_parser('verify', help='run tests from the app checkout inside a private build pod')
+    verification.add_argument('suite', choices=['unit', 'sanitizers', 'contracts'])
+    verification.add_argument('--commit', help='full local app commit SHA instead of current files')
+    verification.add_argument('--target', default='', help='build only this CMake test target, with --test')
+    verification.add_argument('--test', default='', help='one exact CTest name, with --target')
     testing = commands.add_parser('test', help='build the package and test it on fresh desktops')
     testing.add_argument('script', nargs='*', type=pathlib.Path, default=[LAB / 'tests/smoke.py'])
     testing.add_argument('--desktop', action='append', choices=CONFIG['desktops'], help='default: every desktop')
@@ -634,6 +668,10 @@ def main():
     checking.add_argument('--node', default='', help='the machine for the desktops')
     checking.add_argument('--minutes', type=int, default=60, help='how long they may take (60)')
     arguments = parser.parse_args()
+    if arguments.command == 'verify' and (arguments.target or arguments.test):
+        if arguments.suite == 'contracts' or not all(re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}', field)
+                                                     for field in (arguments.target, arguments.test)):
+            parser.error('supply both a CMake target and an exact CTest name for unit or sanitizers')
     if arguments.command == 'checks':
         if arguments.source and arguments.red:
             parser.error('--red requires a published version')
@@ -647,6 +685,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix='putgd-lab-') as temporary, \
             concurrent.futures.ThreadPoolExecutor(32) as pool:
+        if arguments.command == 'verify':
+            return verify(Source(pathlib.Path(temporary), commit=arguments.commit), arguments)
         if arguments.command == 'build':
             source = Source(pathlib.Path(temporary))
             for tag in pool.map(lambda p: build(source, p), arguments.package or CONFIG['packages']):

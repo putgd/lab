@@ -3,6 +3,7 @@ kind: ConfigMap
 metadata:
   name: {{ .Release.Name }}
 data:
+  verify.sh: {{ .Files.Get "verify.sh" | toJson }}
   build.sh: {{ .Files.Get "build.sh" | toJson }}
 ---
 apiVersion: batch/v1
@@ -30,13 +31,22 @@ spec:
           image: {{ required "image" .Values.image }}
           command: [bash, /lab/build.sh]
           env:
+            - { name: VERIFY, value: {{ .Values.verify | quote }} }
+            - { name: TARGET, value: {{ .Values.target | quote }} }
+            - { name: TEST_NAME, value: {{ .Values.testName | quote }} }
             {{- range $name := list "private" "package" "format" "options" "image" "commit" "base" "tag" "repository" "registry" }}
             - { name: {{ upper $name }}, value: {{ get $.Values $name | quote }} }
             {{- end }}
           resources: # a build may use every idle core. A full machine shares its cores by these requests, so desktops (1) come first.
             # A cold private build compiles the package and renderer before its deadline.
-            requests: { cpu: {{ ternary "6" "250m" .Values.private | quote }}, memory: 8Gi }
-            limits: { memory: 20Gi }
+            # Contract checks are serial. Reserve enough memory for the
+            # desktop guard tests to set their subprocess OOM priority.
+            requests: { cpu: {{ ternary "1" (ternary "6" "250m" .Values.private) (eq .Values.verify "contracts") | quote }}, memory: 8Gi }
+            limits:
+              memory: 20Gi
+              {{- if .Values.private }}
+              cpu: "10"
+              {{- end }}
           volumeMounts:
             - { name: script, mountPath: /lab }
             - { name: work, mountPath: /work }

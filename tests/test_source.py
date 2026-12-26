@@ -139,6 +139,47 @@ class Private(unittest.TestCase):
                 lab.take_private_results(stream, self.work / str(i))
 
     @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
+    def test_test_profiles_use_their_own_ci_image_inputs(self):
+        config = json.loads(self.inputs.read_text())
+        for profile in ('linux-26.04', 'sanitizers'):
+            config['profiles'][profile] = dict(base='fixture')
+        self.inputs.write_text(json.dumps(config))
+        snap = lab.Source(self.work, self.desktop)
+        for profile in ('linux-26.04', 'sanitizers'):
+            self.assertTrue(next(lab.image_tags(snap, profile)).startswith(profile + '-'))
+
+    def test_verify_rejects_partial_or_ambiguous_selection_before_sending_source(self):
+        for args in (['unit', '--target', 'foo'], ['unit', '--test', 'foo'],
+                     ['contracts', '--target', 'x', '--test', 'y'],
+                     ['sanitizers', '--target', 'test_example', '--test', '.*']):
+            with self.subTest(args=args), patch.object(sys, 'argv', ['lab', 'verify', *args]), \
+                    patch.object(lab, 'Source') as source, patch.object(sys, 'stderr', io.StringIO()), \
+                    self.assertRaises(SystemExit) as stopped:
+                lab.main()
+            self.assertEqual(stopped.exception.code, 2)
+            source.assert_not_called()
+
+    def test_verify_keeps_source_private_and_waits_for_the_pod_exit(self):
+        snap = lab.Source(self.work, self.desktop)
+        def finish(name, log, seen):
+            self.assertFalse(seen('== Ready'))
+            self.assertFalse(seen('== Private build ready'))
+            return False
+        for suite in ('unit', 'contracts', 'sanitizers'):
+            args = argparse.Namespace(suite=suite, target='', test='')
+            with patch.object(lab, 'build_image', return_value='image') as image, \
+                    patch.object(lab, 'start') as start, patch.object(lab, 'pod', return_value='test'), \
+                    patch.object(lab, 'run') as send, patch.object(snap, 'pack', return_value=b'pack'), \
+                    patch.object(lab, 'follow', side_effect=finish), patch.object(lab, 'say'):
+                self.assertEqual(lab.verify(snap, args), 1)
+            _, chart, values = start.call_args.args
+            self.assertEqual(chart, 'build')
+            self.assertTrue(values['private'])
+            self.assertEqual(values['verify'], suite)
+            self.assertEqual(values['commit'], self.head)
+            self.assertEqual(send.call_args.kwargs['input'], b'pack')
+            image.assert_called_once_with(snap, 'sanitizers' if suite == 'sanitizers' else 'linux-26.04')
+
     def test_rendered_private_jobs_have_no_creds_or_host_cache(self):
         for chart in ('build', 'desktop'):
             def render(private):
