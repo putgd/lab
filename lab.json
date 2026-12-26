@@ -1,9 +1,9 @@
 {
   "registry": "192.168.68.72:30500",
   "desktops": {
-    "gnome": { "image": "gnome:9516bf5c75d5", "package": "fedora45" },
+    "gnome": { "image": "gnome:9516bf5c75d5", "package": "fedora45", "checks": "fedora45-gnome-wayland" },
     "gnome44": { "image": "gnome:ad9e0e041027", "package": "fedora44", "checks": "fedora-gnome-wayland" },
-    "kde": { "image": "kde:66b7d141c20d", "package": "fedora45" },
+    "kde": { "image": "kde:66b7d141c20d", "package": "fedora45", "checks": "fedora45-kde-wayland" },
     "ubuntu": { "image": "ubuntu:c7d763024cca", "package": "ubuntu26.04", "checks": "ubuntu-gnome-wayland" },
     "gnome-x11": { "image": "gnome-x11:8716424440f6", "package": "ubuntu24.04", "checks": "ubuntu-gnome-x11" },
     "kubuntu": { "image": "kubuntu:9c1c5c1831b4", "package": "ubuntu26.04", "checks": "kubuntu-kde-wayland" },
@@ -13,13 +13,13 @@
     "omarchy": { "image": "omarchy:082baa4592f7", "package": "archlinux", "checks": "omarchy-hyprland-wayland" },
     "debian": { "image": "debian:3b3b3a5662f0", "package": "debian13", "checks": "debian-kde-wayland" },
     "neon": { "image": "neon:7ed57e8ca9ae", "package": "appimage", "checks": "neon-kde-wayland" },
-    "neon-unstable": { "image": "neon:f0e64358305c", "package": "appimage" },
+    "neon-unstable": { "image": "neon:f0e64358305c", "package": "appimage", "checks": "neon-unstable-kde-wayland" },
     "budgie": { "image": "budgie:9074d6a39710", "package": "fedora45", "checks": "fedora-budgie-wayland" },
-    "budgie44": { "image": "budgie:0c71aeb3139d", "package": "fedora44" },
-    "budgie-ubuntu": { "image": "budgie-ubuntu:3a65d84344de", "package": "ubuntu26.04" },
-    "budgie-x11": { "image": "budgie-x11:23b21de5dd4e", "package": "ubuntu24.04" },
-    "nixos-plasma": { "image": "nixos:b414f606d70a", "package": "nix" },
-    "nixos-hyprland": { "image": "nixos:2072a5f38541", "package": "nix", "checks": "nixos-hyprland-wayland" }
+    "budgie44": { "image": "budgie:0c71aeb3139d", "package": "fedora44", "checks": "fedora44-budgie-wayland" },
+    "budgie-ubuntu": { "image": "budgie-ubuntu:3a65d84344de", "package": "ubuntu26.04", "checks": "ubuntu-budgie-wayland" },
+    "budgie-x11": { "image": "budgie-x11:23b21de5dd4e", "package": "ubuntu24.04", "checks": "ubuntu-budgie-x11" },
+    "nixos-plasma": { "image": "nixos:b414f606d70a", "package": "nix", "checksPackage": "appimage", "checks": "nixos-kde-wayland" },
+    "nixos-hyprland": { "image": "nixos:2072a5f38541", "package": "nix", "checks": "nixos-hyprland-wayland", "checksPackage": "appimage" }
   },
   "nightly": [
     ["ubuntu", "ubuntu26.04"],

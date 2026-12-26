@@ -115,7 +115,7 @@ def batches(config, args, plan):
         if not spec.get('checks') or (args.desktop is not None and desktop != args.desktop):
             continue
         # In particular, the container suite consumes the AppImage on NixOS.
-        package = packages.get(desktop, spec['package'])
+        package = spec.get('checksPackage') or packages.get(desktop, spec['package'])
         names = plan(spec['checks'], args.tier, args.seed)
         if (not names or len(set(names)) != len(names)
                 or any(not re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', name)

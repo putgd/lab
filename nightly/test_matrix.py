@@ -65,6 +65,13 @@ class Matrix(unittest.TestCase):
             self.assertEqual([(d, p) for d, p, _ in rows], [('mint', 'ubuntu24.04'), ('nixos', 'appimage')])
             self.plan.assert_any_call('mint-cinnamon-x11', tier, args.seed)
 
+    def test_explicit_checks_package_keeps_the_report_unchanged(self):
+        config = self.lab.CONFIG
+        config["desktops"]["plasma"] = dict(checks="nixos-kde-wayland", package="nix", checksPackage="appimage")
+        rows = matrix.batches(config, self.scheduled(), self.plan)
+        self.assertEqual(rows[-1][:2], ("plasma", "appimage"))
+        self.assertNotIn("plasma", dict(config["nightly"]))
+
     def test_private_reproduction(self):
         args = matrix.options(['v26.1225.11794', '--desktop', 'mint', '--recipe', 'editor.undo', '--seed', '123'],
                               self.newest, self.putgd, self.now)

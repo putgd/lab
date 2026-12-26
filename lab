@@ -659,7 +659,7 @@ def main():
             else:
                 desktops = arguments.desktop or [d for d, c in CONFIG['desktops'].items() if 'checks' in c]
                 every = pool.map(lambda d: checks(source, d, arguments.version, arguments.recipes, arguments.package or
-                                                  CONFIG['desktops'][d]['package'], arguments.node, arguments.minutes, arguments.red), desktops)
+                                                  CONFIG['desktops'][d].get('checksPackage') or CONFIG['desktops'][d]['package'], arguments.node, arguments.minutes, arguments.red), desktops)
             every = [result for results in every for result in results]
             say('result', f'{sum(r["result"] == "passed" for r in every)} of {len(every)} passed')
             return 0 if every and all(r['result'] == 'passed' for r in every) else 1
