@@ -124,6 +124,42 @@ class Baselines(unittest.TestCase):
             self.assertNotEqual(original, copy)
             self.start.assert_called_once()
 
+    def test_default_ranges_combine_two_old_reads_and_retry_from_their_start(self):
+        half = 4 * 1024**2
+        raw = b'a' * half + b'b' * half + b'end'
+        output = io.BytesIO()
+        ranges = []
+
+        def transfer(command, consume, **options):
+            if 'dd' in command:
+                ranges.append([arg for arg in command if arg.startswith(('skip=', 'count='))])
+                if len(ranges) == 1:
+                    return consume(io.BytesIO(raw[:half]))
+                if len(ranges) == 2:
+                    self.assertEqual(output.getvalue(), b'')
+            return build_reply(command, consume, raw)
+
+        with patch.object(lab, 'private_transfer', transfer):
+            lab.fetch_build('fixture', output, deadline=float('inf'))
+        self.assertEqual(ranges, [['skip=0', 'count=8388608']] * 2 + [['skip=8388608', 'count=3']])
+        self.assertEqual(output.tell(), 0)
+        self.assertEqual(output.read(), raw)
+
+    def test_failed_desktop_upload_does_not_replay_or_dispatch_the_harness(self):
+        archive = self.tmp / 'private.tar'
+        archive.write_bytes(b'sanitized fixture')
+        harness = SimpleNamespace(commit=PIN, bundle=b'harness')
+
+        def interrupt(*command, stdin):
+            self.assertEqual(stdin.read(), archive.read_bytes())
+            raise lab.Failed('disconnected')
+
+        with patch.object(lab, 'LOGS', self.tmp), patch.object(lab, 'run', side_effect=interrupt) as send, \
+                patch.object(lab, 'follow') as follow, self.assertRaisesRegex(lab.Failed, 'disconnected'):
+            lab.checks(harness, 'kubuntu', None, 'one', DEB, '', 30, archive=archive, identity=self.source.identity)
+        send.assert_called_once()
+        follow.assert_not_called()
+
     def test_short_and_failed_reads_retry_only_the_same_offset_without_rebuilding(self):
         cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
         attempts = []

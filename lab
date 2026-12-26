@@ -60,7 +60,7 @@ jobs = set()  # still to remove from the cluster
 SOURCE_BYTES = 128 * 1024**2
 SOURCE_OBJECTS = 100000
 BUILD_BYTES = 1024**3
-BUILD_CHUNK = 4 * 1024**2
+BUILD_CHUNK = 8 * 1024**2  # one kubectl exec per range, also the unit of retry
 BUILD_TRIES = 3
 RESULT_BYTES = 4 * 1024**3
 MAX_ENTRIES = 50000
@@ -647,12 +647,13 @@ def fetch_build(where, stream, *, deadline, cancelled=None, container=None):
         # Commit bytes only after an exact read and a successful exec exit.
         if stream.write(data) != count:
             raise Failed('Incomplete private build write.')
+        del data  # release this range before allocating the next one
 
     if stream.seek(0, os.SEEK_END) != size:
         raise Failed('Private build size mismatch.')
     stream.seek(0)
     digest = hashlib.sha256()
-    while block := stream.read(BUILD_CHUNK):
+    while block := stream.read(1024**2):
         check_transfer(deadline, cancelled)
         digest.update(block)
     if digest.hexdigest().encode() != match[2]:
@@ -663,9 +664,12 @@ def fetch_build(where, stream, *, deadline, cancelled=None, container=None):
 
 def collect_build(where, archive, package, *, cancelled=None, container=None):
     """Only expose the sanitized archive once both transfer and tar validation succeed."""
-    deadline = time.monotonic() + TRANSFER_SECONDS
+    started = time.monotonic()
+    deadline = started + TRANSFER_SECONDS
     with tempfile.TemporaryFile(dir=archive.parent) as raw:
         fetch_build(where, raw, deadline=deadline, cancelled=cancelled, container=container)
+        elapsed = time.monotonic() - started
+        say(container or package, f'Fetched and verified {os.fstat(raw.fileno()).st_size} bytes in {elapsed:.1f} s')
         with tempfile.NamedTemporaryFile(dir=archive.parent) as output:
             take_private_build(raw, output, package)
             output.flush()
@@ -1138,9 +1142,12 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
             raise Failed(f'Unexpected worker for {gpu}: {worker}.')
         say(desktop, f'checking {gpu} on {worker} ({where})')
     if archive is not None:
+        started = time.monotonic()
         with archive.open('rb') as data:
+            size = os.fstat(data.fileno()).st_size
             run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-ec',
                 'mkdir /private && tar -xf - -C /private && touch /private/ready', stdin=data)
+        say(desktop, f'Sent and unpacked the {size}-byte private build in {time.monotonic() - started:.1f} s')
     as_lab = [*KUBECTL, 'exec', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c']
     commit, bundle = source.commit, source.bundle
     run(*KUBECTL, 'exec', '-i', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c',
