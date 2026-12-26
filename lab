@@ -427,7 +427,7 @@ def verify(source, args, *, stress_problems=None):
     return 0 if passed else 1
 
 
-def build(source, package, *, private=None, cancelled=None, baseline=None, session=None):
+def build(source, package, *, private=None, cancelled=None, baseline=None, session=None, compress=False):
     """Return a registry tag for normal builds or a temporary package and catalog archive for private ones."""
     settings = CONFIG['packages'][package]
     if baseline is not None:
@@ -471,7 +471,7 @@ def build(source, package, *, private=None, cancelled=None, baseline=None, sessi
         archive = private / f'{package}.tar'
         stage = 'collecting the private build'
         try:
-            collect_build(where, archive, package, cancelled=cancelled)
+            collect_build(where, archive, package, cancelled=cancelled, compress=compress)
             stage = 'removing the build job'
             if session is None:
                 remove(name)
@@ -530,7 +530,8 @@ def private_recipes(harness, profile, selection, identity):
     return ','.join(names)
 
 
-def private_checks(harness, args, temporary, pool, *, baseline=None, timings=None, comparison_theme=None, session=None):
+def private_checks(harness, args, temporary, pool, *, baseline=None, timings=None, comparison_theme=None,
+                   session=None, compress=False):
     desktops = CONFIG['desktops']
     chosen = args.desktop or [d for d, c in desktops.items() if c.get('checks') and c['package'] in CONFIG['packages']]
     packages = {d: desktops[d]['package'] for d in chosen}
@@ -543,11 +544,11 @@ def private_checks(harness, args, temporary, pool, *, baseline=None, timings=Non
     # Prepare once before the package jobs run concurrently.
     say('source', f'{len(source.private_input[1])} bytes per package')
     cancelled = threading.Event()
-    builder = build
+    builder = functools.partial(build, compress=True) if compress else build
     if baseline is not None:
         if len(packages) != 1 or args.pr is not None or not args.commit or args.red:
             raise Failed('Expected a single private comparison baseline.')
-        builder = functools.partial(build, baseline=baseline)
+        builder = functools.partial(builder, baseline=baseline)
     started = time.monotonic()
     if session is not None:
         # SIGALRM interrupts only the main thread. A pool worker could still
@@ -560,7 +561,8 @@ def private_checks(harness, args, temporary, pool, *, baseline=None, timings=Non
         if timings is not None:
             timings['packageSeconds'] = round(time.monotonic() - started, 3)
         return [checks(harness, desktop, None, recipes[desktop], package, args.node, args.minutes, args.red,
-                       archive=archive, identity=dict(source.identity, comparisonTheme=comparison_theme), session=session)]
+                       archive=archive, identity=dict(source.identity, comparisonTheme=comparison_theme),
+                       session=session, compress=compress)]
     builds = {pool.submit(builder, source, p, private=temporary, cancelled=cancelled): p
               for p in dict.fromkeys(packages.values())}
     archives = {}
@@ -583,7 +585,8 @@ def private_checks(harness, args, temporary, pool, *, baseline=None, timings=Non
         # Only the desktop gets this request. It does not change the package or its cache key.
         identity = dict(identity, comparisonTheme=comparison_theme)
     return pool.map(lambda d: checks(harness, d, None, recipes[d], packages[d], args.node, args.minutes, args.red,
-                                     gpu=getattr(args, 'gpu', None), archive=archives[packages[d]], identity=identity), packages)
+                                     gpu=getattr(args, 'gpu', None), archive=archives[packages[d]],
+                                     identity=identity, compress=compress), packages)
 
 
 class InterruptedTransfer(Failed):
@@ -597,12 +600,60 @@ def check_transfer(deadline, cancelled):
         raise Failed('Private build transfer timed out.')
 
 
-def fetch_build(where, stream, *, deadline, cancelled=None, container=None):
+def inflate_build(pipe, stream, size, deadline, cancelled):
+    """Accept one complete gzip member. Bound both the wire and each inflate call."""
+    # Allow incompressible input with room for deflate blocks and the gzip wrapper.
+    limit = size + size // 100 + 1024
+    budget = limit
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    remaining = size
+    while not decoder.eof:
+        check_transfer(deadline, cancelled)
+        data = decoder.unconsumed_tail
+        if not data:
+            data = pipe.read(min(64 * 1024, budget + 1))
+            if not data:
+                raise InterruptedTransfer('Truncated compressed private build.')
+            budget -= len(data)
+            if budget < 0:
+                raise Failed('Excess compressed private build data.')
+        try:
+            block = decoder.decompress(data, min(1024**2, remaining + 1))
+        except zlib.error as error:
+            raise Failed('Invalid compressed private build.') from error
+        remaining -= len(block)
+        if remaining < 0:
+            raise Failed('Excess expanded private build data.')
+        if stream.write(block) != len(block):
+            raise Failed('Incomplete private build write.')
+    # eof requires a valid CRC and length. Reject concatenation and even zero padding.
+    if decoder.unused_data or pipe.read(1):
+        raise Failed('Trailing compressed private build data.')
+    if remaining:
+        raise Failed('Private build size mismatch.')
+    return limit - budget
+
+
+def fetch_build(where, stream, *, deadline, cancelled=None, container=None, compress=False):
     """Copy the completed file from one pod into empty private scratch space and verify it."""
     command = [*KUBECTL, 'exec', where]
     if container is not None:
         command.extend(['-c', container])
     command.append('--')
+
+    def transfer(args, consume, part):
+        for attempt in range(BUILD_TRIES):
+            check_transfer(deadline, cancelled)
+            try:
+                data = private_transfer([*command, *args], consume, deadline=deadline, cancelled=cancelled)
+            except InterruptedTransfer:
+                check_transfer(deadline, cancelled)
+                if attempt + 1 == BUILD_TRIES:
+                    raise
+                say('build', f'Retrying private build {part}.')
+            else:
+                check_transfer(deadline, cancelled)
+                return data
 
     def read(args, limit, offset=None):
         def bounded(pipe):
@@ -613,19 +664,7 @@ def fetch_build(where, stream, *, deadline, cancelled=None, container=None):
                 raise InterruptedTransfer('Short private build chunk.')
             return data
 
-        for attempt in range(BUILD_TRIES):
-            check_transfer(deadline, cancelled)
-            try:
-                data = private_transfer([*command, *args], bounded, deadline=deadline, cancelled=cancelled)
-            except InterruptedTransfer:
-                check_transfer(deadline, cancelled)
-                if attempt + 1 == BUILD_TRIES:
-                    raise
-                part = 'metadata' if offset is None else f'chunk at byte {offset}'
-                say('build', f'Retrying private build {part}.')
-            else:
-                check_transfer(deadline, cancelled)
-                return data
+        return transfer(args, bounded, 'metadata' if offset is None else f'chunk at byte {offset}')
 
     # Check the size before hashing. Only fixed paths and controller integers reach the pod.
     metadata = read(['sh', '-ec', '''
@@ -640,14 +679,27 @@ def fetch_build(where, stream, *, deadline, cancelled=None, container=None):
     if not match or int(match[1]) > BUILD_BYTES:
         raise Failed('Invalid private build size or checksum.')
     size = int(match[1])
-    for offset in range(0, size, BUILD_CHUNK):
-        count = min(BUILD_CHUNK, size - offset)
-        data = read(['dd', 'if=/work/private.tar', 'bs=64K', 'iflag=skip_bytes,count_bytes,nofollow,nonblock',
-                     f'skip={offset}', f'count={count}', 'status=none'], count, offset)
-        # Commit bytes only after an exact read and a successful exec exit.
-        if stream.write(data) != count:
-            raise Failed('Incomplete private build write.')
-        del data  # release this range before allocating the next one
+    if compress:
+        def receive(pipe):
+            # Every retry starts a new member from byte zero in the same container.
+            stream.seek(0)
+            stream.truncate()
+            return inflate_build(pipe, stream, size, deadline, cancelled)
+
+        length = transfer(['bash', '-eo', 'pipefail', '-c', '''
+            dd if=/work/private.tar bs=64K iflag=count_bytes,nofollow,nonblock count="$1" status=none |
+                gzip -1 -n -c
+        ''', 'build', str(size + 1)], receive, 'gzip stream')
+        say(container or 'build', f'Received {length} gzip bytes for {size} raw bytes')
+    else:
+        for offset in range(0, size, BUILD_CHUNK):
+            count = min(BUILD_CHUNK, size - offset)
+            data = read(['dd', 'if=/work/private.tar', 'bs=64K', 'iflag=skip_bytes,count_bytes,nofollow,nonblock',
+                         f'skip={offset}', f'count={count}', 'status=none'], count, offset)
+            # Commit bytes only after an exact read and a successful exec exit.
+            if stream.write(data) != count:
+                raise Failed('Incomplete private build write.')
+            del data  # release this range before allocating the next one
 
     if stream.seek(0, os.SEEK_END) != size:
         raise Failed('Private build size mismatch.')
@@ -662,12 +714,12 @@ def fetch_build(where, stream, *, deadline, cancelled=None, container=None):
     check_transfer(deadline, cancelled)
 
 
-def collect_build(where, archive, package, *, cancelled=None, container=None):
+def collect_build(where, archive, package, *, cancelled=None, container=None, compress=False):
     """Only expose the sanitized archive once both transfer and tar validation succeed."""
     started = time.monotonic()
     deadline = started + TRANSFER_SECONDS
     with tempfile.TemporaryFile(dir=archive.parent) as raw:
-        fetch_build(where, raw, deadline=deadline, cancelled=cancelled, container=container)
+        fetch_build(where, raw, deadline=deadline, cancelled=cancelled, container=container, compress=compress)
         elapsed = time.monotonic() - started
         say(container or package, f'Fetched and verified {os.fstat(raw.fileno()).st_size} bytes in {elapsed:.1f} s')
         with tempfile.NamedTemporaryFile(dir=archive.parent) as output:
@@ -1081,8 +1133,44 @@ def acknowledge(as_lab):
             time.sleep(1)
 
 
+def send_compressed_build(where, data, size, directory):
+    """Finish compressing the sanitized tar before the one permitted upload."""
+    # Repacking can round the final record up to a GNU tar record boundary.
+    if not 0 < size <= BUILD_BYTES + tarfile.RECORDSIZE:
+        raise Failed('Invalid sanitized private build size.')
+    with tempfile.TemporaryFile(dir=directory) as wire:
+        with gzip.GzipFile(filename='', mode='wb', compresslevel=1, fileobj=wire, mtime=0) as packed:
+            remaining = size
+            while remaining:
+                block = data.read(min(1024**2, remaining))
+                if not block:
+                    raise Failed('Short sanitized private build.')
+                packed.write(block)
+                remaining -= len(block)
+        if data.read(1):
+            raise Failed('Private build size changed during upload.')
+        length = wire.tell()
+        wire.seek(0)
+        digest = hashlib.sha256()
+        while block := wire.read(1024**2):
+            digest.update(block)
+        wire.seek(0)
+        # Check the entire upload before extraction. tar alone can stop at the
+        # end blocks without noticing a lost gzip trailer or extra input.
+        run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-ec', '''
+            mkdir /private
+            cd /private
+            head -c "$1" > build.tar.gz
+            printf '%s  build.tar.gz\\n' "$2" | sha256sum --check --status -
+            tar -xzf build.tar.gz
+            unlink build.tar.gz
+            touch ready
+        ''', 'desktop', str(length + 1), digest.hexdigest(), stdin=wire)
+        return length
+
+
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
-           identity=None, session=None, trial=None, delivery=None, comparison=None):
+           identity=None, session=None, trial=None, delivery=None, comparison=None, compress=False):
     """Run the independent harness on a published release or a private package and catalog."""
     private = archive is not None or comparison is not None
     if comparison is not None:
@@ -1145,8 +1233,12 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         started = time.monotonic()
         with archive.open('rb') as data:
             size = os.fstat(data.fileno()).st_size
-            run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-ec',
-                'mkdir /private && tar -xf - -C /private && touch /private/ready', stdin=data)
+            if compress:
+                length = send_compressed_build(where, data, size, archive.parent)
+                say(desktop, f'Sent {length} gzip bytes for {size} sanitized bytes')
+            else:
+                run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-ec',
+                    'mkdir /private && tar -xf - -C /private && touch /private/ready', stdin=data)
         say(desktop, f'Sent and unpacked the {size}-byte private build in {time.monotonic() - started:.1f} s')
     as_lab = [*KUBECTL, 'exec', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c']
     commit, bundle = source.commit, source.bundle
@@ -1368,7 +1460,7 @@ def session_command(source, stage, where):
             'bash', '/lab/build.sh']
 
 
-def session_build(source, package, image, stage, where, directory, *, record=None):
+def session_build(source, package, image, stage, where, directory, *, record=None, compress=False):
     """Send the source once. Only reads of the completed archive may retry."""
     import baseline
 
@@ -1382,16 +1474,16 @@ def session_build(source, package, image, stage, where, directory, *, record=Non
         built = subprocess.run(command, input=source.private_input[1], stdout=output, stderr=subprocess.STDOUT)
     if built.returncode:
         raise Failed(f'Compiler session failed during {stage}. See {log}.')
-    return session_collect(inputs, stage, where, directory, started, record)
+    return session_collect(inputs, stage, where, directory, started, record, compress=compress)
 
 
-def session_collect(inputs, stage, where, directory, started, record):
+def session_collect(inputs, stage, where, directory, started, record, *, compress=False):
     import baseline
 
     lab = sys.modules[__name__]
     package = inputs['package']
     archive = directory / f'{stage}.tar'
-    collect_build(where, archive, package, container=stage)
+    collect_build(where, archive, package, container=stage, compress=compress)
     # Reuse the exact archive validator only. No baseline lookup, write or provenance.
     try:
         artifact = baseline.inspect_build(lab, archive, inputs)

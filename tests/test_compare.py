@@ -1,5 +1,6 @@
 """Offline comparison contracts. Run from lab with python3 -B -m unittest discover -s tests."""
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -64,6 +65,7 @@ class Pictures(unittest.TestCase):
         self.build = self.enterContext(patch.object(lab, 'build', return_value=self.base / 'package'))
         self.enterContext(patch.object(lab, 'checks', self.desktop))
         self.calls = []
+        self.transfers = []
         self.change = lambda out: None
         self.baseline_result = 'passed'
         self.result = 'passed'
@@ -77,7 +79,8 @@ class Pictures(unittest.TestCase):
         return lab.git('rev-parse', 'HEAD', cwd=repo)
 
     def desktop(self, harness, desktop, version, recipe, package, node, minutes, red, *, archive=None, identity,
-                gpu=None, comparison=None, session=None):
+                gpu=None, comparison=None, session=None, compress=False):
+        self.transfers.append(compress)
         self.assertIsNone(gpu)
         self.assertEqual((harness.commit, desktop, version, recipe, package, node, red),
                          (self.pin, self.desktop_id, None, RECIPE, lab.CONFIG['desktops'][self.desktop_id]['package'], 'lab71', False))
@@ -159,6 +162,7 @@ class Pictures(unittest.TestCase):
 
     def test_two_private_checks_use_one_pin_and_different_job_names(self):
         root, report = self.compare(0)
+        self.assertEqual(self.transfers, [False, False])
         self.assertEqual(len(self.calls), 2)
         self.assertNotEqual(self.calls[0][0], self.calls[1][0])
         self.assertEqual([c[1:] for c in self.calls], [(root / 'before', 'commit'), (root / 'after', 'worktree')])
@@ -175,6 +179,12 @@ class Pictures(unittest.TestCase):
             for key in 'settings', 'plan', 'results', 'receipt', 'original', 'picture':
                 self.assertTrue((root / report[side][key]).is_file())
             self.assertEqual((root / side).stat().st_mode & 0o777, 0o700)
+
+    def test_compression_only_for_requested_private_transfers(self):
+        _, report = self.compare(0, '--compress')
+        self.assertEqual(report['privateTransfer'], 'gzip-1')
+        self.assertEqual(self.transfers, [True, True])
+        self.assertEqual([c.kwargs['compress'] for c in self.build.call_args_list], [True, True])
 
     def fake_builds(self):
         started = []
@@ -345,9 +355,9 @@ class Pictures(unittest.TestCase):
         container = self.enterContext(patch.object(lab, 'session_container', return_value=('pod', 'uid')))
         real_build = lab.session_build
 
-        def build(source, package, builder, stage, pod, work, *, record):
+        def build(source, package, builder, stage, pod, work, *, record, compress):
             if stage == collect_stage:
-                return real_build(source, package, builder, stage, pod, work, record=record)
+                return real_build(source, package, builder, stage, pod, work, record=record, compress=compress)
             expected = build_recipe(lab, source, package, builder)['build']
             record['artifact'] = dict(build=expected, packageSha256=hashlib.sha256(b'private fixture').hexdigest())
             archive = work / 'private.tar'
@@ -480,7 +490,8 @@ class Pictures(unittest.TestCase):
             process.poll.return_value = None
             return process
 
-        def collect(where, archive, package, *, container):
+        def collect(where, archive, package, *, container, compress):
+            self.assertEqual(compress, '--compress' in sys.argv)
             self.events.append('collect')
             self.assertEqual((where, lab.LOGS.name), ('pod', 'after'))
             report = compare.read(lab.LOGS.parent / 'manifest.json')
@@ -503,6 +514,7 @@ class Pictures(unittest.TestCase):
 
     def test_overlap_audits_failed_assertions_and_reuses_only_the_authorized_pod(self):
         compiler, process = self.overlap()
+        sys.argv.append('--compress')
         self.baseline_result = 'failed'
 
         def edit():
@@ -512,6 +524,7 @@ class Pictures(unittest.TestCase):
         self.decision.side_effect = edit
         self.assertEqual(compare.main(), 1)
         root, = self.base.glob('compare-*')
+        self.assertEqual(self.transfers, [False, True] * 2)
         self.assertEqual(self.events, [event for stage in ('seed', 'build') for event in
                                        (stage, 'desktop', 'audited-before', 'collect', 'ack', 'audited-after')])
         for folder, stage in ((root, 'seed'), (root / 'edit', 'build')):
@@ -1326,3 +1339,112 @@ class Pictures(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.compare(0, option, value)
         self.build.assert_not_called()
+
+
+class CompressedBuild(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.package = 'ubuntu26.04'
+        self.raw = fixture(dict(packageVersion='26.1226.1~dev+g123456abcdef')).getvalue()
+        self.clean = self.root / 'clean.tar'
+
+    def test_real_sender_and_desktop_only_deliver_sanitized_tar(self):
+        popen = subprocess.Popen
+
+        def local(command, **options):
+            self.assertEqual(command[:command.index('--')], [*lab.KUBECTL, 'exec', 'pod', '-c', 'seed'])
+            args = [arg.replace('/work/private.tar', 'private.tar') for arg in command[command.index('--') + 1:]]
+            return popen(args, cwd=self.root, **options)
+
+        (self.root / 'private.tar').write_bytes(self.raw)
+        with patch.object(subprocess, 'Popen', local):
+            lab.collect_build('pod', self.clean, self.package, container='seed', compress=True)
+        expected = io.BytesIO()
+        lab.take_private_build(io.BytesIO(self.raw), expected, self.package)
+        self.assertEqual(self.clean.read_bytes(), expected.getvalue())
+        self.assertNotEqual(self.raw, expected.getvalue())
+
+        def send(*command, stdin):
+            wire = stdin.read()
+            self.assertEqual(gzip.decompress(wire), expected.getvalue())
+            args = [arg.replace('/private', './private') for arg in command[command.index('--') + 1:]]
+            for payload in (wire[:-1], wire + b'x', wire):
+                with tempfile.TemporaryDirectory(dir=self.root) as folder:
+                    result = subprocess.run(args, cwd=folder, input=payload, capture_output=True)
+                    dest = Path(folder) / 'private'
+                    self.assertEqual(result.returncode == 0, payload == wire)
+                    self.assertEqual((dest / 'ready').is_file(), payload == wire)
+                    if payload == wire:
+                        self.assertTrue((dest / 'catalog/manifest.json').is_file())
+                        self.assertFalse((dest / 'build.tar.gz').exists())
+
+        with self.clean.open('rb') as data, patch.object(lab, 'run', side_effect=send) as upload:
+            lab.send_compressed_build('desktop', data, self.clean.stat().st_size, self.root)
+            upload.assert_called_once()
+
+    def test_inflate_bounds_trailer_and_exact_end(self):
+        raw = b'x' * (3 * 1024**2)
+        wire = gzip.compress(raw, compresslevel=1)
+        output = io.BytesIO()
+        lab.inflate_build(io.BytesIO(wire), output, len(raw), float('inf'), None)
+        self.assertEqual(output.getvalue(), raw)
+        # FNAME extends an otherwise valid header beyond the wire budget.
+        tiny = gzip.compress(b'x')
+        padded = tiny[:3] + b'\x08' + tiny[4:10] + b'a' * 2048 + b'\0' + tiny[10:]
+        for data, size, reason in (
+                (padded, 1, 'Excess compressed'), (wire, len(raw) - 1, 'Excess expanded'),
+                (wire, len(raw) + 1, 'size mismatch'), (wire[:-1], len(raw), 'Truncated'),
+                (wire[:-8] + bytes([wire[-8] ^ 1]) + wire[-7:], len(raw), 'Invalid compressed'),
+                (wire[:-1] + bytes([wire[-1] ^ 1]), len(raw), 'Invalid compressed'),
+                (wire + b'\0', len(raw), 'Trailing'), (wire + gzip.compress(b''), len(raw), 'Trailing')):
+            with self.subTest(reason=reason), self.assertRaisesRegex(lab.Failed, reason):
+                lab.inflate_build(io.BytesIO(data), io.BytesIO(), size, float('inf'), None)
+
+    def test_retry_restarts_member_and_preserves_metadata_and_deadline(self):
+        deadlines, attempts = set(), []
+        wire = gzip.compress(self.raw)
+
+        def transfer(command, consume, *, deadline, cancelled):
+            deadlines.add(deadline)
+            if 'sh' in command:
+                return build_reply(command, consume, self.raw)
+            attempts.append(command)
+            length = consume(io.BytesIO(wire[:-1] if len(attempts) == 1 else wire))
+            if len(attempts) == 2:
+                raise lab.InterruptedTransfer('exec failed after writing')
+            return length
+
+        with patch.object(lab, 'private_transfer', side_effect=transfer) as sender:
+            lab.collect_build('pod', self.clean, self.package, container='seed', compress=True)
+        self.assertEqual(len(deadlines), 1)
+        self.assertEqual(sender.call_count, 4)
+        self.assertEqual(attempts, [attempts[0]] * 3)
+        self.assertTrue(self.clean.is_file())
+
+    def test_untrusted_bytes_never_acknowledged(self):
+        def transfer(command, consume, **options):
+            if 'sh' in command:
+                return build_reply(command, consume, declared)
+            return consume(io.BytesIO(wire))
+
+        packed = gzip.compress(self.raw)
+        bad_tar = b'X' * 512
+        for declared, wire, reason in (
+                (self.raw, packed[:-1], 'Truncated'), (self.raw, packed + b'x', 'Trailing'),
+                (self.raw, gzip.compress(b'X' * len(self.raw)), 'checksum mismatch'),
+                (bad_tar, gzip.compress(bad_tar), 'archive header')):
+            with self.subTest(reason=reason), patch.object(lab, 'private_transfer', transfer), \
+                    patch.object(lab, 'run') as ack, self.assertRaisesRegex(lab.Failed, reason):
+                lab.session_collect(dict(package=self.package), 'seed', 'pod', self.root, 0, {}, compress=True)
+            ack.assert_not_called()
+            self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_failed_upload_never_replayed_or_followed_by_harness(self):
+        self.clean.write_bytes(self.raw)
+        with patch.object(lab, 'LOGS', self.root), patch.object(lab, 'start'), patch.object(lab, 'pod'), \
+                patch.object(lab, 'run', side_effect=lab.Failed('disconnected')) as upload, \
+                self.assertRaisesRegex(lab.Failed, 'disconnected'):
+            lab.checks(unittest.mock.Mock(commit='pin'), 'kubuntu', None, 'one', self.package, '', 30,
+                       archive=self.clean, identity=dict(comparisonTheme='dark'), compress=True)
+        upload.assert_called_once()
