@@ -142,7 +142,7 @@ class Matrix(unittest.TestCase):
         cases = {
             'geometry.no-window': 'geometry: RuntimeError: live window match is missing or ambiguous (0 matches)',
             'geometry.ambiguous': 'live window match is missing or ambiguous (2 matches)',
-            'geometry.popup': 'compositor popup window for pid 100',
+            'geometry.popup': 'owned live control has no desktop placement: compositor popup window for pid 100',
             'geometry.witness': 'clear_screen: no compositor window witness configured',
             'geometry.unplaced': 'Wayland window cannot be placed on the desktop',
             'geometry.wait': 'No unambiguous live geometry after waiting for historyConfirmAction',
@@ -156,6 +156,11 @@ class Matrix(unittest.TestCase):
             'guest.file-dialog': 'a stand-in file dialog needs a disposable guest',
             'resident.start': 'isolated resident did not answer capabilities'
         }
+        for text in ('Desktop tray icon selector is ambiguous', 'Profile has no owned desktop tray icon selector'):
+            self.assertEqual(matrix.reason_code(text), 'control.tray')
+        self.assertEqual(matrix.reason_code('Wayland window cannot be placed: compositor popup window for pid 1'),
+                         'geometry.popup')
+        self.assertEqual(matrix.reason_code('owned live control has no desktop placement: private'), 'geometry.unplaced')
         for code, text in cases.items():
             with self.subTest(code=code):
                 self.assertEqual(matrix.reason_code(text + ': private example window title'), code)
