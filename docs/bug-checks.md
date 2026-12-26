@@ -2,6 +2,8 @@
 
 Start from the issue. Record the app revision, desktop, display protocol, package, input steps and the visible difference that would prove the fix. Use made-up data in a fresh session. Keep the failed baseline even when the branch passes.
 
+For a walkthrough without a reported defect, use the recipe's own assertion. A passing pair proves that the workflow ran on both builds. It cannot demonstrate a bug fix by itself.
+
 ## Set up once
 
 Use a workstation with Git, Python 3, Helm, kubectl, jq and the lab's restricted agent configuration. The [agent role](../terraform/cluster/runs.tf) is limited to the runs namespace. Use the provisioned login. No administrator context, registry credentials or provider session is needed.
@@ -112,7 +114,7 @@ Private source checks require a native package the lab builds. For an AppImage, 
 
 ## Compare nightly and a branch
 
-Run this **instead of** the single desktop command when you need a pair. Keep the branch unchanged for the entire comparison. The command resolves the local nightly reference once, builds the baseline, then snapshots the current app branch for a second build. It uses two fresh sessions on the same desktop worker. The same harness commit, desktop profile, package format, recipe and frame must appear on both sides.
+Run this **instead of** the single desktop command when you need a pair. Keep the branch unchanged for the entire comparison. At startup the controller resolves `refs/remotes/origin/nightly` in the app checkout once. The local `nightly` branch may point elsewhere. The controller builds that baseline, then snapshots the current app branch for a second build. It uses two fresh sessions on the same desktop worker. The same harness commit, desktop profile, package format, recipe and frame must appear on both sides.
 
 ```sh
 cd "$HARNESS"
@@ -122,7 +124,7 @@ python3 -B "$LAB/compare.py" --source "$APP" --desktop "$DESKTOP" \
 
 The example frame is specific to the configuration folder check. Omit the frame flag for the first matching named action in another check. If the issue happens during a particular action, name that frame explicitly. Generic opening and closing pictures may miss the bug.
 
-The command prints the private manifest path. Check the revisions, both verdicts, the shared action and the files alongside the manifest.
+The command prints the private manifest path at startup. Wait for it to finish before reading the final verdicts and matched frame. Confirm the baseline SHA in the manifest, then check the branch revision, the shared action and the files alongside it.
 
 ```sh
 read -r -p 'Comparison manifest: ' REPORT
