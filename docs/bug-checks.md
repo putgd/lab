@@ -92,9 +92,10 @@ cd "$HARNESS"
 
 ## Build and run the branch
 
-Stay in the harness checkout. This single command builds your app snapshot and matching UI catalog in the cluster, transfers them privately and installs the package in a new desktop. It does not publish the package. The desktop deadline starts separately from the build.
+Return to the pinned harness checkout after any optional update checks. This single command builds your app snapshot and matching UI catalog in the cluster, transfers them privately and installs the package in a new desktop. It does not publish the package. The desktop deadline starts separately from the build.
 
 ```sh
+cd "$HARNESS"
 "$LAB/lab" checks --source "$APP" "$RECIPE" --desktop "$DESKTOP"
 ```
 
@@ -144,7 +145,7 @@ The wall is optional. If already signed in, open its Desktops view and match the
 read -r -p 'Desktop output directory: ' OUT
 RUNS="$OUT"
 if [ -d "$OUT/runs" ]; then RUNS="$OUT/runs"; fi
-jq '{desktop,package,commit,privateSource}' "$RUNS"/*/run.json
+jq '{desktop,package,tag,commit,privateSource}' "$RUNS"/*/run.json
 jq '.results[] | {recipe,result,seconds,reason}' "$RUNS"/*/results.json
 find "$RUNS" -type f -name '*.png' -print
 ```
