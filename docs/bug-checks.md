@@ -6,7 +6,7 @@ Start from the issue. Record the app revision, desktop, display protocol, packag
 
 Use a workstation with Git, Python 3, Helm, kubectl, jq and the lab's restricted agent configuration. The [agent role](../terraform/cluster/runs.tf) is limited to the runs namespace. Use the provisioned login. No administrator context, registry credentials or provider session is needed.
 
-From your **app branch**, set the three checkout locations. These examples assume sibling repositories. Adjust the first two relative paths if your worktree is elsewhere. Use a dedicated clean checkout of the harness at the lab's recommended commit. Never switch another worker's branch.
+From your **app branch**, set the three checkout locations. These examples assume sibling repositories. Adjust the paths to the lab and harness if your worktree is elsewhere. Use a dedicated clean checkout of the harness at the lab's recommended commit. Never switch another worker's branch.
 
 ```sh
 APP=$(git rev-parse --show-toplevel)
@@ -107,7 +107,7 @@ For multiple desktops, repeat the desktop flag in **one invocation**. Ubuntu and
   "$RECIPE" --desktop kubuntu --desktop ubuntu
 ```
 
-Private source checks require a native package the lab builds. For an AppImage or NixOS desktop, follow the [published build instructions](../tests/README.md#desktop-checks-on-a-published-build). Record the actual package tested. Never present a published package as your unpublished branch.
+Private source checks require a native package the lab builds. For an AppImage, Omarchy (Arch Linux) or NixOS desktop, follow the [published build instructions](../tests/README.md#desktop-checks-on-a-published-build). Record the actual package tested. Never present a published package as your unpublished branch.
 
 ## Compare nightly and a branch
 
@@ -127,10 +127,14 @@ The command prints the private manifest path. Check the revisions, both verdicts
 read -r -p 'Comparison manifest: ' REPORT
 jq '{baseline,harness,desktop,package,node,recipe,frame,before,after,problem}' "$REPORT"
 PAIR=$(dirname "$REPORT")
-sha256sum "$PAIR/before.png" "$PAIR/after.png"
+if jq -e '.frame and .before.picture and .after.picture' "$REPORT" >/dev/null; then
+  sha256sum "$PAIR/before.png" "$PAIR/after.png"
+else
+  jq '{problem, before: .before.result, after: .after.result}' "$REPORT"
+fi
 ```
 
-Inspect both pictures in a trusted private viewer. Match the issue's expected change, not just the file hashes. A matched pair does not turn a failing baseline into a pass. Exit 1 preserves a failed or blocked side. Exit 2 means setup, collection or matching failed. The per-side logs and receipts stay under the comparison directory. Never substitute another frame to hide a failure.
+If the manifest lists a pair, inspect both pictures in a trusted private viewer. Match the issue's expected change, not just the file hashes. A matched pair does not turn a failing baseline into a pass. Exit 1 means at least one side failed or was blocked, with or without matching pictures. Exit 2 means a setup or integrity error, or two successful checks without a matching pair. The per-side logs and receipts stay under the comparison directory. Never substitute another frame to hide a failure.
 
 ## Inspect the result
 
@@ -138,9 +142,11 @@ The wall is optional. If already signed in, open its Desktops view and match the
 
 ```sh
 read -r -p 'Desktop output directory: ' OUT
-jq '{desktop,package,commit,privateSource}' "$OUT"/runs/*/run.json
-jq '.results[] | {recipe,result,seconds,reason}' "$OUT"/runs/*/results.json
-find "$OUT"/runs -type f -name '*.png' -print
+RUNS="$OUT"
+if [ -d "$OUT/runs" ]; then RUNS="$OUT/runs"; fi
+jq '{desktop,package,commit,privateSource}' "$RUNS"/*/run.json
+jq '.results[] | {recipe,result,seconds,reason}' "$RUNS"/*/results.json
+find "$RUNS" -type f -name '*.png' -print
 ```
 
 The command exits 0 for success, 1 for an incomplete or failing check and 2 for a controller error. Read each row. A failed assertion needs investigation. A `couldnt-run` row means the driver could not judge the behavior. Check the desktop log, recipe log and receipt before attributing a failure to the product. Never repeat an unchanged failure just to get green.
@@ -157,10 +163,13 @@ kubectl --kubeconfig "$HOME/.kube/lab-agent" get pods -n runs -o wide
 Interrupt your own controller normally to cancel. It removes its jobs and temporary transfers. Leave other jobs, caches, images, storage, signers and provider sessions alone. Keep only the minimum private material needed to explain the issue. Respect holds and unique failures. Never upload a run folder, private picture, log, recording, credential or unreviewed crop. The scheduled publisher selects small crops only from allowlisted synthetic scenes with verified evidence. A private trial stays private.
 
 
-If you created the temporary checkout above, keep it until both jobs finish. Return to the app and remove only that clean temporary checkout.
+Keep each temporary checkout until its jobs finish. Return to the app and remove only the clean temporary checkouts you created in this shell. Remove the update checkout first.
 
 ```sh
 cd "$APP"
+if [ -n "${UPDATES:-}" ] && [ -d "$UPDATES/harness" ]; then
+  git -C "$HARNESS" worktree remove "$UPDATES/harness" && rmdir "$UPDATES"
+fi
 if [ -n "${CHECKOUT:-}" ] && [ "$HARNESS" = "$CHECKOUT/harness" ]; then
   git -C "$HARNESS" worktree remove "$HARNESS" && rmdir "$CHECKOUT"
 fi
