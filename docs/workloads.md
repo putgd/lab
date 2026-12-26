@@ -1,0 +1,22 @@
+# Choose a Kubernetes workload
+
+For a bug report, start with [the branch workflow](bug-checks.md). Pick the row that matches what the person saw. A successful startup says nothing about the rest of that desktop. Keep the action, build, package, desktop and display protocol together.
+
+| Workload | What ran or what remains |
+| --- | --- |
+| Build a package | A private Ubuntu package and its matching UI catalog installed on a fresh Kubuntu desktop. Dolphin opened the expected configuration folder. Use [a branch build](bug-checks.md#build-and-run-the-branch) for unmerged work. [Shared development builds](../tests/README.md#builds) write to the registry. |
+| Unit tests and sanitizers | The focused scrolling tracker CTest passed in both the dev and Clang ASan/UBSan presets. [Test the code first](bug-checks.md#test-the-code-first) also covers the larger presets. A focused run proves only its named test. |
+| Python contracts | Release, lab, Proton and evidence groups passed in a private build pod as an unprivileged user. Separate surface tests still need their own runner. |
+| Desktop actions | [Public results](https://map.put.gd) include container checks on 19 profiles. Read the individual action and desktop. Empty, blocked and failed rows need work. [A scheduled batch](https://github.com/putgd/put.gd-evidence/tree/70dc1bb953592153fc5490abf78680fa9a90182e/records/2026-12-26-map-results-74e1d9465b) had 293 passes, 61 blocked and six unexplained failures. |
+| Matching before and after pictures | Use [the comparison](bug-checks.md#compare-nightly-and-a-branch) for a single named action. Check both receipts. The end-to-end guide trial is still pending. |
+| Manual Dolphin scrolling and pinned browser panes | [Dolphin #2822](https://github.com/putgd/put.gd-desktop/issues/2822) needs a fixed layout and independent row count. [Browser #2706](https://github.com/putgd/put.gd-desktop/issues/2706) needs the full pane and a body-only control. The Chrome full pane failed while the body control passed. Keep these private until reviewed. |
+| Recording | Kubuntu Wayland recorded and reviewed a synthetic clip. The Intel encoder produced 350 frames using the recorder's open render device. Verify the live encoder separately from the Qt renderer. [NixOS AppImage #4003](https://github.com/putgd/put.gd-desktop/issues/4003) still needs a product fix. |
+| Install, upgrade and remove | Fresh install runs with the desktop job. The package lifecycle checks need a tested old-to-new pair and removal proof for each supported package before claiming upgrade coverage. |
+| Update prompts and browser handoff | Use a local feed and a native browser. The notification, browser and restart paths still need independent proof. |
+| Keyring and session restart | A locked-keyring check needs its own disposable collection. Never borrow a provider session. A background-start test must restart the user service manager as well as the compositor. Real sign-in screens, locks and physical logout are outside this lab. |
+| Upload receivers and providers | [Local fixtures](fixture-checks.md) use isolated destinations. Only the [nightly controller](../nightly/README.md) owns live sessions. A live provider result on Mint covers that provider and desktop only. |
+| Fuzzing, timing and memory | [Fuzzing](fixture-checks.md#gui-fuzzing) needs bounded inputs and isolated state. Repeatable measurements require an otherwise idle worker, matching GPU, build inputs and desktop. No general performance or fuzzing gate is established here. |
+| Observe and clean up | [Inspect results](bug-checks.md#inspect-the-result) from logs. The [wall](../wall/README.md) is optional. Desktop jobs disappear after collection. Preserve unique failures privately. |
+| Nightly and release | [Scheduled jobs](../nightly/README.md) run independently of private branch tests. Use [release acceptance](https://github.com/putgd/test-harness/tree/trunk/docs/testing) on the exact published files. A passing nightly, sampled matrix or private branch does not establish stable acceptance. Stable publication requires separate approval. |
+
+Synthetic outputs can test multiple displays, supported scaling and GPU-backed recording. They cannot establish cable, monitor, hotplug, physical input, boot, greeter or unowned GPU behavior. Leave those cases untested. Never change a host clock, use a host TTY or operate another user's desktop. Historical guest and physical results retain their original labels.

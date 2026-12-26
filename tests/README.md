@@ -1,11 +1,11 @@
 # Tests on fresh desktops
 
-[`lab`](../lab) tries your put.gd changes before you commit or push them. Run it in a put.gd checkout or worktree:
+[`lab`](../lab) tries your put.gd changes before you commit or push them. Set the [checkout variables](../docs/bug-checks.md#set-up-once) and run from an app checkout or worktree. Shared builds may publish development packages to the internal registry. Use the [private workflow](../docs/bug-checks.md#build-and-run-the-branch) for unpublished changes.
 
 ```sh
-~/work/lab/lab test                  # build the package, install it on a fresh desktop, run the smoke test
-~/work/lab/lab test my_test.py       # run your own script instead; name several to run them at the same time
-~/work/lab/lab test --putgd putgd:26.1224.11720-nightly-appimage     # test a package from images/putgd.sh
+"$LAB/lab" test                  # build the package, install it on a fresh desktop, run the smoke test
+"$LAB/lab" test my_test.py       # run your own script instead; name several to run them at the same time
+"$LAB/lab" test --putgd putgd:26.1224.11720-nightly-appimage     # test a package from images/putgd.sh
 ```
 
 It sends the files as they are now, uncommitted and new ones included, except what Git ignores. Your checkout and its
@@ -36,9 +36,9 @@ The controller sends the committed driver files and the matching source manifest
 fresh desktop. Uncommitted changes are excluded.
 
 ```sh
-cd ~/work/test-harness
-~/work/lab/lab checks 26.1225.11794-nightly settings_folders.config_file --desktop kubuntu
-~/work/lab/lab checks 26.1225.11794-nightly scroll.hotkey_and_drag --desktop kubuntu --package appimage
+cd "$HARNESS"
+"$LAB/lab" checks 26.1225.11794-nightly settings_folders.config_file --desktop kubuntu
+"$LAB/lab" checks 26.1225.11794-nightly scroll.hotkey_and_drag --desktop kubuntu --package appimage
 ```
 
 Stage the release packages and matching catalog in the registry with `images/putgd.sh VERSION FORMAT catalog`.
@@ -60,7 +60,7 @@ be tested with `--putgd` (required for `aurora`, `nixos-plasma` and `nixos-hyprl
 [build.sh](../charts/build/build.sh) runs the same commands as put.gd's own CI, in the image that CI uses. If a branch
 changes put.gd's build dependencies, that image exists only after CI has run for the branch once.
 
-Builds and desktops spread over the workers. Four things keep a build short. The first is in the registry. The others
+The following caches apply only to shared builds. Private branch checks start with a disposable filesystem. Four things keep a build short. The first is in the registry. The others
 are in `/var/lib/lab/build-cache` on each worker, so a worker's very first build takes long:
 
 - The same files are never built twice. The package from the first time is used again.

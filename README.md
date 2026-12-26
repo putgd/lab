@@ -1,6 +1,6 @@
 # put.gd Kubernetes lab
 
-[Check a bug fix](docs/bug-checks.md) to build a branch, run unit or desktop tests and compare private pictures. See [fixture checks](docs/fixture-checks.md) for specific workloads.
+[Check a bug fix](docs/bug-checks.md) to build a branch, run unit or desktop tests and compare private pictures. [Choose a workload](docs/workloads.md) to see which checks have run. See [fixture checks](docs/fixture-checks.md) for specific workloads.
 
 This repository owns Kubernetes operations, the [desktop images](images/README.md), [registry and cluster](terraform/cluster), [wall](wall/README.md), [nightly controller](nightly/README.md) and [package publisher](jobs/signer/README.md).
 
