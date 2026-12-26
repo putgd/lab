@@ -123,7 +123,9 @@ class Publish(unittest.TestCase):
             path.write_text(json.dumps(doc))
         collect.mark_terminal(out, int(result == 'failed'))
         attempt, = json.loads((other / 'results.json').read_bytes())['results']
-        attempt.update(recipe=name, evidence=name, code=api.recipe_version(name))
+        # Keep the fixture commit's code blob. All recipes in this lane share review.py.
+        self.assertEqual(name.partition('.')[0], attempt['recipe'].partition('.')[0])
+        attempt.update(recipe=name, evidence=name)
         for file, field, row in [('run.json', 'recipes', dict(name=name)), ('results.json', 'results', attempt)]:
             path = run / file
             doc = json.loads(path.read_bytes())
@@ -148,8 +150,11 @@ class Publish(unittest.TestCase):
         collect.mark_terminal(out, 0)
         # The real exporter accepts both passes. Only the matrix sees the interruption.
         control = self.fixture.record([mint])
-        self.assertCountEqual([r['recipe'] for r in control['checks']], [trim, play])
-        self.assertFalse(nightly_desktops.verdict(out, trim)['green'])
+        self.assertCountEqual([(r['recipe'], r['result']) for r in control['checks']],
+                              [(trim, 'passed'), (play, 'passed')])
+        self.assertEqual([r['recipe'] for r in control['unexplained']], [speed])
+        verdict = nightly_desktops.verdict(out, trim)
+        self.assertEqual((verdict['status'], verdict['terminal']['exit_code']), ('not_run', 0))
 
         args = SimpleNamespace(scheduled=True, tier='weekly', tag='v26.1222.9030-nightly',
                                seed='123', desktop=None, recipe=[])
@@ -188,6 +193,7 @@ class Publish(unittest.TestCase):
         rows = {row['desktop']: row for row in report['rows']}
         row = rows['mint']
         self.assertEqual((row['passed'], row['unverified'], row['failed']), (1, [trim], [speed]))
+        self.assertEqual(row['diagnosis'][trim], 'audit.other')
         self.assertNotIn('delivery_error', row)
         self.assertEqual(rows['debian']['passed'], 1)
         self.assertEqual(rows['kubuntu']['failed'], [trim])
@@ -242,8 +248,17 @@ class Publish(unittest.TestCase):
         good = self.scheduled('debian')
         held = self.scheduled('kubuntu', result='failed')
         self.remote.side_effect = ConnectionError()
-        with self.assertRaises(map_publish.TransportError):
+        with (patch.object(map_publish, 'reconcile', wraps=map_publish.reconcile) as reconcile,
+              self.assertRaises(map_publish.TransportError)):
             map_publish.publish(self.fixture.base / 'work', [bad, good, held], self.harness)
+        # The exporter admitted Mint. Its pass reached reconciliation without
+        # the expected failure, so rejecting the whole run earlier cannot pass.
+        items, found = reconcile.call_args_list[0].args
+        self.assertIn(bad, items)
+        self.assertEqual(bad.expected[name]['result'], 'failed')
+        self.assertEqual([(r['recipe'], r['result']) for group in found.values() for r in group
+                          if r['desktop'] == desktop], [('review.trim', 'passed')])
+        self.assertEqual([r['desktop'] for r in found.unexplained], [self.profiles['kubuntu']])
         self.assertEqual([bad.rejection, good.rejection, held.rejection], ['evidence', None, None])
         doc = self.sent()
         self.assertEqual([r['desktop'] for r in doc['checks']], [self.profiles['debian']])
