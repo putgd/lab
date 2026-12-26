@@ -20,3 +20,14 @@ For a bug report, start with [the branch workflow](bug-checks.md). Pick the row 
 | Nightly and release | [Scheduled jobs](../nightly/README.md) run independently of private branch tests. Use [release acceptance](https://github.com/putgd/test-harness/tree/trunk/docs/testing) on the exact published files. A passing nightly, sampled matrix or private branch does not establish stable acceptance. Stable publication requires separate approval. |
 
 Synthetic outputs can test multiple displays, supported scaling and GPU-backed recording. They cannot establish cable, monitor, hotplug, physical input, boot, greeter or unowned GPU behavior. Leave those cases untested. Never change a host clock, use a host TTY or operate another user's desktop. Historical guest and physical results retain their original labels.
+
+## Coverage of the old scheduled jobs
+
+| Workload | Kubernetes coverage | What remains open |
+| --- | --- | --- |
+| Daily Imgur upload | The [nightly controller](../nightly/README.md) checks anonymous uploads from Mint. On an unchanged build, [the daily check](../nightly/evidence.py) reserves the day before contacting Imgur. | A failed check between releases produces a short record and fails the job. The controller leaves issue management to the team. |
+| Nightly archive | The publisher verifies compact reports and sampled images after upload. The controller keeps private failed attempts with receipts, including failures followed by a successful retry. | Automated archiving, expiry and recovery checks for the old full bundles are missing. Keep existing recovery indexes, holds and the originals they reference. |
+| Raw evidence copy | [Publication recovery](../nightly/README.md#recover-a-publication) protects pending reports and selected previews. | There is no scheduled second copy of raw evidence. A public report cannot restore the original run. Keep irreplaceable failure material private. |
+| Weekly stress run | The weekly desktop matrix rotates through local actions. | Repeated stress testing under load is missing. A passing matrix gives no stress result. |
+
+Leave the former machine timers off. Use the [retention rules](https://github.com/putgd/test-harness/blob/trunk/docs/testing/evidence-retention.md) when deciding which original files a failure needs. Never upload private archives to the evidence repository.
