@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Runs the pinned test-harness on an isolated desktop. `lab checks` starts this.
 
-lab sends the committed harness as /home/lab/repo and takes the folder of results at the end. The last line has them in short.
+lab sends the committed harness as /home/lab/repo and takes the folder of results at the end.
 """
+import gzip
+import hashlib
 import json
 import os
 import pathlib
@@ -10,7 +12,35 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
+
+
+def export(folder, offset=None):
+    """Hash the finished tree, or reproduce the same gzip stream from a byte offset without a second disk copy."""
+    size, digest = 0, hashlib.sha256()
+
+    class Sink:
+        def write(self, data):
+            nonlocal size
+            if offset is None:
+                digest.update(data)
+            elif size + len(data) > offset:
+                sys.stdout.buffer.write(data[max(0, offset - size):])
+            size += len(data)
+            return len(data)
+
+    # tarfile.add walks directories in sorted order. Freeze the gzip header too.
+    with gzip.GzipFile(filename='', fileobj=Sink(), mode='wb', mtime=0, compresslevel=1) as compressed:
+        with tarfile.open(fileobj=compressed, mode='w|', format=tarfile.GNU_FORMAT) as archive:
+            archive.add(folder, arcname='.')
+    return dict(size=size, sha256=digest.hexdigest())
+
+
+if sys.argv[1:2] == ['--export']:
+    export(pathlib.Path.cwd(), int(sys.argv[2]))
+    sys.exit()
+
 
 HOME = pathlib.Path('/home/lab')
 REPO, SUITE = HOME / 'repo', HOME / 'work/map-suite'
@@ -103,7 +133,12 @@ else:
 runs = list((SUITE / 'runs').glob('*/results.json'))
 results = json.loads(runs[0].read_text())['results'] if runs else []
 planned = len(json.loads((runs[0].parent / 'run.json').read_text())['recipes']) if runs else 0
-prefix = 'RESULTS ' + (settings['resultsId'] + ' ' if private else '')
-print(prefix + json.dumps([{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]), flush=True)
-wait('Someone to take the results', (HOME / 'results-taken').exists, 300)
+reply = [{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]
+if not private:
+    # Leave the original error at the end of the log. An unfinished suite has no archive to collect.
+    if not results or len(results) != planned:
+        sys.exit(1)
+    reply = dict(export(SUITE / 'runs'), results=reply)
+print('RESULTS ' + settings['resultsId'] + ' ' + json.dumps(reply), flush=True)
+wait('Someone to take the results', (HOME / 'results-taken').exists, settings.get('collectionSeconds', 300))
 sys.exit(0 if suite.returncode == 0 and results and len(results) == planned and all(r['result'] == 'passed' for r in results) else 1)
