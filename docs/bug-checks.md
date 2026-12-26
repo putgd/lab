@@ -44,13 +44,41 @@ cd "$APP"
 "$LAB/lab" verify sanitizers --target test_scroll_tracker --test scroll_tracker_contract_kwin
 ```
 
-Omit both selectors for a complete dev preset or the default sanitizer contract preset. Use the following command for the four Python groups, release, lab, Proton and evidence. It attempts each group even if another fails. These groups do not include every standalone desktop recipe test.
+Omit both selectors for a complete dev preset or the default sanitizer contract preset.
+
+To exercise process communication under CPU load, use the same private dev build. From the app checkout, run one of these commands.
+
+```sh
+"$LAB/lab" verify stress                                  # Current files
+"$LAB/lab" verify stress --commit "$(git rev-parse origin/nightly)"  # Last fetched nightly
+```
+
+The [nine CTest cases](../charts/build/stress-tests.txt) cover capture, session and UI communication, local sockets, settings reload, history and storage. Six load workers share the pod’s six CPUs with CTest during the test phase. Each case runs up to ten times and stops on its first failure. The job also fails if a worker exits early, the report is missing or invalid, or a case is missing, duplicated, skipped or unexpected. The check uses the app’s stock capture fixture and covers no live account or physical desktop.
+
+Use the following command for the four Python groups, release, lab, Proton and evidence. It attempts each group even if another fails. These groups do not include every standalone desktop recipe test.
 
 ```sh
 "$LAB/lab" verify contracts
 ```
 
 The controller prints the job and private log location. Keep the first failing test name and the relevant assertion. A missing dependency, resource timeout or skipped test is not a pass. Check the hosted CI result separately.
+
+### Read a weekly stress failure
+
+The [weekly-stress CronJob](../terraform/cluster/weekly-stress.tf) in `nightly` is **suspended** in Terraform. Its Wednesday 03:00 UTC schedule requires separate activation. Overlapping runs are forbidden. Each start fetches the lab’s `main` and the app’s `nightly`, then sets `LAB_WEEKLY_STRESS=1` and runs `verify stress --commit` with the full app SHA. The manual commands above leave the schedule and weekly reports alone.
+
+On failure the weekly controller logs a sanitized summary and tries to save it with the app commit in `runs`. Only known test names and fixed diagnostics appear in the summary. Raw output stays private. Up to two reports survive job cleanup in ConfigMaps labeled `app=weekly-stress`. The controller fills an empty slot first. When both are full, it deletes and recreates the older one by creation time. It refuses to replace an unrelated ConfigMap. A successful run leaves both slots alone.
+
+The restricted agent can read each ConfigMap by name. It cannot list ConfigMaps or read the controller logs in `nightly`. To see the time, commit and summary for each saved failure, run the following command.
+
+```sh
+for name in weekly-stress-failure-0 weekly-stress-failure-1; do
+  kubectl --kubeconfig "$HOME/.kube/lab-agent" -n runs get configmap "$name" --ignore-not-found -o json |
+    jq -r 'select(.metadata.labels.app == "weekly-stress") | .metadata.creationTimestamp, .data.commit, .data.summary'
+done
+```
+
+Use the timestamp to identify the newest report. An empty result does not prove a pass. If the controller cannot save a report, it logs `could not retain the failure report` and exits with status 2.
 
 ## Find the desktop and recipe
 
