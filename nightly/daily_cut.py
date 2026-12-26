@@ -26,6 +26,8 @@ class TemporaryFailure(Exception):
 def api(path, token):
     headers = {'Accept-Encoding': 'gzip', 'Accept': 'application/vnd.github+json'}
     if token:
+        if not re.fullmatch(r'[!-~]+', token):
+            raise ValueError('Malformed GitHub credential')
         headers['Authorization'] = 'Bearer ' + token
     body = None
     if path == DISPATCH:
@@ -114,18 +116,40 @@ def public_version(sha, token):
     return tag[1:]
 
 
-def wait_public(sha, token, seconds):
+def wait_until(ready, seconds, failure):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
-            version = public_version(sha, token)
-            if version:
-                check_head(sha, token)
-                return version
+            result = ready()
+            if result:
+                return result
         except TemporaryFailure:
             pass
         time.sleep(min(60, max(0, deadline - time.monotonic())))
-    raise TimeoutError('No complete public nightly for ' + sha)
+    raise TimeoutError(failure)
+
+
+def wait_public(sha, token, seconds):
+    def ready():
+        version = public_version(sha, token)
+        if version:
+            check_head(sha, token)
+        return version
+
+    return wait_until(ready, seconds, 'No complete public nightly for ' + sha)
+
+
+def wait_catalog(sha):
+    """Nightly renders the catalog in parallel with publication. Only wait on a cache miss."""
+    token = os.environ.get('GH_TOKEN')
+
+    def ready():
+        listing = api('/actions/artifacts?name=ui-catalog&per_page=100', token)
+        return any(a['name'] == 'ui-catalog' and a['expired'] is False and a['size_in_bytes'] > 0
+                   and (a.get('workflow_run') or {}).get('head_sha') == sha for a in listing['artifacts'])
+
+    wait_until(ready, 15 * 60, 'No UI catalog for ' + sha)
+    check_head(sha, token)
 
 
 def desktop_release():
@@ -141,13 +165,18 @@ def main():
         return
     sha = commit('heads/nightly', token)
     version = public_version(sha, token)
-    if not version:
+    if version:
+        check_head(sha, token)
+    else:
         runs = api('/actions/workflows/nightly.yml/runs?branch=nightly&head_sha=' + sha, token)['workflow_runs']
         if not any(run['status'] != 'completed' for run in runs):
             require_green(sha, token)
             check_head(sha, token)
             # A lost POST response may mean the workflow started. Never resend.
-            api(DISPATCH, token)
+            try:
+                api(DISPATCH, token)
+            except TemporaryFailure:
+                print('Dispatch response uncertain, waiting for publication without retrying')
         version = wait_public(sha, token, 50 * 60)
     print(f'Public nightly v{version} at {sha}')
 

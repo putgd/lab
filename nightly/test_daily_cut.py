@@ -78,6 +78,7 @@ class Cut(unittest.TestCase):
     def test_existing_release_or_inflight_job_does_not_dispatch(self):
         self.releases = [self.release]
         cut.main()
+        self.heads = [SHA, SHA]
         self.releases = []
         self.active = [dict(status='queued')]
         self.pause.side_effect = lambda _: self.releases.append(self.release)
@@ -139,6 +140,16 @@ class Cut(unittest.TestCase):
         self.assertEqual(self.sent, 0)
         self.assertTrue(all(c.args[1] in (None, 'reader') for c in self.api.call_args_list))
 
+    def test_catalog_must_be_ready_for_the_same_build(self):
+        catalog = dict(name='ui-catalog', expired=False, size_in_bytes=10, workflow_run=dict(head_sha=SHA))
+        self.api.side_effect = [cut.TemporaryFailure(), dict(artifacts=[
+            dict(catalog, expired=True), dict(catalog, size_in_bytes=0), dict(catalog, workflow_run=dict(head_sha=OTHER))]),
+            dict(artifacts=[catalog]), self.reply(HEAD, 'reader')]
+        self.pause.side_effect = None
+        cut.wait_catalog(SHA)
+        self.assertEqual(self.pause.call_count, 2)
+        self.assertEqual(self.api.call_args.args, (HEAD, 'reader'))
+
     def test_lost_dispatch_response_is_not_retried(self):
         def uncertain(path, token):
             result = self.reply(path, token)
@@ -147,12 +158,18 @@ class Cut(unittest.TestCase):
             return result
 
         self.api.side_effect = uncertain
-        with self.assertRaises(cut.TemporaryFailure):
-            cut.main()
+        cut.main()
         self.assertEqual(self.sent, 1)
+        self.assertEqual(self.api.call_args_list[-2].args, (PUBLIC, None))
 
 
 class Transport(unittest.TestCase):
+    def test_malformed_header_rejected_before_transport(self):
+        with patch.object(cut.urllib.request, 'build_opener') as opener:
+            with self.assertRaisesRegex(ValueError, '^Malformed GitHub credential$'):
+                cut.api(HEAD, 'sensitive\nvalue')
+            opener.assert_not_called()
+
     def test_fixed_ref_and_no_redirect_or_error_body_disclosure(self):
         with patch.object(cut.urllib.request, 'build_opener') as opener:
             send = opener.return_value.open
@@ -181,6 +198,7 @@ class Selection(unittest.TestCase):
             main = controller['main']
             main.__globals__.update(lab=lab, newest=Mock(return_value=VERSION), run=Mock())
             main()
+            self.assertEqual(evidence.scheduled.call_args.kwargs, dict(expected=SHA))
             evidence.scheduled.call_args.args[-1](VERSION, 'folder')
             main.__globals__['run'].assert_called_once_with(VERSION, 'folder', SHA)
             sys.argv.append(VERSION)

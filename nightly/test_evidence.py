@@ -124,6 +124,13 @@ class Evidence(unittest.TestCase):
                 evidence.canary(self.root, self.version, body, datetime.date(2026, 12, day))
             self.assertEqual([call.args[1] for call in run.call_args_list], ['imgur', 'imgur', 'drives'])
 
+    def test_canary_refuses_another_build_before_contacting_providers(self):
+        body = evidence.render(self.clean(), self.local, self.labels)
+        with patch.object(private, 'run') as run, patch.object(evidence, 'read', return_value=body):
+            with self.assertRaisesRegex(ValueError, 'previously tested build'):
+                evidence.scheduled(self.root, self.version, self.rows, self.local, self.labels, Mock(), expected='c' * 40)
+            run.assert_not_called()
+
     def test_canary_failure(self):
         with patch.object(private, 'run', return_value={'imgur': 'challenge'}), patch.object(evidence, 'add', return_value='verified') as add:
             with self.assertRaises(RuntimeError):

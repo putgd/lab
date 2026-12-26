@@ -95,7 +95,7 @@ def main():
         if len(sys.argv) != 1 or str(root) != '/results/cluster' or os.environ.get('NIGHTLY_LIVE') != 'yes':
             raise ValueError('Only scheduled live results can be published')
         evidence.scheduled(root, version, lab.CONFIG['nightly'], putgd.LOCAL, putgd.LABELS,
-                           lambda selected, folder: run(selected, folder, expected))
+                           lambda selected, folder: run(selected, folder, expected), expected=expected)
         return
     lab.LOGS = root / version
     if (lab.LOGS / 'results.json').exists():
@@ -119,6 +119,8 @@ def run(version, folder, expected=None):
     rows = lab.CONFIG['nightly']
     formats = {package for _, package in rows} | {'catalog'}
     missing = [f for f in formats if not lab.has_image(f"http://{lab.CONFIG['registry']}/v2/putgd/manifests/{version}-{f}")]
+    if expected and 'catalog' in missing:
+        daily_cut.wait_catalog(expected)
     if missing:
         subprocess.run([LAB / 'images/putgd.sh', version, *missing], check=True)
     result = {'scheduled': len(sys.argv) == 1, 'release': f'v{version}', 'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}

@@ -236,10 +236,10 @@ def save(path, value):
     temp.replace(path)
 
 
-def canary(root, version, previous, today):
+def canary(root, version, previous, today, expected=None):
     """Keep Imgur daily and the drive checkout weekly between releases. No new pass history."""
     header = re.match(r'# Nightly checks for v([0-9.]+-nightly)\n\nBuild (' + SHA + r')\n', previous)
-    if not header or header[1] != version:
+    if not header or header[1] != version or (expected and header[2] != expected):
         raise ValueError('Cannot identify the previously tested build')
     day = today.isoformat()
     state = root / 'canary.json'
@@ -278,7 +278,7 @@ def keep_failures(root, work, version, result):
                 shutil.copytree(folder, target, symlinks=True)
 
 
-def scheduled(root, version, rows, local, labels, run):
+def scheduled(root, version, rows, local, labels, run, *, expected=None):
     """Finish a pending record before starting a new release. Only the sanitized fields enter the queue."""
     root.mkdir(parents=True, exist_ok=True)
     pending = root / 'pending.json'
@@ -298,7 +298,7 @@ def scheduled(root, version, rows, local, labels, run):
         flush()
     previous = read(record(version))
     if previous is not None:
-        canary(root, version, previous, datetime.datetime.now(datetime.timezone.utc).date())
+        canary(root, version, previous, datetime.datetime.now(datetime.timezone.utc).date(), expected)
         return
     with tempfile.TemporaryDirectory() as work:
         result = run(version, Path(work))
