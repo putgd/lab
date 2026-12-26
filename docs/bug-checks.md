@@ -142,7 +142,7 @@ Private source checks require a native package the lab builds. For an AppImage, 
 
 ## Compare nightly and a branch
 
-Run this **instead of** the single desktop command. Keep the app branch unchanged. By default, the controller uses your local `origin/nightly` as **before**, then snapshots and builds your branch for **after**. Each side runs the same recipe in a fresh session with the same harness, desktop profile, desktop worker and package format. Kubernetes schedules builds separately.
+Run this **instead of** the single desktop command. Keep the app branch unchanged. A fetch in any linked worktree can update `origin/nightly` and invalidate a published comparison. Use a separate clone when other jobs may fetch during the run. By default, the controller uses your local `origin/nightly` as **before**, then snapshots and builds your branch for **after**. Each side runs the same recipe in a fresh session with the same harness, desktop profile, desktop worker and package format. Kubernetes schedules builds separately.
 
 ### Set up the comparison harness
 
@@ -176,12 +176,12 @@ The command prints the private manifest path at startup. Wait for it to finish b
 
 ```sh
 read -r -p 'Comparison manifest: ' REPORT
-jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,before,after,problem}' "$REPORT"
+jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,wallSeconds,overlapBuild,before,after,problem}' "$REPORT"
 PAIR=$(dirname "$REPORT")
 if jq -e '.frame and .before.picture and .after.picture' "$REPORT" >/dev/null; then
   sha256sum "$PAIR/before.png" "$PAIR/after.png"
 else
-  jq '{problem, before: (.before | if . then {result,reported,problem} else null end), after: (.after | if . then {result,reported,problem} else null end)}' "$REPORT"
+  jq '{problem, wallSeconds, overlapBuild, before: (.before | if . then {result,reported,problem} else null end), after: (.after | if . then {result,reported,problem} else null end)}' "$REPORT"
 fi
 ```
 
