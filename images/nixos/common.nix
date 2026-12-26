@@ -122,7 +122,7 @@ in
   systemd.targets.hibernate.enable = false;
   systemd.targets.hybrid-sleep.enable = false;
 
-  # AppImage support (matching put.gd's tools/lab/nixos66/target/appimage.nix) plus GI/GStreamer/VA-API paths.
+  # AppImage support (matching put.gd's packaging/nix/appimage.nix) plus GI/GStreamer/VA-API paths.
   environment.sessionVariables = {
     XKB_CONFIG_ROOT = "${pkgs.xkeyboard-config}/share/X11/xkb";
     GI_TYPELIB_PATH = giTypelibPath;
