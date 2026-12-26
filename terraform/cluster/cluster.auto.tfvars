@@ -19,11 +19,4 @@ builders = {
     vnc      = 5900
     host_key = "AAAAC3NzaC1lZDI1NTE5AAAAIMm75inBQTTvjJW4gQE9a/lEpPtcpE2NQmyvmcGxc+5C"
   }
-  m74 = {
-    name     = "Linux Mint 22.3 Cinnamon"
-    ip       = "192.168.68.74"
-    user     = "patrick"
-    vnc      = 5900
-    host_key = "AAAAC3NzaC1lZDI1NTE5AAAAIO8ynGOK9vXHqu9fZ1qMzxKxIL5ghkPATvMIhLjevx/0"
-  }
 }

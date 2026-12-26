@@ -97,14 +97,16 @@ resource "kubernetes_secret_v1" "registry" {
   }
 }
 
-resource "kubernetes_persistent_volume_claim_v1" "registry" {
+# Local storage binds on first use. Keep the pod on lab74 with its volume.
+resource "kubernetes_persistent_volume_claim_v1" "registry74" {
+  lifecycle { prevent_destroy = true }
   metadata {
-    name      = "images"
+    name      = "images-lab74"
     namespace = kubernetes_namespace_v1.registry.metadata[0].name
   }
   spec {
     access_modes = ["ReadWriteOnce"]
-    resources { requests = { storage = "80Gi" } }
+    resources { requests = { storage = "400Gi" } }
   }
   wait_until_bound = false # it binds when the pod starts
 }
@@ -124,13 +126,8 @@ resource "kubernetes_deployment_v1" "registry" {
         annotations = { "lab.put.gd/config" = sha256("${local.registry_config}${random_password.registry.result}${random_password.package_push.result}") }
       }
       spec {
-        node_selector                   = local.on_server.node_selector
+        node_selector                   = { "kubernetes.io/hostname" = "lab74" }
         automount_service_account_token = false
-        toleration {
-          key      = local.on_server.toleration
-          operator = "Exists"
-          effect   = "NoSchedule"
-        }
         security_context {
           run_as_non_root = true
           run_as_user     = 1000
@@ -183,7 +180,7 @@ resource "kubernetes_deployment_v1" "registry" {
         }
         volume {
           name = "images"
-          persistent_volume_claim { claim_name = kubernetes_persistent_volume_claim_v1.registry.metadata[0].name }
+          persistent_volume_claim { claim_name = kubernetes_persistent_volume_claim_v1.registry74.metadata[0].name }
         }
         volume {
           name = "tmp"
