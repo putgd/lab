@@ -52,9 +52,9 @@ class Repetition(unittest.TestCase):
         self.assertEqual(options['stdin'], subprocess.DEVNULL)
         self.assertEqual(options['stdout'], subprocess.DEVNULL)
         self.assertEqual(options['stderr'], subprocess.DEVNULL)
-        self.assertEqual(timeout, 75)
+        self.assertEqual(timeout, 120)
         self.assertEqual(command[:-1], ['ctest', '--no-tests=error', '--parallel', '2',
-                                        '--timeout', '30', '--output-junit'])
+                                        '--timeout', '60', '--output-junit'])
         self.assertEqual(set(options['env']), {'PATH', 'HOME', 'TMPDIR', 'XDG_STATE_HOME', 'PUTGD_TEST_TIME_SCALE'})
         self.assertEqual(options['env']['PUTGD_TEST_TIME_SCALE'], '3')
         tests = (options['cwd'] / 'CTestTestfile.cmake').read_text().splitlines()
@@ -122,17 +122,17 @@ class Repetition(unittest.TestCase):
             self.command.return_value.__exit__.assert_not_called()
 
         self.killpg.side_effect = kill_group
-        self.process.wait.side_effect = subprocess.TimeoutExpired('ctest', 75)
+        self.process.wait.side_effect = subprocess.TimeoutExpired('ctest', 120)
         with self.assertRaises(subprocess.TimeoutExpired):
             runner.run(self.root, [1, 2])
-        self.process.wait.assert_called_once_with(timeout=75)
+        self.process.wait.assert_called_once_with(timeout=120)
         self.killpg.assert_called_once_with(self.process.pid, signal.SIGKILL)
         self.command.return_value.__exit__.assert_called_once()
         self.assertEqual(list(self.root.iterdir()), [])
         self.assertEqual(self.log.getvalue(), '')
 
     def test_group_exiting_at_deadline_still_times_out(self):
-        self.process.wait.side_effect = subprocess.TimeoutExpired('ctest', 75)
+        self.process.wait.side_effect = subprocess.TimeoutExpired('ctest', 120)
         self.killpg.side_effect = ProcessLookupError
         with self.assertRaises(subprocess.TimeoutExpired):
             runner.attempt(self.root)
@@ -150,7 +150,7 @@ class Repetition(unittest.TestCase):
             self.assertEqual(command, [runner.sys.executable, '-IB', '-c', runner.LOAD])
             self.assertNotIn('preexec_fn', options)
         self.assertNotRegex(runner.LOAD, r'\b(nice|setpriority)\b')
-        self.assertIn('time.monotonic() + 840', runner.LOAD)
+        self.assertIn('time.monotonic() + 1290', runner.LOAD)
 
     def test_load_must_advance(self):
         with patch.object(runner, 'ticks', side_effect=[1, 1, 2, 1]), self.assertRaises(ValueError):
@@ -209,7 +209,7 @@ class Schedule(unittest.TestCase):
             chart = self.render(**values)
             for text in ('kind: CronJob', 'suspend: true', 'schedule: "0 3 * * 3"', 'timeZone: Etc/UTC',
                          'concurrencyPolicy: Forbid', 'backoffLimit: 0',
-                         'activeDeadlineSeconds: 900', 'policyTypes: [Ingress, Egress]',
+                         'activeDeadlineSeconds: 1350', 'policyTypes: [Ingress, Egress]',
                          'requests: { cpu: "1",', 'limits: { cpu: "1",',
                          'automountServiceAccountToken: false', 'readOnlyRootFilesystem: true',
                          'emptyDir: { medium: Memory, sizeLimit: 64Mi }', '@' + DIGEST,

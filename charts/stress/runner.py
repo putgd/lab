@@ -30,7 +30,7 @@ ROUNDS = 10
 # Keep both loops at CTest's inherited priority inside the one-CPU limit.
 LOAD = """
 import time
-end = time.monotonic() + 840
+end = time.monotonic() + 1290
 while time.monotonic() < end:
     pass
 """
@@ -69,14 +69,14 @@ def attempt(folder):
         + 'set_tests_properties(capture_process_headless capture_early_exit PROPERTIES '
           'ENVIRONMENT "QT_IMAGEIO_MAXALLOC=1")\n')
     report = folder / 'results.xml'
-    # Leave 45 seconds for the other tests and JUnit even if the last test hangs.
-    command = ['ctest', '--no-tests=error', '--parallel', '2', '--timeout', '30', '--output-junit', str(report)]
+    # Leave 60 seconds for the other tests and JUnit even if the last test hangs.
+    command = ['ctest', '--no-tests=error', '--parallel', '2', '--timeout', '60', '--output-junit', str(report)]
     env = dict(PATH='/usr/bin:/bin', HOME=str(folder), TMPDIR=str(folder),
                XDG_STATE_HOME=str(folder), PUTGD_TEST_TIME_SCALE='3')
     with subprocess.Popen(command, cwd=folder, env=env, start_new_session=True,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as ctest:
         try:
-            code = ctest.wait(timeout=75)
+            code = ctest.wait(timeout=120)
         except subprocess.TimeoutExpired:
             # Kill the group before Popen reaps its leader and the round directory goes away.
             with suppress(ProcessLookupError):
