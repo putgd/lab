@@ -38,18 +38,24 @@ def send(record):
         raise ValueError('Map record changed in queue')
     url = evidence.publish_record('records/' + record.name + '/README.md', text, attachments)
     print(url, flush=True)
-    return url
+    return url, found
 
 
-def flush(queue):
+def flush(queue, current=None):
+    # Only this run has local frames. Never sample a retry from another run.
+    verified = None
     for record in sorted(queue.glob('*-map-results-*')):
-        send(record)
+        published = send(record)
+        if record == current:
+            verified = published
         shutil.rmtree(record)
+    return verified
 
 
 def publish(work: Path):
     queue = Path(os.environ['NIGHTLY']) / 'pending-map'
     runs = [p.parent for p in work.rglob('run.json') if (p.parent / 'results.json').is_file()]
-    if not runs or export(runs, queue) is None:
+    record = export(runs, queue) if runs else None
+    if record is None:
         raise ValueError('No eligible map results')
-    flush(queue)
+    return flush(queue, record)

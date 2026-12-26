@@ -1,4 +1,5 @@
 {{- $labels := dict "app" .Release.Name "lab.put.gd/run" "desktop" }}
+{{- $archChecks := and .Values.test (hasPrefix "checks-" .Release.Name) (hasSuffix "-archlinux" .Values.putgd) }}
 {{- if .Values.test }}
 apiVersion: v1
 kind: ConfigMap
@@ -49,9 +50,41 @@ spec:
       {{- with .Values.node }}
       nodeSelector: { kubernetes.io/hostname: {{ . }} }
       {{- end }}
+      {{- if $archChecks }}
+      # Some workers still have a root-only Arch package in their read-only image cache.
+      # Give pacman and the unprivileged release verifier the same bytes.
+      initContainers:
+        - name: stage-arch
+          image: {{ .Values.registry }}/{{ .Values.image }}
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          command: [/bin/sh, -c]
+          args:
+            - {{ .Files.Get "stage-arch.sh" | toJson }}
+            - stage-arch
+            - /source
+            - /stage
+            - {{ printf "putgd-%s-x86_64.pkg.tar.zst" (trimPrefix "putgd:" .Values.putgd) | quote }}
+          volumeMounts:
+            - { name: putgd, mountPath: /source, readOnly: true }
+            - { name: staged-arch, mountPath: /stage }
+      {{- end }}
       containers:
         - name: desktop
           image: {{ .Values.registry }}/{{ required "image" .Values.image }}
+          {{- if .Values.private }}
+          # The controller streams the package and catalog before lab-init installs the package.
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until [ -f /private/ready ]; do sleep 1; done
+              mv /private/putgd /putgd
+              mv /private/catalog /catalog
+              exec /usr/local/sbin/lab-init
+          {{- end }}
           ports: [{ name: vnc, containerPort: 5900 }]
           resources:
             requests: { cpu: "1", memory: 2Gi, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }
@@ -66,7 +99,9 @@ spec:
           volumeMounts:
             - { name: shm, mountPath: /dev/shm }
             - { name: marks, mountPath: /etc/putgd/version-count-off, subPath: version-count-off }
-            {{- if .Values.putgd }}
+            {{- if $archChecks }}
+            - { name: staged-arch, mountPath: /putgd, readOnly: true }
+            {{- else if .Values.putgd }}
             - { name: putgd, mountPath: /putgd }
             {{- end }}
             {{- if .Values.catalog }}
@@ -80,6 +115,9 @@ spec:
         - { name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }
         # While this file exists, put.gd doesn't add the computer to its public count of users.
         - { name: marks, downwardAPI: { items: [{ path: version-count-off, fieldRef: { fieldPath: metadata.name } }] } }
+        {{- if $archChecks }}
+        - { name: staged-arch, emptyDir: {} }
+        {{- end }}
         {{- with .Values.putgd }}
         - { name: putgd, image: { reference: {{ printf "%s/%s" $.Values.registry . | quote }} } }
         {{- end }}

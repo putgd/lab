@@ -145,17 +145,24 @@ def sync(lab, version, rows):
             raise RuntimeError('Missing package after sync')
 
 
-def audit(putgd, item, name):
+def audit(putgd, item, name, cells=None, work=None):
     receipts = list(islice(Path(item['folder']).glob(f'*/recipes/{name}'), 2))
     if len(receipts) != 1:
         return 'audit.multiple' if receipts else 'audit.missing'
     verdict = putgd.verdict(receipts[0], name)
     if verdict['green'] is not True:
         return 'audit.' + reason_code(verdict.get('assertion'))
+    if cells is not None and name.startswith('outcomes.'):
+        # An unavailable frame index disqualifies the preview only.
+        try:
+            import matrix_samples
+            matrix_samples.remember(work, cells, name, verdict)
+        except Exception:
+            pass
     return None
 
 
-def check(lab, putgd, source, version, row, deadline):
+def check(lab, putgd, source, version, row, deadline, cells=None):
     desktop, package, names = row
     result = dict(desktop=desktop, package=package, planned=len(names), passed=0, failed=[], unverified=names)
     minutes = min(MINUTES, int((deadline - time.monotonic()) / 60))
@@ -188,7 +195,7 @@ def check(lab, putgd, source, version, row, deadline):
         status = item.get('result')
         if status == 'passed':
             try:
-                code = audit(putgd, item, name)
+                code = audit(putgd, item, name, cells, lab.LOGS)
             except Exception as error:
                 return dict(result, batch_error='audit.' + error_code(error))
             if code is None:
@@ -241,10 +248,13 @@ def run(lab, putgd, args, root, deadline):
     with tempfile.TemporaryDirectory(prefix='matrix-') as tmp:
         previous, lab.LOGS = lab.LOGS, Path(tmp)
         try:
+            # Keep the auditor's original receipt hashes in memory only, separate from the report.
+            proofs = [{} if args.scheduled else None for _ in rows]
             # lab.say includes text from the worker on failure. Only print counts below.
             with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
                     concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
-                results = list(pool.map(lambda row: check(lab, putgd, source, version, row, deadline - 600), rows))
+                results = list(pool.map(lambda row, cells: check(lab, putgd, source, version, row, deadline - 600, cells),
+                                        rows, proofs))
             report['rows'] = results
             report['stage'] = 'export' if args.scheduled else 'trial'
             save(root, report)
@@ -254,10 +264,16 @@ def run(lab, putgd, args, root, deadline):
             if args.scheduled:
                 import map_publish
                 try:
-                    map_publish.publish(lab.LOGS)
+                    verified = map_publish.publish(lab.LOGS)
                 except Exception:
                     save(root, report, '-last-failure')
                     raise
+                # An optional gallery must never affect the map queue or its verdict.
+                try:
+                    import matrix_samples
+                    matrix_samples.publish(lab.LOGS, args, source.commit, rows, results, proofs, verified)
+                except Exception:
+                    print('Matrix screenshots skipped', flush=True)
         finally:
             lab.LOGS = previous
     passed = all(row['passed'] == row['planned'] for row in results)
