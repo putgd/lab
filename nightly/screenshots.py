@@ -102,7 +102,12 @@ def preview(work, desktop, flow, cell, build):
     index = folder / 'frame-masks.json'
     source = folder / name
     require(index.resolve() == index and source.resolve() == source and source.stat().st_size <= 8 << 20)
-    info = json.loads(index.read_bytes())['frames'][name]
+    if 'indexSha256' in cell:
+        require(index.stat().st_size <= 1 << 20)
+    raw_index = index.read_bytes()
+    if 'indexSha256' in cell:  # The matrix pins the index before its separate JSON publication.
+        require(hashlib.sha256(raw_index).hexdigest() == cell['indexSha256'])
+    info = json.loads(raw_index)['frames'][name]
     png = source.read_bytes()
     require(info['visible_pixels'] is True and hashlib.sha256(png).hexdigest() == info['sha256'])
     with Image.open(io.BytesIO(png), formats=['PNG']) as image:
