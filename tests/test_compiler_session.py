@@ -435,6 +435,26 @@ ccache() {
         self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
         self.assertNotIn('/compiler', ordinary.stdout.split('kind: Job')[-1])
 
+    def test_seed_mount_is_invisible_to_both_source_builders(self):
+        for key, value, stage in [('prepareSeed', True, 'install'), ('compilerSeed', 'a' * 64, 'restore')]:
+            with self.subTest(stage=stage):
+                rendered = self.render(**{key: value})
+                self.assertEqual(rendered.returncode, 0, rendered.stderr)
+                job = rendered.stdout.split('kind: Job')[-1]
+                self.assertEqual(job.count('mountPath: /dev-cache'), 1)
+                self.assertIn('kubernetes.io/hostname: lab66', job)
+                self.assertNotRegex(job, 'secretName|/login|/crane')
+                worker = job.split('- name: ' + stage, 1)[1].split('\n        - name:', 1)[0]
+                mount = next(line for line in worker.splitlines() if 'mountPath: /dev-cache' in line)
+                self.assertIn('subPath: dev', mount)
+                self.assertEqual('readOnly: true' in mount, stage == 'restore')
+                for change in [dict(private=False), dict(sourceKind='pr'), dict(compilerSession=False),
+                               dict(verify='unit'), dict(format='RPM')]:
+                    self.assertNotEqual(self.render(**{key: value}, **change).returncode, 0)
+        for invalid in [dict(prepareSeed='true'), dict(compilerSeed='abc'),
+                        dict(prepareSeed=True, compilerSeed='b' * 64)]:
+            self.assertNotEqual(self.render(**invalid).returncode, 0)
+
     def test_cleanup_marker_is_on_both_objects_only_for_session_runs(self):
         for owner in ('trial-owner', ''):
             build = self.render(sessionOwner=owner)

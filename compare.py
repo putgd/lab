@@ -49,6 +49,7 @@ def options(argv):
     p.add_argument('--package-sha256', help='independently verified digest of this exact published native asset')
     p.add_argument('--trusted-compiler', action='store_true',
                    help='trust the development branch and its build steps for pod-local ccache')
+    p.add_argument('--compiler-seed', help='SHA-256 printed by prepare_seed.py for trusted Ubuntu 26.04 builds')
     p.add_argument('--edit', action='store_true',
                    help='wait for explicit rebuild authorization to compare a second edit in the same compiler pod')
     p.add_argument('--desktop', required=True, choices=desktops)
@@ -65,6 +66,10 @@ def options(argv):
         p.error('supply a nightly version and its verified native --package-sha256 together')
     if args.cold and args.trusted_compiler or args.edit and not args.trusted_compiler:
         p.error('--edit requires --trusted-compiler, which is incompatible with --cold')
+    if args.compiler_seed is not None and (not args.trusted_compiler
+            or lab.CONFIG['desktops'][args.desktop]['package'] != 'ubuntu26.04'
+            or not re.fullmatch('[0-9a-f]{64}', args.compiler_seed)):
+        p.error('--compiler-seed needs --trusted-compiler, Ubuntu 26.04 and a verified SHA-256')
     if args.recipe == 'auto' or not re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*', args.recipe):
         p.error('choose one exact local recipe ID')
     if args.frame is not None and not FRAME.fullmatch(args.frame):
@@ -210,11 +215,15 @@ class Compiler:
         stage = 'build' if self.pod else 'seed'
         record.update(compiler=dict(job=self.name, stage=stage, cache='pod-local', image=image,
                                     log=f'{stage}-{package}.log'), snapshot=source.identity)
+        seed = getattr(args, 'compiler_seed', None)
+        if seed:
+            record['compiler']['seedSha256'] = seed
         lab.say(stage, f'{len(source.private_input[1])} bytes of private source')
         if stage == 'seed':
             self.selection = selection
             self.jobs.start(self.name, 'build', dict(lab.CONFIG['packages'][package], package=package, image=image,
-                                                    private=True, compilerSession=True, sourceKind='worktree'))
+                                                    private=True, compilerSession=True, sourceKind='worktree',
+                                                    **({'compilerSeed': seed} if seed else {})))
         elif self.selection != selection or self.authorized != source.identity:
             raise lab.Failed('The authorized edit, branch, baseline or build image changed.')
         self.pod = lab.session_container(self.name, stage, self.pod)
