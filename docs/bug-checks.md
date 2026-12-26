@@ -108,7 +108,7 @@ Inspect both pictures in a trusted private viewer. Match the issue's expected ch
 
 ## Inspect the result
 
-Open the lab wall's Desktops view and match the job name while it runs. Watch without sending input. Health shows resource contention. The desktop disappears after collection. Use the output directory printed for **your** desktop, not a guess based on the most recent directory.
+The wall is optional. If already signed in, open its Desktops view and match the job name while it runs. Otherwise use the job list below. No wall sign-in is needed for a test. Watch without sending input. Health shows resource contention. The desktop disappears after collection. Use the output directory printed for **your** desktop, not a guess based on the most recent directory.
 
 ```sh
 read -r -p 'Desktop output directory: ' OUT
@@ -121,6 +121,11 @@ The command exits 0 for success, 1 for an incomplete or failing check and 2 for 
 
 ## Share the cluster and clean up
 
-Choose one desktop and one relevant test first. Check the wall before starting another build. Let the scheduler choose a worker unless measuring performance or comparing matching environments. Time comparisons count only on the same node with no competing jobs and the same inputs. Report contention and any software fallback.
+Choose one desktop and one relevant test first. List jobs with the same restricted configuration as the controller before starting another build. If a build for this revision is already running, coordinate with its owner. Unrelated jobs can run together. Let the scheduler choose a worker unless measuring performance or comparing matching environments. Time comparisons count only on the same node with no competing jobs and the same inputs. Report contention and any software fallback.
+
+```sh
+kubectl --kubeconfig "$HOME/.kube/lab-agent" get jobs -n runs
+kubectl --kubeconfig "$HOME/.kube/lab-agent" get pods -n runs -o wide
+```
 
 Interrupt your own controller normally to cancel. It removes its jobs and temporary transfers. Leave other jobs, caches, images, storage, signers and provider sessions alone. Keep only the minimum private material needed to explain the issue. Respect holds and unique failures. Never upload a run folder, private picture, log, recording, credential or unreviewed crop. The scheduled publisher selects small crops only from allowlisted synthetic scenes with verified evidence. A private trial stays private.
