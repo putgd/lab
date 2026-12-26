@@ -39,6 +39,7 @@ class Evidence(unittest.TestCase):
     def test_allowlist(self):
         self.assertNotIn('private-text', json.dumps(self.clean()))
         text = evidence.render(self.clean(), self.local, self.labels)
+        self.assertIn(f"Release: **v{self.version}** · {self.result['date']}\n\n### Kubernetes desktop checks", text)
         self.assertIn('🔴 → 🟢', text)
         self.assertNotIn('private-text', text)
         for key, val in [('scheduled', False), ('driver', 'private-text'), ('build', None), ('date', 'invalid')]:
@@ -48,6 +49,22 @@ class Evidence(unittest.TestCase):
             self.clean()
         with patch.dict(self.result['providers']['imgur'], reasonCode='failed'), self.assertRaises(ValueError):
             self.clean()
+
+    def test_publication_and_tested_commit(self):
+        published = '2026-12-24T23:45:00Z'
+        self.result['published_at'] = published
+        clean = self.clean()
+        for text in (report.summary(clean, self.local, self.labels), evidence.render(clean, self.local, self.labels)):
+            self.assertIn('Published ' + published, text)
+            self.assertIn('Tested commit `' + self.result['build'] + '`', text)
+            self.assertNotIn('private-text', text)
+        for key, value in [('published_at', None), ('published_at', published + '\nprivate-text'),
+                           ('published_at', '2026-02-30T00:00:00Z'), ('build', 'a' * 40 + '\nprivate-text')]:
+            with self.subTest(key=key, value=value), patch.dict(self.result, {key: value}):
+                with self.assertRaises(ValueError):
+                    self.clean()
+                with self.assertRaises(ValueError):
+                    report.summary(self.result, self.local, self.labels)
 
     def test_never_overwrite_or_accept_wrong_bytes(self):
         path = evidence.record(self.version)
@@ -124,12 +141,16 @@ class Evidence(unittest.TestCase):
                 evidence.canary(self.root, self.version, body, datetime.date(2026, 12, day))
             self.assertEqual([call.args[1] for call in run.call_args_list], ['imgur', 'imgur', 'drives'])
 
-    def test_canary_refuses_another_build_before_contacting_providers(self):
+    def test_duplicate_reports_last_tested_release_without_running_desktops(self):
         body = evidence.render(self.clean(), self.local, self.labels)
-        with patch.object(private, 'run') as run, patch.object(evidence, 'read', return_value=body):
-            with self.assertRaisesRegex(ValueError, 'previously tested build'):
-                evidence.scheduled(self.root, self.version, self.rows, self.local, self.labels, Mock(), expected='c' * 40)
-            run.assert_not_called()
+        run = Mock()
+        with patch.object(evidence, 'read', return_value=body), patch.object(datetime, 'datetime') as clock, \
+                patch.object(private, 'run', return_value={'imgur': 'passed'}) as provider, patch('builtins.print') as output:
+            clock.now.return_value.date.return_value = datetime.date(2026, 12, 26)
+            evidence.scheduled(self.root, self.version, self.rows, self.local, self.labels, run)
+        output.assert_any_call('no new nightly, last tested v' + self.version)
+        provider.assert_called_once_with(self.version, 'imgur', self.result['build'])
+        run.assert_not_called()
 
     def test_canary_failure(self):
         with patch.object(private, 'run', return_value={'imgur': 'challenge'}), patch.object(evidence, 'add', return_value='verified') as add:

@@ -14,6 +14,7 @@ SHA = 'a' * 40
 OTHER = 'b' * 40
 VERSION = '26.1226.11850-nightly'
 TAG = 'v' + VERSION
+RELEASE = cut.Release(VERSION, SHA, '2026-12-26T12:00:00Z')
 HEAD = '/git/ref/heads/nightly'
 PUBLIC = '/releases/tags/' + TAG
 
@@ -37,25 +38,30 @@ class Cut(unittest.TestCase):
         self.public = self.release
         self.heads = [SHA, SHA, SHA]
         self.sent = 0
+        self.tip = OTHER
+        self.kube = self.enterContext(patch.object(cut.subprocess, 'check_output', return_value=b'{}'))
 
     def reply(self, path, token):
         if path == PUBLIC:
             self.assertIsNone(token)
             return self.public
         self.assertIn(token, ('reader', 'dedicated'))
+        if path == '/actions/workflows/nightly.yml/runs?branch=nightly&per_page=30':
+            return dict(workflow_runs=self.active)
         if path == HEAD:
-            return dict(ref='refs/heads/nightly', object=dict(type='commit', sha=self.heads.pop(0)))
+            self.tip = self.heads.pop(0)
+            return dict(ref='refs/heads/nightly', object=dict(type='commit', sha=self.tip))
         if path == '/git/ref/tags/' + TAG:
             return dict(ref='refs/tags/' + TAG, object=dict(type='commit', sha=self.tag_sha))
         if path == '/releases?per_page=10&page=1':
             return self.releases[:10]
         if path == '/releases?per_page=10&page=2':
             return self.releases[10:20]
-        if path == '/actions/workflows/ci.yml/runs?event=push&branch=nightly&head_sha=' + SHA:
+        if path == '/actions/workflows/ci.yml/runs?event=push&branch=nightly&head_sha=' + self.tip:
             return dict(workflow_runs=self.runs)
         if path == '/actions/runs/123/attempts/2/jobs?per_page=100':
             return dict(total_count=len(self.jobs), jobs=self.jobs)
-        if path == '/actions/workflows/nightly.yml/runs?branch=nightly&head_sha=' + SHA:
+        if path == '/actions/workflows/nightly.yml/runs?branch=nightly&head_sha=' + self.tip:
             return dict(workflow_runs=self.active)
         if path == '/actions/workflows/nightly.yml/dispatches':
             self.assertEqual(token, 'dedicated')
@@ -74,13 +80,13 @@ class Cut(unittest.TestCase):
     def test_single_dispatch_for_green_push_and_public_handoff(self):
         cut.main()
         self.assertEqual(self.sent, 1)
-        self.assertEqual(len(self.heads), 0)
-        self.assertEqual(self.api.call_args_list[-2].args, (PUBLIC, None))
+        self.assertEqual(len(self.heads), 1)
+        self.assertEqual(self.api.call_args.args, (PUBLIC, None))
 
     def test_existing_release_or_inflight_job_does_not_dispatch(self):
         self.releases = [self.release]
         cut.main()
-        self.heads = [SHA, SHA]
+        self.heads = [SHA, SHA, SHA]
         self.releases = []
         self.active = [dict(status='queued')]
         self.pause.side_effect = lambda _: self.releases.append(self.release)
@@ -93,15 +99,67 @@ class Cut(unittest.TestCase):
         cut.main()
         self.assertEqual(self.sent, 0)
         self.heads = [SHA, SHA]
-        self.assertEqual(cut.desktop_release(), (VERSION, SHA))
+        self.assertEqual(cut.desktop_release(), RELEASE)
 
-    def test_missing_failed_or_unrelated_push(self):
+    def test_missing_then_running_push_waits_for_latest_green_attempt(self):
+        self.heads = [SHA] * 5
+        self.runs = []
+
+        def advance(seconds):
+            self.assertEqual(seconds, 60)
+            if not self.runs:
+                self.runs = [dict(self.run_info, run_number=98),
+                             dict(self.run_info, status='in_progress', conclusion=None)]
+            else:
+                self.runs = [self.run_info]
+
+        self.pause.side_effect = advance
+        cut.main()
+        self.assertEqual(self.pause.call_count, 2)
+        self.assertEqual(self.sent, 1)
+
+    def test_new_tip_does_not_restart_ci_deadline(self):
+        self.heads = [SHA] * 59 + [OTHER]
+        self.runs = []
+        with patch.object(cut.time, 'monotonic', return_value=0) as clock:
+            def advance(seconds):
+                clock.return_value += seconds
+
+            self.pause.side_effect = advance
+            with self.assertRaisesRegex(TimeoutError, 'nightly push CI'):
+                cut.main()
+            self.assertEqual(clock.return_value, 3600)
+        self.assertEqual(self.heads, [])
+        self.assertEqual(self.sent, 0)
+
+    def test_recheck_for_publication_or_active_workflow_after_ci(self):
+        for published in (True, False):
+            with self.subTest(published=published):
+                self.heads = [SHA, SHA, SHA]
+                self.releases = []
+
+                def during_ci(path, token):
+                    result = self.reply(path, token)
+                    if path.endswith('/jobs?per_page=100'):
+                        if published:
+                            self.releases = [self.release]
+                        else:
+                            self.active = [dict(status='queued')]
+                    return result
+
+                self.api.side_effect = during_ci
+                self.pause.side_effect = lambda _: self.releases.append(self.release)
+                cut.main()
+                self.assertEqual(self.sent, 0)
+
+    def test_failed_or_unrelated_push(self):
         for change in (dict(event='pull_request'), dict(head_sha=OTHER), dict(head_branch='main'),
                        dict(repository={'full_name': 'elsewhere'}), dict(head_repository={'full_name': 'elsewhere'}),
-                       dict(status='in_progress'), dict(conclusion='failure'), dict(path='other.yml'), None):
+                       dict(status='queued', conclusion=None, head_sha=OTHER), dict(conclusion='failure'),
+                       dict(conclusion='cancelled'), dict(path='other.yml')):
             with self.subTest(change=change), self.assertRaises(RuntimeError):
                 self.heads = [SHA]
-                self.runs = [] if change is None else [self.run_info, dict(self.run_info, run_number=100, **change)]
+                self.runs = [self.run_info, dict(self.run_info, run_number=100, **change)]
                 cut.main()
         self.assertEqual(self.sent, 0)
 
@@ -114,15 +172,26 @@ class Cut(unittest.TestCase):
                 cut.main()
         self.assertEqual(self.sent, 0)
 
-    def test_branch_move_before_dispatch_or_desktop_admission(self):
-        self.heads = [SHA, OTHER]
-        with self.assertRaises(RuntimeError):
-            cut.main()
-        self.assertEqual(self.sent, 0)
-        self.heads = [SHA, OTHER]
+    def test_branch_move_before_dispatch_requires_new_green_push(self):
+        self.heads = [SHA] + [OTHER] * 5
+
+        def new_push(_):
+            self.assertEqual(self.sent, 0)
+            self.run_info['head_sha'] = self.job['head_sha'] = self.tag_sha = OTHER
+            self.runs = [] if self.pause.call_count == 1 else [self.run_info]
+
+        self.pause.side_effect = new_push
+        cut.main()
+        self.assertEqual(self.pause.call_count, 2)
+        self.assertEqual(self.sent, 1)
+
+    def test_desktops_take_published_commit_even_after_a_merge(self):
+        self.heads = []
         self.releases = [self.release]
-        with self.assertRaises(RuntimeError):
-            cut.desktop_release()
+        self.assertEqual(cut.desktop_release(), RELEASE)
+        self.pause.assert_not_called()
+        self.assertEqual(self.sent, 0)
+        self.assertTrue(all(c.args[1] in (None, 'reader') for c in self.api.call_args_list))
 
     def test_public_identity_and_complete_packages(self):
         self.releases = [self.release]
@@ -138,26 +207,57 @@ class Cut(unittest.TestCase):
                 self.public = None if change is None else dict(self.release, **change)
                 self.assertIsNone(cut.public_version(SHA, 'reader'))
 
-    def test_desktop_waits_without_dispatch_and_never_falls_back(self):
+    def test_incomplete_upload_does_not_hide_previous_public_release(self):
+        self.releases = [dict(self.release, id=12, published_at='2026-12-27T12:00:00Z',
+                              tag_name='v26.1227.11851-nightly'), self.release]
+        def partial(path, token):
+            if path == '/git/ref/tags/v26.1227.11851-nightly':
+                return dict(ref='refs/tags/v26.1227.11851-nightly', object=dict(type='commit', sha=OTHER))
+            if path == '/releases/tags/v26.1227.11851-nightly':
+                return dict(self.releases[0], assets=[])
+            return self.reply(path, token)
+
+        self.api.side_effect = partial
+        self.assertEqual(cut.desktop_release(), RELEASE)
+
+    def test_desktops_wait_only_while_cut_or_workflow_active(self):
+        self.kube.side_effect = [b'{"status":{"active":[{}]}}', b'{}', b'{}']
+        self.active = [dict(status='in_progress')]
+        def publish(_):
+            if self.pause.call_count == 2:
+                self.active.clear()
+                self.releases = [self.release]
+
+        self.pause.side_effect = publish
+        self.assertEqual(cut.desktop_release(), RELEASE)
+        self.assertEqual(self.pause.call_count, 2)
+
+    def test_desktop_wait_is_bounded_even_if_workflow_never_finishes(self):
+        self.releases = [self.release]
+        self.active = [dict(status='queued')]
         with patch.object(cut.time, 'monotonic', side_effect=[0, 0, 1199, 1200]):
             self.pause.side_effect = None
-            with self.assertRaises(TimeoutError):
-                cut.desktop_release()
+            self.assertEqual(cut.desktop_release(), RELEASE)
             self.pause.assert_called_once_with(1)
-        self.releases = [self.release]
-        self.assertEqual(cut.desktop_release(), (VERSION, SHA))
         self.assertEqual(self.sent, 0)
-        self.assertTrue(all(c.args[1] in (None, 'reader') for c in self.api.call_args_list))
+
+    def test_status_read_failure_does_not_prevent_selection(self):
+        self.kube.side_effect = OSError()
+        self.releases = [self.release]
+        self.assertEqual(cut.desktop_release(), RELEASE)
+        self.public = None
+        with self.assertRaisesRegex(RuntimeError, 'No complete public'):
+            cut.desktop_release()
 
     def test_catalog_must_be_ready_for_the_same_build(self):
         catalog = dict(name='ui-catalog', expired=False, size_in_bytes=10, workflow_run=dict(head_sha=SHA))
         self.api.side_effect = [cut.TemporaryFailure(), dict(artifacts=[
             dict(catalog, expired=True), dict(catalog, size_in_bytes=0), dict(catalog, workflow_run=dict(head_sha=OTHER))]),
-            dict(artifacts=[catalog]), self.reply(HEAD, 'reader')]
+            dict(artifacts=[catalog])]
         self.pause.side_effect = None
         cut.wait_catalog(SHA)
         self.assertEqual(self.pause.call_count, 2)
-        self.assertEqual(self.api.call_args.args, (HEAD, 'reader'))
+        self.assertEqual(self.api.call_count, 3)
 
     def test_lost_dispatch_response_is_not_retried(self):
         def uncertain(path, token):
@@ -169,7 +269,7 @@ class Cut(unittest.TestCase):
         self.api.side_effect = uncertain
         cut.main()
         self.assertEqual(self.sent, 1)
-        self.assertEqual(self.api.call_args_list[-2].args, (PUBLIC, None))
+        self.assertEqual(self.api.call_args.args, (PUBLIC, None))
 
 
 class Transport(unittest.TestCase):
@@ -203,18 +303,18 @@ class Selection(unittest.TestCase):
         lab = Mock(LOGS='/results/cluster', CONFIG={'nightly': []})
         evidence, matrix, desktop = Mock(), Mock(), Mock()
         modules = {'tools.lab': desktop, 'evidence': evidence, 'matrix': matrix, 'private': Mock(), 'report': Mock()}
-        env = dict(REQUIRE_DAILY_CUT='yes', NIGHTLY_LIVE='yes', NIGHTLY_PUBLISH='yes', NIGHTLY='/results/cluster')
+        env = dict(WAIT_FOR_DAILY_CUT='yes', NIGHTLY_LIVE='yes', NIGHTLY_PUBLISH='yes', NIGHTLY='/results/cluster')
         with patch.dict(sys.modules, modules), patch.dict(os.environ, env, clear=True), patch.object(sys, 'path', sys.path[:]), \
                 patch.object(sys, 'argv', ['nightly.py']), patch.object(sys, 'dont_write_bytecode', True), \
-                patch.object(cut, 'desktop_release', return_value=(VERSION, SHA)) as gate:
+                patch.object(cut, 'desktop_release', return_value=RELEASE) as gate:
             controller = runpy.run_path(str(Path(__file__).with_name('nightly.py')))
             main = controller['main']
             run = controller['run']
             main.__globals__.update(lab=lab, newest=Mock(return_value=VERSION), run=Mock())
             main()
-            self.assertEqual(evidence.scheduled.call_args.kwargs, dict(expected=SHA))
+            self.assertEqual(evidence.scheduled.call_args.kwargs, {})
             evidence.scheduled.call_args.args[-1](VERSION, 'folder')
-            main.__globals__['run'].assert_called_once_with(VERSION, 'folder', SHA)
+            main.__globals__['run'].assert_called_once_with(VERSION, 'folder', RELEASE)
             sys.argv.append(VERSION)
             with self.assertRaisesRegex(ValueError, 'Only scheduled'):
                 main()
@@ -222,7 +322,7 @@ class Selection(unittest.TestCase):
             os.environ['E2E_TIER'] = 'weekly'
             main()
             matrix.main.assert_called_once()
-            del os.environ['E2E_TIER'], os.environ['REQUIRE_DAILY_CUT']
+            del os.environ['E2E_TIER'], os.environ['WAIT_FOR_DAILY_CUT']
             main()
             main.__globals__['newest'].assert_called_once()
             gate.assert_called_once()
@@ -234,6 +334,16 @@ class Selection(unittest.TestCase):
             receipt = {'cells': {'flow': {'observedBuild': OTHER}}}
             main.__globals__.update(providers=providers, row=Mock(return_value=receipt),
                                     recording=Mock(return_value=receipt))
-            with self.assertRaisesRegex(RuntimeError, 'admitted nightly'):
-                run(VERSION, 'folder', SHA)
+            with self.assertRaisesRegex(RuntimeError, 'published nightly'):
+                run(VERSION, 'folder', RELEASE)
             providers.assert_not_called()
+
+            receipt['cells']['flow']['observedBuild'] = SHA
+            lab.has_image.return_value = False
+            main.__globals__['report'].publication_time.side_effect = lambda value: value
+            with patch.object(cut, 'wait_catalog') as catalog, patch.object(cut.subprocess, 'run') as download:
+                result = run(VERSION, 'folder', RELEASE)
+            self.assertEqual(result['published_at'], RELEASE.published_at)
+            self.assertEqual(result['build'], SHA)
+            catalog.assert_called_once_with(SHA)
+            download.assert_called_once()

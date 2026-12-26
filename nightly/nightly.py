@@ -83,9 +83,10 @@ def main():
     if os.environ.get('E2E_TIER'):
         import matrix
         return matrix.main(lab, newest, putgd)
-    expected = None
-    if len(sys.argv) == 1 and os.environ.get('REQUIRE_DAILY_CUT') == 'yes':
-        version, expected = daily_cut.desktop_release()
+    release = None
+    if len(sys.argv) == 1 and os.environ.get('WAIT_FOR_DAILY_CUT') == 'yes':
+        release = daily_cut.desktop_release()
+        version = release.version
     else:
         version = sys.argv[1] if len(sys.argv) > 1 else newest()
     if not re.fullmatch(r'\d+\.\d+\.\d+-nightly', version):
@@ -95,7 +96,7 @@ def main():
         if len(sys.argv) != 1 or str(root) != '/results/cluster' or os.environ.get('NIGHTLY_LIVE') != 'yes':
             raise ValueError('Only scheduled live results can be published')
         evidence.scheduled(root, version, lab.CONFIG['nightly'], putgd.LOCAL, putgd.LABELS,
-                           lambda selected, folder: run(selected, folder, expected), expected=expected)
+                           lambda selected, folder: run(selected, folder, release))
         return
     lab.LOGS = root / version
     if (lab.LOGS / 'results.json').exists():
@@ -105,7 +106,7 @@ def main():
         print(f'{version} is done already: {lab.LOGS}')
         return
     lab.LOGS.mkdir(parents=True, exist_ok=True)
-    result = run(version, lab.LOGS, expected)
+    result = run(version, lab.LOGS, release)
     (lab.LOGS / 'results.md').write_text(f"{result['release']} · {result['date']}\n\n{putgd.table(result)}")
     temporary = lab.LOGS / 'results.tmp'
     temporary.write_text(json.dumps(result, indent=1))
@@ -114,13 +115,13 @@ def main():
     print((lab.LOGS / 'report.md').read_text())
 
 
-def run(version, folder, expected=None):
+def run(version, folder, release=None):
     lab.LOGS = folder
     rows = lab.CONFIG['nightly']
     formats = {package for _, package in rows} | {'catalog'}
     missing = [f for f in formats if not lab.has_image(f"http://{lab.CONFIG['registry']}/v2/putgd/manifests/{version}-{f}")]
-    if expected and 'catalog' in missing:
-        daily_cut.wait_catalog(expected)
+    if release and 'catalog' in missing:
+        daily_cut.wait_catalog(release.sha)
     if missing:
         subprocess.run([LAB / 'images/putgd.sh', version, *missing], check=True)
     result = {'scheduled': len(sys.argv) == 1, 'release': f'v{version}', 'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
@@ -135,8 +136,10 @@ def run(version, folder, expected=None):
     if len(builds) > 1:
         raise lab.Failed('The receipts disagree about the build')
     result['build'] = next(iter(builds), None)
-    if expected and result['build'] != expected:
-        raise lab.Failed('The receipts do not identify the admitted nightly commit')
+    if release:
+        if result['build'] != release.sha:
+            raise lab.Failed('The receipts do not identify the published nightly commit')
+        result['published_at'] = report.publication_time(release.published_at)
     result['providers'] = providers(version, result['build'])
     return result
 

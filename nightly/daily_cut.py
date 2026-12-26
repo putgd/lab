@@ -1,9 +1,11 @@
 """Dispatch the existing Nightly workflow once. Desktops independently wait for its public packages."""
+from typing import NamedTuple
 import gzip
 import http.client
 import json
 import os
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -12,6 +14,12 @@ REPO = 'putgd/put.gd-desktop'
 API = 'https://api.github.com/repos/' + REPO
 DISPATCH = '/actions/workflows/nightly.yml/dispatches'
 TAG = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+-nightly')
+
+
+class Release(NamedTuple):
+    version: str
+    sha: str
+    published_at: str
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -65,20 +73,18 @@ def commit(ref, token):
     return obj['sha']
 
 
-def check_head(sha, token):
-    if commit('heads/nightly', token) != sha:
-        raise RuntimeError('The nightly branch changed')
-
-
 def require_green(sha, token):
     runs = api('/actions/workflows/ci.yml/runs?event=push&branch=nightly&head_sha=' + sha, token)['workflow_runs']
     if not runs:
-        raise RuntimeError('Missing nightly push CI')
+        raise TemporaryFailure('Missing nightly push CI')
     run = max(runs, key=lambda item: item['run_number'])
     if (run['path'] != '.github/workflows/ci.yml' or run['head_sha'] != sha
             or run['event'] != 'push' or run['head_branch'] != 'nightly'
-            or run['repository']['full_name'] != REPO or run['head_repository']['full_name'] != REPO
-            or run['status'] != 'completed' or run['conclusion'] != 'success'):
+            or run['repository']['full_name'] != REPO or run['head_repository']['full_name'] != REPO):
+        raise RuntimeError('Unexpected nightly push CI run')
+    if run['status'] in ('requested', 'waiting', 'pending', 'queued', 'in_progress') and run['conclusion'] is None:
+        raise TemporaryFailure('Nightly push CI is pending')
+    if run['status'] != 'completed' or run['conclusion'] != 'success':
         raise RuntimeError('Nightly push CI has not passed')
     path = f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
     listing = api(path, token)
@@ -88,6 +94,15 @@ def require_green(sha, token):
         raise RuntimeError('Missing successful CI job for this attempt')
 
 
+def nightly_status(sha, token):
+    """Return the public version and whether a dispatch is needed."""
+    version = public_version(sha, token)
+    if version:
+        return version, False
+    runs = api('/actions/workflows/nightly.yml/runs?branch=nightly&head_sha=' + sha, token)['workflow_runs']
+    return None, all(run['status'] == 'completed' for run in runs)
+
+
 def packages(version):
     base = 'putgd-' + version + '-'
     return {'SHA256SUMS', 'release-builds.json', base + 'x86_64.AppImage', base + 'archlinux-x86_64.pkg.tar.zst',
@@ -95,22 +110,28 @@ def packages(version):
             *(base + name + '-x86_64.rpm' for name in ('fedora44', 'fedora45'))}
 
 
-def public_version(sha, token):
+def latest_public(token, required_sha=None):
     # Drafts and separate source releases can fill a page ahead of the nightly.
     # Keep the common case small while waiting for publication.
     for page in range(1, 11):
         releases = api(f'/releases?per_page=10&page={page}', token)
         recent = [r for r in releases if TAG.fullmatch(r.get('tag_name') or '') and r['published_at']
                   and r['draft'] is False and r['prerelease'] is True]
-        if recent:
-            break
+        for release in sorted(recent, key=lambda r: r['published_at'], reverse=True):
+            found = published_release(release, token, required_sha)
+            # The cut must verify its own publication. Desktops can use the
+            # previous complete release during an incomplete upload.
+            if found or required_sha:
+                return found
         if len(releases) < 10:
             return None
-    else:
-        raise RuntimeError('Could not identify the latest nightly in 100 releases')
-    release = max(recent, key=lambda r: r['published_at'])
+    raise RuntimeError('Could not identify the latest nightly in 100 releases')
+
+
+def published_release(release, token, required_sha):
     tag = release['tag_name']
-    if commit('tags/' + tag, token) != sha:
+    sha = commit('tags/' + tag, token)
+    if not sha or (required_sha and sha != required_sha):
         return None
     # An authenticated reader can see a draft. Check anonymous visibility and
     # the assets the lab needs. images/putgd.sh checks the downloaded bytes.
@@ -122,7 +143,12 @@ def public_version(sha, token):
     names = {a['name'] for a in assets if a['state'] == 'uploaded' and a['size'] > 0}
     if len(names) != len(assets) or not packages(tag[1:]) <= names:
         return None
-    return tag[1:]
+    return Release(tag[1:], sha, public['published_at'])
+
+
+def public_version(sha, token):
+    release = latest_public(token, sha)
+    return release.version if release else None
 
 
 def wait_until(ready, seconds, failure):
@@ -138,16 +164,6 @@ def wait_until(ready, seconds, failure):
     raise TimeoutError(failure)
 
 
-def wait_public(sha, token, seconds):
-    def ready():
-        version = public_version(sha, token)
-        if version:
-            check_head(sha, token)
-        return version
-
-    return wait_until(ready, seconds, 'No complete public nightly for ' + sha)
-
-
 def wait_catalog(sha):
     """Nightly renders the catalog in parallel with publication. Only wait on a cache miss."""
     token = os.environ.get('GH_TOKEN')
@@ -158,13 +174,37 @@ def wait_catalog(sha):
                    and (a.get('workflow_run') or {}).get('head_sha') == sha for a in listing['artifacts'])
 
     wait_until(ready, 15 * 60, 'No UI catalog for ' + sha)
-    check_head(sha, token)
+
+
+def publishing(token):
+    # kubectl uses the desktop controller's in-cluster identity. The agent
+    # kubeconfig used to launch builds cannot read this CronJob.
+    try:
+        active = subprocess.check_output(
+            ['kubectl', '-n', 'nightly', 'get', 'cronjob', 'daily-cut', '-o', 'json'],
+            timeout=10, stderr=subprocess.DEVNULL)
+        if json.loads(active).get('status', {}).get('active'):
+            return True
+    except (OSError, subprocess.SubprocessError, ValueError):
+        print('Unable to read the daily cut status, checking GitHub')
+    try:
+        runs = api('/actions/workflows/nightly.yml/runs?branch=nightly&per_page=30', token)['workflow_runs']
+        return any(run['status'] != 'completed' for run in runs)
+    except (RuntimeError, TemporaryFailure):
+        print('Unable to read workflow status, using the latest publication')
+        return False
 
 
 def desktop_release():
+    """Allow an active cut to finish. A later merge cannot invalidate a release."""
     token = os.environ.get('GH_TOKEN')
-    sha = commit('heads/nightly', token)
-    return wait_public(sha, token, 20 * 60), sha
+    deadline = time.monotonic() + 20 * 60
+    while time.monotonic() < deadline and publishing(token):
+        time.sleep(min(60, max(0, deadline - time.monotonic())))
+    release = latest_public(token)
+    if not release:
+        raise RuntimeError('No complete public nightly available')
+    return release
 
 
 def main():
@@ -172,21 +212,27 @@ def main():
     if not token:
         print('Daily cut disabled without its dedicated secret')
         return
-    sha = commit('heads/nightly', token)
-    version = public_version(sha, token)
-    if version:
-        check_head(sha, token)
-    else:
-        runs = api('/actions/workflows/nightly.yml/runs?branch=nightly&head_sha=' + sha, token)['workflow_runs']
-        if not any(run['status'] != 'completed' for run in runs):
+
+    deadline = time.monotonic() + 60 * 60
+
+    def ready():
+        sha = commit('heads/nightly', token)
+        version, dispatch = nightly_status(sha, token)
+        if dispatch:
             require_green(sha, token)
-            check_head(sha, token)
-            # A lost POST response may mean the workflow started. Never resend.
-            try:
-                api(DISPATCH, token)
-            except TemporaryFailure:
-                print('Dispatch response uncertain, waiting for publication without retrying')
-        version = wait_public(sha, token, 50 * 60)
+            version, dispatch = nightly_status(sha, token)
+        if commit('heads/nightly', token) == sha and time.monotonic() < deadline:
+            return sha, version, dispatch
+
+    sha, version, dispatch = wait_until(ready, deadline - time.monotonic(), 'Timed out waiting for nightly push CI')
+    if dispatch:
+        # A lost POST response may mean the workflow started. Never resend.
+        try:
+            api(DISPATCH, token)
+        except TemporaryFailure:
+            print('Dispatch response uncertain, waiting for publication without retrying')
+    if not version:
+        version = wait_until(lambda: public_version(sha, token), 50 * 60, 'No complete public nightly for ' + sha)
     print(f'Public nightly v{version} at {sha}')
 
 

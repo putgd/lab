@@ -1,5 +1,5 @@
 variable "enable_daily_cut" {
-  description = "Schedule the daily cut and require it for the desktop nightly."
+  description = "Schedule the cut and let the desktop nightly wait for publication."
   type        = bool
   default     = false
 }
@@ -63,7 +63,7 @@ resource "kubernetes_cron_job_v1" "daily_cut" {
       metadata {}
       spec {
         backoff_limit           = 0
-        active_deadline_seconds = 3600
+        active_deadline_seconds = 7200
         template {
           metadata { labels = { app = "daily-cut" } }
           spec {
@@ -116,5 +116,38 @@ resource "kubernetes_cron_job_v1" "daily_cut" {
         }
       }
     }
+  }
+}
+
+# The desktop controller needs only status.active on this one schedule.
+resource "kubernetes_role_v1" "cut_reader" {
+  count = var.enable_daily_cut ? 1 : 0
+  metadata {
+    name      = "cut-reader"
+    namespace = kubernetes_namespace_v1.nightly.metadata[0].name
+  }
+  rule {
+    api_groups     = ["batch"]
+    resources      = ["cronjobs"]
+    resource_names = ["daily-cut"]
+    verbs          = ["get"]
+  }
+}
+
+resource "kubernetes_role_binding_v1" "cut_reader" {
+  count = var.enable_daily_cut ? 1 : 0
+  metadata {
+    name      = "cut-reader"
+    namespace = kubernetes_namespace_v1.nightly.metadata[0].name
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role_v1.cut_reader[0].metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account_v1.nightly.metadata[0].name
+    namespace = kubernetes_namespace_v1.nightly.metadata[0].name
   }
 }

@@ -124,7 +124,7 @@ resource "kubernetes_cron_job_v1" "nightly" {
               dynamic "env" {
                 for_each = var.enable_daily_cut ? [1] : []
                 content {
-                  name  = "REQUIRE_DAILY_CUT"
+                  name  = "WAIT_FOR_DAILY_CUT"
                   value = "yes"
                 }
               }

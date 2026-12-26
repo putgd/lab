@@ -1,4 +1,5 @@
 """A single release summary. Only known headings, verdicts and counts go to GitHub."""
+import datetime
 import json
 import os
 import re
@@ -10,14 +11,28 @@ NAMES = {'s3': 'S3', 'r2': 'R2', 'proton-drive': 'Proton Drive', 'google-drive':
          'dropbox': 'Dropbox', 'imgur': 'Imgur (anonymous)'}
 
 
+def publication_time(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', value):
+        raise ValueError('Invalid publication time')
+    datetime.datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ')
+    return value
+
+
 def summary(result, local, labels):
     release = result['release']
     if not re.fullmatch(r'v\d+\.\d+\.\d+-nightly', release):
         raise ValueError('Invalid release')
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', result['date']):
         raise ValueError('Invalid date')
-    lines = [f'Release: **{release}** · {result["date"]}', '', '### Kubernetes desktop checks', '', '| Desktop | ' + ' | '.join(labels[name] for name in local) + ' |',
-             '| --- |' + ' --- |' * len(local)]
+    lines = [f'Release: **{release}** · {result["date"]}', '']
+    # Pending records without publication metadata must render byte-for-byte as before.
+    if 'published_at' in result:
+        build = result.get('build')
+        if not isinstance(build, str) or not re.fullmatch(r'[0-9a-f]{40}', build):
+            raise ValueError('Invalid build')
+        lines += [f'Published {publication_time(result["published_at"])} · Tested commit `{build}`', '']
+    lines += ['### Kubernetes desktop checks', '', '| Desktop | ' + ' | '.join(labels[name] for name in local) + ' |',
+              '| --- |' + ' --- |' * len(local)]
     for row in result['desktops']:
         if 'long_recording' in row['cells']:
             continue
