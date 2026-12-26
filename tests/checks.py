@@ -107,6 +107,25 @@ Gio.Settings.sync()"""], check=True)
 
 wait("The harness", (HOME / 'repo-sent').exists, 120)
 private = settings.get('privateSource')
+if 'updates' in settings:
+    if (private or settings['profile'] != 'kubuntu-kde-wayland' or settings['red'] is not False
+            or settings['recipes'] not in ('appimage_update.zsync', 'appimage_update.whole')
+            or os.getuid() != 1000 or os.geteuid() != 1000
+            or os.path.lexists('/var/run/secrets/kubernetes.io/serviceaccount')
+            or not pathlib.Path('/dev/fuse').is_char_device()
+            or 'APPIMAGE_EXTRACT_AND_RUN' in os.environ or shutil.which('appimageupdatetool')):
+        sys.exit('The private AppImage trial needs a tokenless checks desktop and direct FUSE startup')
+    sys.path.insert(0, str(REPO))
+    from tools.lab.surface_driver import profiles
+    from tools.lab.surface_driver.fixtures import checks_keyring
+    checks_keyring.check_mounts(pathlib.Path('/proc/self/mountinfo').read_text().splitlines())
+    options = profiles.load_profile(settings['profile']).get('updates')
+    manifest = HOME / 'pair/bundle.json'
+    if (options != settings['updates'] or options['bundle'] != str(manifest)
+            or manifest.resolve(strict=True) != manifest or manifest.stat().st_uid != os.getuid()
+            or hashlib.sha256(manifest.read_bytes()).hexdigest() != options['bundleSha256']):
+        sys.exit('The trial profile does not pin this bundle')
+    os.environ['PUTGD_MAP_SUITE_BASE'] = str(SUITE)
 if 'gpu' in settings:
     from gpu import probe
     try:
@@ -152,7 +171,7 @@ subprocess.run([sys.executable, '-c',
 command = [sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'],
            '--package', kind, '--recipes', settings['recipes'], '--parked', '--in-a-row', '99',
            *extra, *(['--red'] if settings.get('red') else [])]
-if private or 'gpu' in settings:
+if private or 'gpu' in settings or 'updates' in settings:
     # A check can echo arbitrary desktop text. Only this driver can end the run with a RESULTS line.
     with subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, errors='replace') as suite:
