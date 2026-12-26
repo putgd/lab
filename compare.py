@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Keep private before and after pictures from one local recipe, without publishing anything.
 
-Run from a clean test-harness checkout. The baseline is the local origin/nightly.
+Run from a clean test-harness checkout. By default the baseline is the local origin/nightly.
 The second check snapshots --source when it starts, including nonignored new files.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
@@ -20,12 +21,14 @@ import signal
 import sys
 import tarfile
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
-from baseline import Baseline, encode
+from baseline import Baseline, SCOPE, encode, git_build, unique
 
-loader = SourceFileLoader('lab', str(Path(__file__).resolve().with_name('lab')))
-lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
+loader = SourceFileLoader('compare_lab', str(Path(__file__).resolve().with_name('lab')))
+lab = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+sys.modules[lab.__name__] = lab
 loader.exec_module(lab)
 
 FRAME = re.compile(r'([0-9]{2,6})-([a-zA-Z0-9_.-]{1,80})\.png')
@@ -39,6 +42,15 @@ def options(argv):
     desktops = {d: c for d, c in lab.CONFIG['desktops'].items()
                 if c.get('checks') and lab.CONFIG['packages'].get(c['package'], {}).get('format') in NATIVE}
     p.add_argument('--source', required=True, type=Path)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--cold', action='store_true', help='rebuild both snapshots without either cache')
+    mode.add_argument('--published-nightly', metavar='VERSION',
+                      help='use the nearest local first-parent nightly tag, e.g. 26.1225.11794-nightly')
+    p.add_argument('--package-sha256', help='independently verified digest of this exact published native asset')
+    p.add_argument('--trusted-compiler', action='store_true',
+                   help='trust the development branch and its build steps for pod-local ccache')
+    p.add_argument('--edit', action='store_true',
+                   help='wait for explicit rebuild authorization to compare a second edit in the same compiler pod')
     p.add_argument('--desktop', required=True, choices=desktops)
     p.add_argument('--recipe', required=True, help='one exact local recipe ID')
     p.add_argument('--node', choices=['lab66', 'lab71', 'lab74'], default='lab71',
@@ -46,6 +58,13 @@ def options(argv):
     p.add_argument('--frame', help='exact shared filename, e.g. 01-folder.png (default last picture of a failed '
                                    'interaction and its counterpart, otherwise first shared action)')
     args = p.parse_args(argv)
+    if (args.published_nightly is None) != (args.package_sha256 is None) or (
+            args.published_nightly is not None and (
+                not re.fullmatch(r'[2-9][0-9][.][1-9][0-9]{2,3}[.][1-9][0-9]*-nightly', args.published_nightly)
+                or not re.fullmatch('[0-9a-f]{64}', args.package_sha256))):
+        p.error('supply a nightly version and its verified native --package-sha256 together')
+    if args.cold and args.trusted_compiler or args.edit and not args.trusted_compiler:
+        p.error('--edit requires --trusted-compiler, which is incompatible with --cold')
     if args.recipe == 'auto' or not re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*', args.recipe):
         p.error('choose one exact local recipe ID')
     if args.frame is not None and not FRAME.fullmatch(args.frame):
@@ -59,20 +78,180 @@ def pinned(commit):
         raise lab.Failed('Keep the test-harness checkout clean and at the same commit.')
 
 
+def history(args):
+    return partial(lab.git, cwd=args.source, env=dict(os.environ, GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1'))
+
+
+def revisions(args):
+    git = history(args)
+    tip = git('rev-parse', '--verify', 'refs/remotes/origin/nightly^{commit}')
+    if not args.published_nightly:
+        return tip, tip, 0
+    tag = 'v' + args.published_nightly
+    nearest = git('describe', '--tags', '--first-parent', '--abbrev=0', '--match', 'v[0-9]*-nightly', tip)
+    if nearest != tag:
+        raise lab.Failed(f'Expected the nearest local first-parent nightly tag {nearest}, got {tag}.')
+    base = git('rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}')
+    git('merge-base', '--is-ancestor', base, tip)
+    distance = int(git('rev-list', '--first-parent', '--count', base + '..' + tip))
+    if git('rev-parse', '--verify', f'{tip}~{distance}') != base:
+        raise lab.Failed('Published tag is not on the first-parent history.')
+    return tip, base, distance
+
+
+def branch_distance(args, report):
+    """Compare the published tag with the fork of the tested head, even if HEAD has since moved."""
+    git = history(args)
+    head, tip = report['after']['snapshot']['head'], report['nightlyTip']
+    tag = report['publishedTag']
+    report.update(branchBase=None, branchBaseFirstParentBehind=None)
+
+    def unavailable(reason):
+        report['branchBaseProblem'] = reason
+        lab.say('before', f'{tag}, distance to branch base unavailable ({reason})')
+
+    try:
+        shallow = Path(git('rev-parse', '--path-format=absolute', '--git-path', 'shallow'))
+        if shallow.exists():
+            roots = git('rev-list', '--max-parents=0', head, tip).splitlines()
+            if set(roots).intersection(shallow.read_text().splitlines()):
+                return unavailable('incomplete history')
+        bases = git('merge-base', '--all', head, tip).splitlines()
+        if len(bases) != 1:
+            return unavailable('multiple merge bases')
+        fork, = bases
+        offset = int(git('rev-list', '--first-parent', '--count', fork + '..' + tip))
+        on_chain = git('rev-parse', '--verify', f'{tip}~{offset}') == fork
+    except (lab.Failed, OSError):
+        return unavailable('cannot establish common history')
+    report['branchBase'] = fork
+    if not on_chain:
+        return unavailable(f'{fork} is outside the first-parent history of origin/nightly')
+    gap = report['firstParentBehind'] - offset
+    if gap < 0:
+        report['branchBaseFirstParentAhead'] = -gap
+        direction = 'ahead of'
+    else:
+        report['branchBaseFirstParentBehind'] = gap
+        direction = 'behind'
+    unit = 'commit' if abs(gap) == 1 else 'commits'
+    lab.say('before', f'{tag}, {abs(gap)} first-parent {unit} {direction} branch base {fork}')
+
+
+def published_check(harness, args, report, work, record, *, session):
+    source = lab.Source(work, args.source, report['baseline'])
+    if source.base != report['nightlyTip'] or source.commit != report['baseline']:
+        raise lab.Failed('Nightly moved while preparing the comparison.')
+    package = report['package']
+    fmt = lab.CONFIG['packages'][package]['format']
+    count = int(lab.git('rev-list', '--count', source.commit, cwd=source.root, env=source.env))
+    dev = git_build(lab, source, count)
+    if args.published_nightly != dev['baseVersion'] + '-nightly':
+        raise lab.Failed('Nightly version differs from the Git UTC date and commit count.')
+    build = dict(dev, version=args.published_nightly, packageVersion=dev['baseVersion'] + '~nightly')
+    pin = dict(build=build, package=package, format=fmt, catalogBuild=dev, catalogScope=SCOPE,
+               file=f'putgd-{args.published_nightly}-{package}-x86_64.{fmt.lower()}',
+               packageSha256=args.package_sha256)
+    identity = dict(source.identity, comparisonTheme=THEME)
+    record.update(cache='published-nightly', artifact=pin, packageSeconds=0,
+                  origin=dict(tag='v' + args.published_nightly, commit=source.commit))
+    return lab.checks(harness, args.desktop, None, args.recipe, package, args.node, 60, False,
+                      identity=identity, comparison=pin, session=session)
+
+
+class SessionExpired(BaseException):
+    """Interrupt even helpers that recover from ordinary build or evidence errors."""
+
+
+class ComparisonJobs(lab.SessionJobs):
+    def __init__(self):
+        super().__init__()
+        self.expired = False
+
+    def expire(self, *_):
+        self.expired = True
+        self.require_active()
+
+    def require_active(self):
+        if self.expired:
+            raise SessionExpired('Comparison compiler session expired.')
+
+    def start(self, name, chart, values):
+        # A secondary I/O error on unwind could turn an interrupted cache
+        # lookup into a miss. Never launch the fallback build in that case.
+        self.require_active()
+        super().start(name, chart, values)
+
+
+class Compiler:
+    """A private pair can reuse only the cache seeded by its own trusted branch."""
+    def __init__(self):
+        self.jobs = ComparisonJobs()
+        self.name = 'session-' + secrets.token_hex(12)
+        self.pod = None
+        self.selection = None
+        self.authorized = None
+
+    def authorize_edit(self, args):
+        # The next baseline desktop can take minutes. Bind the edit at the
+        # prompt so later, unreviewed work cannot enter the second build.
+        with tempfile.TemporaryDirectory(prefix='putgd-lab-') as tmp:
+            self.authorized = lab.Source(Path(tmp), args.source).identity
+
+    def check(self, harness, args, report, work, record):
+        started = time.monotonic()
+        package = report['package']
+        source = lab.Source(work, args.source)
+        if source.base != report['nightlyTip'] or source.commit == report['baseline']:
+            raise lab.Failed('Expected a development snapshot distinct from the unchanged baseline.')
+        lab.private_recipes(harness, lab.CONFIG['desktops'][args.desktop]['checks'], args.recipe, source.identity)
+        selection = lab.trusted_selection(source, package)
+        image = selection[-1]
+        stage = 'build' if self.pod else 'seed'
+        record.update(compiler=dict(job=self.name, stage=stage, cache='pod-local', image=image,
+                                    log=f'{stage}-{package}.log'), snapshot=source.identity)
+        lab.say(stage, f'{len(source.private_input[1])} bytes of private source')
+        if stage == 'seed':
+            self.selection = selection
+            self.jobs.start(self.name, 'build', dict(lab.CONFIG['packages'][package], package=package, image=image,
+                                                    private=True, compilerSession=True, sourceKind='worktree'))
+        elif self.selection != selection or self.authorized != source.identity:
+            raise lab.Failed('The authorized edit, branch, baseline or build image changed.')
+        self.pod = lab.session_container(self.name, stage, self.pod)
+        record['compiler']['podUid'] = self.pod[1]
+        self.jobs.require_active()
+        archive = lab.session_build(source, package, image, stage, self.pod[0], work, record=record)
+        record['packageSeconds'] = round(time.monotonic() - started, 3)
+        if stage == 'build' or not args.edit:
+            self.jobs.remove(self.name)
+        pinned(harness.commit)
+        return lab.checks(harness, args.desktop, None, args.recipe, package, args.node, 15, False,
+                          identity=dict(source.identity, comparisonTheme=THEME), archive=archive, session=self.jobs)
+
+
+
 @contextmanager
-def check(harness, args, package, commit, directory, record):
+def check(harness, args, report, commit, directory, record, compiler, baselines):
     """The private branch of lab checks --source, with fresh job names and output per invocation."""
     directory.mkdir(mode=0o700)
     lab.RUN, lab.LOGS = secrets.token_hex(6), directory
+    package = report['package']
     request = argparse.Namespace(source=args.source, commit=commit, pr=None, recipes=args.recipe,
                                  desktop=[args.desktop], package=package, node=args.node, minutes=60, red=False)
+    session = compiler.jobs if compiler is not None else None
     baseline = None
-    if commit is not None:
-        baseline = Baseline(lab, directory.parent.parent / 'private-baselines', commit, harness.commit, record)
     try:
         with tempfile.TemporaryDirectory(prefix='putgd-lab-') as tmp, ThreadPoolExecutor(1) as pool:
+            if commit is not None and args.published_nightly:
+                yield published_check(harness, args, report, Path(tmp), record, session=session)
+                return
+            if commit is None and compiler is not None:
+                yield compiler.check(harness, args, report, Path(tmp), record)
+                return
+            if commit is not None:
+                baseline = Baseline(lab, baselines, commit, harness.commit, record, cold=args.cold)
             rows, = lab.private_checks(harness, request, Path(tmp), pool, baseline=baseline, timings=record,
-                                       comparison_theme=THEME)
+                                       comparison_theme=THEME, session=session)
             yield rows
             # Only retain a build once the installed package and driver evidence have passed inspection.
             if baseline is not None and record['result'] in ('passed', 'failed'):
@@ -84,7 +263,7 @@ def check(harness, args, package, commit, directory, record):
 def read(path):
     if path.resolve() != path or not path.is_file() or path.stat().st_size > 16 * 1024**2:
         raise lab.Failed('Missing or unsafe receipt.')
-    return json.loads(path.read_bytes())
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
 @dataclass(frozen=True)
@@ -126,6 +305,27 @@ def frames(harness, args, report, side, directory, rows):
                   results=str((run / 'results.json').relative_to(directory.parent)))
     # lab itself checks successful jobs. Require the same binding on failures too.
     lab.check_private_receipt(folder, settings, rows)
+    if 'compiler' in record or record.get('cache') == 'published-nightly':
+        artifact = record['artifact']
+        if (plan.get('sha256') != artifact['packageSha256'] or plan.get('mode') != 'container'
+                or plan.get('host') != 'container' or source['tree'] != artifact['build']['gitTree']):
+            raise lab.Failed('Comparison package or host mismatch.')
+    if side == 'after' or record.get('cache') == 'published-nightly':
+        if side == 'after':
+            expected = record['snapshot']
+        else:
+            expected = dict(kind='commit', head=report['baseline'], commit=report['baseline'],
+                            tree=artifact['build']['gitTree'], dirty=False)
+            proof = plan['publishedProof']
+            if (encode(settings['publishedNightly']) != encode(artifact)
+                    or encode(plan['publishedNightly']) != encode(artifact)
+                    or encode(proof['catalogBuild']) not in (encode(artifact['catalogBuild']), encode(artifact['build']))
+                    or any(not re.fullmatch('[a-f0-9]{64}', proof[k])
+                           for k in ('catalogManifestSha256', 'releaseBuildsSha256', 'sumsSha256'))):
+                raise lab.Failed('Unverified published inputs.')
+            record['publishedProof'] = proof
+        if encode(source) != encode(dict(expected, comparisonTheme=THEME, harness=harness.commit, package=report['package'])):
+            raise lab.Failed('Comparison snapshot mismatch.')
     native = NATIVE[lab.CONFIG['packages'][report['package']]['format']]
     if (done.get('evidence') != args.recipe or done.get('red') or done.get('older')
             or plan['package'] != native or plan['asset'] != f"{report['package']}-x86_64.{native}"):
@@ -333,16 +533,25 @@ def pair(root, report, candidates, requested):
     report['frame'] = names[0] if names[0] == names[1] else dict(zip(SIDES, names))
 
 
-def compare(args, root):
+def compare(args, root, compiler=None, *, baselines=None):
+    if args.trusted_compiler != (compiler is not None):
+        raise lab.Failed('Expected the requested compiler mode.')
+    if baselines is None:
+        baselines = root.parent / 'private-baselines'
     commit = lab.git('rev-parse', 'HEAD')
     pinned(commit)
     harness = lab.Harness()
     if harness.commit != commit:
         raise lab.Failed('Harness changed while creating the bundle.')
-    base = lab.git('rev-parse', '--verify', 'refs/remotes/origin/nightly^{commit}', cwd=args.source)
+    tip, base, distance = revisions(args)
     package = lab.CONFIG['desktops'][args.desktop]['package']
     report = dict(private=True, baseline=base, harness=harness.commit, desktop=args.desktop,
                   package=package, node=args.node, recipe=args.recipe, requested=args.frame, theme=THEME)
+    report.update(nightlyTip=tip, firstParentBehind=distance, desktopImage=lab.CONFIG['desktops'][args.desktop]['image'],
+                  cold=args.cold, trustedCompiler=args.trusted_compiler)
+    if args.published_nightly:
+        report['publishedTag'] = 'v' + args.published_nightly
+        lab.say('baseline', f"{report['publishedTag']} {base}, {distance} first-parent commits behind origin/nightly {tip}")
     manifest = root / 'manifest.json'
 
     def save():
@@ -357,16 +566,25 @@ def compare(args, root):
     candidates = []
     for side, commit in zip(SIDES, (base, None)):
         record = report[side] = dict(result='running')
+        started = time.monotonic()
         save()
         try:
             pinned(harness.commit)
-            with check(harness, args, package, commit, root / side, record) as rows:
+            if args.published_nightly and revisions(args) != (tip, base, distance):
+                raise lab.Failed('The selected nightly changed.')
+            with check(harness, args, report, commit, root / side, record, compiler, baselines) as rows:
                 if len(rows) != 1:
                     raise lab.Failed('Expected one check result.')
                 record['reported'] = rows[0]['result']
                 record['recipeSeconds'] = rows[0]['seconds']
                 choices = frames(harness, args, report, side, root / side, rows)
+                if args.published_nightly and revisions(args) != (tip, base, distance):
+                    raise lab.Failed('The selected nightly changed.')
                 record['result'] = record['reported']
+        except SessionExpired as error:
+            record.update(result='error', problem=str(error))
+            save()
+            raise
         except (lab.Failed, OSError, ValueError, LookupError, TypeError, AttributeError,
                 RecursionError, tarfile.TarError) as error:
             record['result'] = 'error'
@@ -377,9 +595,23 @@ def compare(args, root):
             else:
                 record['problem'] = f'Could not start or collect the check ({type(error).__name__}).'
             choices = Run({}, {}, [])
+        # A failed build or transfer can still have a known local snapshot.
+        # Never infer the fork from an unverified desktop response.
+        if args.published_nightly and side == 'after' and 'snapshot' in record:
+            branch_distance(args, report)
+        if compiler is not None:
+            compiler.jobs.require_active()
+        record['elapsedSeconds'] = round(time.monotonic() - started, 3)
         candidates.append(choices)
         save()
         print(side, record['result'], record.get('problem', ''), flush=True)
+        if side == 'before' and record['result'] == 'error' and (args.published_nightly or compiler is not None):
+            # Return to the session owner for cleanup before another build can
+            # compete with a baseline pod still waiting for collection.
+            report['problem'] = ('Published baseline unverified. No branch build started.' if args.published_nightly
+                                 else 'Private baseline unverified. No branch build started.')
+            save()
+            return 2
     try:
         if any(report[side]['result'] == 'error' for side in SIDES):
             raise NoMatch('Cannot pair pictures because a check ended in error.')
@@ -402,15 +634,52 @@ def main():
     args = options(sys.argv[1:])
     os.umask(0o077)
     for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(stop, lab.stopped)
+        signal.signal(stop, lab.stop_session if args.trusted_compiler else lab.stopped)
     cache = lab.LOGS.parent
     cache.mkdir(parents=True, exist_ok=True)
-    return compare(args, Path(tempfile.mkdtemp(prefix='compare-', dir=cache)).resolve())
+    root = Path(tempfile.mkdtemp(prefix='compare-', dir=cache)).resolve()
+    baselines = cache / 'private-baselines'
+    if not args.trusted_compiler:
+        return compare(args, root, baselines=baselines)
+
+    compiler = Compiler()
+    previous = signal.signal(signal.SIGALRM, compiler.jobs.expire)
+    try:
+        signal.alarm(4500)
+        result = compare(args, root, compiler, baselines=baselines)
+        if not args.edit or result == 2:
+            return result
+        first = read(root / 'manifest.json')
+        if any(first[side]['result'] not in ('passed', 'failed') for side in SIDES):
+            return result
+        lab.say('session', 'Review edits and new files. Type rebuild within ten minutes to send the next snapshot, '
+                           'or stop to finish.')
+        if lab.session_decision() == 'stop':
+            return result
+        compiler.authorize_edit(args)
+        pinned(first['harness'])
+        if revisions(args)[:2] != (first['nightlyTip'], first['baseline']):
+            raise lab.Failed('Comparison baseline changed between snapshots.')
+        second = root / 'edit'
+        second.mkdir(mode=0o700)
+        return max(result, compare(args, second, compiler, baselines=baselines))
+    finally:
+        with lab.defer_session_stop():
+            signal.alarm(0)
+            unwinding = sys.exc_info()[0] is not None
+            try:
+                compiler.jobs.remove()
+            except (lab.Failed, OSError) as error:
+                if not unwinding:
+                    raise
+                print(error, file=sys.stderr)
+            finally:
+                signal.signal(signal.SIGALRM, previous)
 
 
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (lab.Failed, OSError, ValueError) as error:
+    except (SessionExpired, lab.Failed, OSError, ValueError) as error:
         print(error, file=sys.stderr)
         sys.exit(2)

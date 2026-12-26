@@ -23,6 +23,9 @@ metadata:
 data:
   run: {{ .Values.test | toJson }}
   settings.json: {{ .Values.settings | toJson | quote }}
+  {{- if and .Values.private .Values.settings.publishedNightly }}
+  comparison.py: {{ .Files.Get "comparison.py" | required "Missing comparison.py" | toJson }}
+  {{- end }}
   {{- if .Values.settings.gpu }}
   gpu.py: {{ .Files.Get "gpu.py" | toJson }}
   {{- end }}
@@ -119,7 +122,11 @@ spec:
       containers:
         - name: desktop
           image: {{ .Values.registry }}/{{ required "image" .Values.image }}
-          {{- if .Values.private }}
+          {{- if and .Values.private .Values.settings.publishedNightly }}
+          # Verify the sole mounted package before lab-init can install anything.
+          command: ["/bin/sh", "-ec"]
+          args: ["python3 -I /lab-test/comparison.py verify && exec /usr/local/sbin/lab-init"]
+          {{- else if .Values.private }}
           # The controller streams the package and catalog before lab-init installs the package.
           command: ["/bin/sh", "-ec"]
           args:
