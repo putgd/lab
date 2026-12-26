@@ -148,6 +148,57 @@ class InventoryAdmission(unittest.TestCase):
             return doc['results'][0]
         return doc
 
+    def test_candidate_preparation_rechecks_the_reference_requirement_before_selecting_a_builder(self):
+        args = options('--inventory-only', '--trusted-compiler', desktop='mint', recipe='editor.mouse_pan')
+        desktop = lab.CONFIG['desktops'][args.desktop]
+        source = SimpleNamespace(base=self.snapshot['head'], commit=COMMIT, identity=self.snapshot)
+        report = dict(package=desktop['package'], nightlyTip=source.base, baseline=source.base)
+        self.compiler.pod = None
+        row = dict(id=args.recipe, category='local', requiresReference=False)
+        self.run.return_value = json.dumps(dict(recipes=[row])).encode()
+        self.assertEqual(lab.private_recipes(self.harness, desktop['checks'], args.recipe, self.snapshot,
+                                             inventory_only=True), args.recipe)
+        with patch.object(lab, 'Source', return_value=source), patch.object(lab, 'trusted_selection') as select:
+            for flag in (True, None, 0, 'false'):
+                with self.subTest(flag=flag):
+                    row['requiresReference'] = flag
+                    self.run.return_value = json.dumps(dict(recipes=[row])).encode()
+                    with self.assertRaisesRegex(lab.Failed, 'without --inventory-only'):
+                        self.compiler.prepare(self.harness, args, report, self.root, {})
+            select.assert_not_called()
+            self.start.assert_not_called()
+
+    def test_required_picture_stops_before_either_build_or_desktop(self):
+        args = options('--inventory-only', '--trusted-compiler', desktop='mint', recipe='editor.mouse_pan')
+        desktop = lab.CONFIG['desktops'][args.desktop]
+        mint = self.run.return_value = json.dumps(dict(recipes=[
+            dict(id=args.recipe, category='local', requiresReference=True),
+            dict(id='other.local', category='local')])).encode()
+        with (patch.object(lab, 'git', return_value=HARNESS), patch.object(lab, 'Harness', return_value=self.harness),
+              patch.object(compare, 'revisions', return_value=(TREE, COMMIT, 1)),
+              patch.object(compare, 'run_sides') as sides, patch.object(compare, 'Overlap') as overlap):
+            with self.assertRaisesRegex(lab.Failed, 'without --inventory-only'):
+                compare.compare(args, self.root, self.compiler)
+            parallel = options('--inventory-only', '--trusted-compiler', *NIGHTLY, '--compiler-seed', 'e' * 64,
+                               '--node', 'lab71', '--overlap-build', recipe='history.categories')
+            self.run.return_value = json.dumps(dict(recipes=[
+                dict(id=parallel.recipe, category='local', requiresReference=True)])).encode()
+            with self.assertRaisesRegex(lab.Failed, 'without --inventory-only'):
+                compare.compare(parallel, self.root, self.compiler)
+            self.run.return_value = mint
+            sides.assert_not_called()
+            overlap.assert_not_called()
+            args.inventory_only = False
+            compare.compare(args, self.root, self.compiler)
+            sides.assert_called_once()
+        self.assertEqual(lab.private_recipes(self.harness, desktop['checks'], 'other.local', self.snapshot,
+                                             inventory_only=True), 'other.local')
+        identity = dict(self.snapshot, comparisonTheme='dark')
+        with self.assertRaisesRegex(lab.Failed, 'without --inventory-only'):
+            lab.checks(self.harness, args.desktop, None, args.recipe, desktop['package'], args.node, 15,
+                       archive=self.archive, identity=identity, session=self.compiler.jobs, inventory=self.artifact)
+        self.start.assert_not_called()
+
     def test_deb_and_rpm_send_and_verify_the_candidate_proof(self):
         harness_list = ''.join(f'{path} {self.harness_files[path]}\n' for path in ('a.py', 'z.py'))
         for desktop, recipe, native in (('kubuntu', 'settings.demo-detail', 'deb'),

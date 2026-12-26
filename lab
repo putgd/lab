@@ -518,7 +518,7 @@ class Harness:
         say('harness', f'{self.commit}, {len(self.bundle)} bytes per desktop')
 
 
-def private_recipes(harness, profile, selection, identity):
+def private_recipes(harness, profile, selection, identity, *, inventory_only=False):
     """Use the committed harness policy, including its exclusions, before starting a build."""
     tier = 'pr' if identity['kind'] == 'pr' else 'commit'
     inventory = json.loads(run(sys.executable, '-B', 'suite_plan.py', '--desktop', profile, '--tier', tier,
@@ -527,6 +527,11 @@ def private_recipes(harness, profile, selection, identity):
     allowed = {row['id'] for row in inventory['recipes'] if row['category'] == 'local'}
     if not names or len(names) != len(set(names)) or set(names) - allowed:
         raise Failed(f'{profile}: choose auto or exact, distinct local recipe IDs from suite_plan.py.')
+    # Older planners lack this hint. The driver still refuses any request
+    # for a reference picture when only controls and text are available.
+    if inventory_only and any(row['id'] in names and row.get('requiresReference', False) is not False
+                              for row in inventory['recipes']):
+        raise Failed('This check needs reference pictures. Run it without --inventory-only.')
     return ','.join(names)
 
 
@@ -1180,7 +1185,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                 or any(v is not None for v in (version, comparison, trial, delivery, gpu))
                 or not identity or identity.get('kind') != 'worktree' or identity.get('comparisonTheme') != 'dark'
                 or CONFIG['desktops'][desktop]['package'] != package or ',' in recipes
-                or private_recipes(source, CONFIG['desktops'][desktop]['checks'], recipes, identity) != recipes):
+                or private_recipes(source, CONFIG['desktops'][desktop]['checks'], recipes, identity,
+                                   inventory_only=True) != recipes):
             raise Failed('Expected a single private inventory comparison.')
         with archive.open('rb') as data:
             if baseline.digest(data) != inventory['archiveSha256']:

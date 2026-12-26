@@ -228,7 +228,8 @@ class Compiler:
         source = lab.Source(work, args.source)
         if source.base != report['nightlyTip'] or source.commit == report['baseline']:
             raise lab.Failed('Expected a development snapshot distinct from the unchanged baseline.')
-        lab.private_recipes(harness, lab.CONFIG['desktops'][args.desktop]['checks'], args.recipe, source.identity)
+        lab.private_recipes(harness, lab.CONFIG['desktops'][args.desktop]['checks'], args.recipe,
+                            source.identity, **inventory_mode(args))
         selection = lab.trusted_selection(source, package)
         image = selection[-1]
         stage = 'build' if self.pod else 'seed'
@@ -704,7 +705,7 @@ def compare(args, root, compiler=None, *, baselines=None):
 
     # Reject a gated or unknown recipe before either job starts.
     lab.private_recipes(harness, lab.CONFIG['desktops'][args.desktop]['checks'], args.recipe,
-                        dict(kind='commit', commit=base))
+                        dict(kind='commit', commit=base), **inventory_mode(args))
     print(f'Private comparison manifest at {manifest}', flush=True)
     if not args.overlap_build:
         return run_sides(harness, args, report, root, compiler, baselines, save)
