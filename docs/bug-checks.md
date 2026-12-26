@@ -154,6 +154,42 @@ Read both results in the manifest. The comparison directory keeps each side's lo
 - `1` — At least one check returned `failed` or `couldnt-run`, with or without a pair.
 - `2` — Setup, controller or evidence integrity errors take priority over a failed check. Two passes without a pair also return `2`.
 
+## Compare both scrolling bugs
+
+For every scrolling change, run the two reports and their controls on each build. Use one worker and the same Kubuntu Plasma Wayland image at 1920 × 1080 and 100% scale. Use [the setup above](#set-up-once) and the lab controller with [verified transfers](https://github.com/putgd/lab/pull/45). These private checks need a newer harness than the general comparison example. Use the commit that added both checks in a clean checkout. Leave the app tree and its origin/nightly reference unchanged throughout.
+
+```sh
+SCROLL_DIR=$(mktemp -d) &&
+SCROLL_REV=daf8f73b71dbdd53ab8a7015fc0b7569ea6456c9 &&
+git -C "$HARNESS" worktree add --detach "$SCROLL_DIR/harness" "$SCROLL_REV" &&
+(
+  cd "$SCROLL_DIR/harness" || exit 2
+  test -f tools/lab/surface_driver/recipes/scroll_dolphin.py || exit 2
+  printf 'Harness %s, nightly %s\n' "$SCROLL_REV" "$(git -C "$APP" rev-parse origin/nightly)"
+  status=0
+  for recipe in scroll_dolphin.numbered scroll_dolphin.varied_sizes \
+                scroll_pane.chrome scroll_pane.chrome_body \
+                scroll_pane.firefox scroll_pane.firefox_body
+  do
+    printf '\nComparing %s\n' "$recipe"
+    python3 -B "$LAB/compare.py" --source "$APP" --desktop kubuntu --node lab71 \
+      --recipe "$recipe" --frame 03-saved.png || {
+        code=$?
+        if [ "$code" -ne 1 ]; then exit "$code"; fi
+        status=1
+      }
+  done
+  exit "$status"
+)
+```
+
+Each comparison runs one exact ID in fresh desktops for nightly and the branch. Keep all six manifest paths. The loop continues after a failed or blocked check and returns 1 if any occurred. A controller error stops it. Use the [manifest inspection commands](#compare-nightly-and-a-branch) for each pair. Check both source trees, harness, node, image and browser versions before comparing. If the app tree or desktop changed, report the difference. The container uses its native DEB and browsers in place of the original Aurora AppImage and browser packages.
+
+- [#2822](https://github.com/putgd/put.gd-desktop/issues/2822) uses 200 identical 15-byte files with one fixed timestamp in a new Dolphin Details window. Only `0000 Test file.txt` starts selected. The 1418 × 905 selection includes the headings and status strip. The independent mouse replays 77 wheel pulses in bursts, reversing on pulses 8 and 9. The recipe checks that Dolphin shows `0199` and asks for manual Done. Compare `01-start.png`, `02-end.png` and `03-saved.png`. The saved image must be 1418 × 10460 with every name once in order. A correctly warned short prefix still fails. Read the prefix length, end reason, skips and recovery count in the receipt. The separate `varied_sizes` control changes only the file sizes.
+- [#2706](https://github.com/putgd/put.gd-desktop/issues/2706) uses the local Harbour page `/chat.html?ruler&n=240` and automatic scrolling from the top in native Google Chrome and Firefox. The full selection `[120,114,1620,892]` includes header, footer and side panes. Each `_body` control selects just the scrolling client. Compare `01-source-body.png` and `02-source-pane.png` with `03-saved.png`. Expect 9718 px for the full pane or 9600 px for the body, 240 readable codes, no stray header pixels and an untruncated `end_of_content` with zero skips. One stray `#161b26` pixel fails even with every number readable. Wrong dimensions fail separately because a shifted footer can look like bleed.
+
+Each side's `receipt` path is relative to the manifest directory. Read `.interactions[].note` for measurements and `.interactions[].reason` for the failure. Open the pictures privately. A missing pair, blocked gesture or passing control cannot show that the reported bug is fixed. Keep both failures when both sides fail. These trials stay outside scheduled checks and the public map.
+
 ## Inspect the result
 
 The wall is optional. If already signed in, open its Desktops view and match the job name while it runs. Otherwise use the job list below. No wall sign-in is needed for a test. Watch without sending input. Health shows resource contention. The desktop disappears after collection. Use the output directory printed for **your** desktop, not a guess based on the most recent directory.
@@ -185,6 +221,9 @@ Keep each temporary checkout until its jobs finish. Return to the app and remove
 
 ```sh
 cd "$APP"
+if [ -n "${SCROLL_DIR:-}" ] && [ -d "$SCROLL_DIR/harness" ]; then
+  git -C "$HARNESS" worktree remove "$SCROLL_DIR/harness" && rmdir "$SCROLL_DIR"
+fi
 if [ -n "${COMPARE_DIR:-}" ] && [ -d "$COMPARE_DIR/harness" ]; then
   git -C "$HARNESS" worktree remove "$COMPARE_DIR/harness" && rmdir "$COMPARE_DIR"
 fi
