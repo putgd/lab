@@ -117,10 +117,34 @@ def published_check(harness, args, report, work, record):
                       identity=identity, comparison=pin)
 
 
+class SessionExpired(BaseException):
+    """Interrupt even helpers that recover from ordinary build or evidence errors."""
+
+
+class ComparisonJobs(lab.SessionJobs):
+    def __init__(self):
+        super().__init__()
+        self.expired = False
+
+    def expire(self, *_):
+        self.expired = True
+        self.require_active()
+
+    def require_active(self):
+        if self.expired:
+            raise SessionExpired('Comparison compiler session expired.')
+
+    def start(self, name, chart, values):
+        # A secondary I/O error on unwind could turn an interrupted cache
+        # lookup into a miss. Never launch the fallback build in that case.
+        self.require_active()
+        super().start(name, chart, values)
+
+
 class Compiler:
     """A private pair can reuse only the cache seeded by its own trusted branch."""
     def __init__(self):
-        self.jobs = lab.SessionJobs()
+        self.jobs = ComparisonJobs()
         self.name = 'session-' + secrets.token_hex(12)
         self.pod = None
         self.selection = None
@@ -153,6 +177,7 @@ class Compiler:
             raise lab.Failed('The authorized edit, branch, baseline or build image changed.')
         self.pod = lab.session_container(self.name, stage, self.pod)
         record['compiler']['podUid'] = self.pod[1]
+        self.jobs.require_active()
         archive = lab.session_build(source, package, image, stage, self.pod[0], work, record=record)
         record['packageSeconds'] = round(time.monotonic() - started, 3)
         if stage == 'build' or not args.edit:
@@ -164,7 +189,7 @@ class Compiler:
 
 
 @contextmanager
-def check(harness, args, report, commit, directory, record, compiler):
+def check(harness, args, report, commit, directory, record, compiler, baselines):
     """The private branch of lab checks --source, with fresh job names and output per invocation."""
     directory.mkdir(mode=0o700)
     lab.RUN, lab.LOGS = secrets.token_hex(6), directory
@@ -181,10 +206,9 @@ def check(harness, args, report, commit, directory, record, compiler):
                 yield compiler.check(harness, args, report, Path(tmp), record)
                 return
             if commit is not None:
-                baseline = Baseline(lab, directory.parent.parent / 'private-baselines', commit, harness.commit, record,
-                                    cold=args.cold)
+                baseline = Baseline(lab, baselines, commit, harness.commit, record, cold=args.cold)
             rows, = lab.private_checks(harness, request, Path(tmp), pool, baseline=baseline, timings=record,
-                                       comparison_theme=THEME)
+                                       comparison_theme=THEME, session=compiler.jobs if compiler else None)
             yield rows
             # Only retain a build once the installed package and driver evidence have passed inspection.
             if baseline is not None and record['result'] in ('passed', 'failed'):
@@ -465,9 +489,11 @@ def pair(root, report, candidates, requested):
     report['frame'] = names[0] if names[0] == names[1] else dict(zip(SIDES, names))
 
 
-def compare(args, root, compiler=None):
+def compare(args, root, compiler=None, *, baselines=None):
     if args.trusted_compiler != (compiler is not None):
         raise lab.Failed('Expected the requested compiler mode.')
+    if baselines is None:
+        baselines = root.parent / 'private-baselines'
     commit = lab.git('rev-parse', 'HEAD')
     pinned(commit)
     harness = lab.Harness()
@@ -502,7 +528,7 @@ def compare(args, root, compiler=None):
             pinned(harness.commit)
             if args.published_nightly and revisions(args) != (tip, base, distance):
                 raise lab.Failed('The selected nightly changed.')
-            with check(harness, args, report, commit, root / side, record, compiler) as rows:
+            with check(harness, args, report, commit, root / side, record, compiler, baselines) as rows:
                 if len(rows) != 1:
                     raise lab.Failed('Expected one check result.')
                 record['reported'] = rows[0]['result']
@@ -511,6 +537,10 @@ def compare(args, root, compiler=None):
                 if args.published_nightly and revisions(args) != (tip, base, distance):
                     raise lab.Failed('The selected nightly changed.')
                 record['result'] = record['reported']
+        except SessionExpired as error:
+            record.update(result='error', problem=str(error))
+            save()
+            raise
         except (lab.Failed, OSError, ValueError, LookupError, TypeError, AttributeError,
                 RecursionError, tarfile.TarError) as error:
             record['result'] = 'error'
@@ -521,6 +551,8 @@ def compare(args, root, compiler=None):
             else:
                 record['problem'] = f'Could not start or collect the check ({type(error).__name__}).'
             choices = Run({}, {}, [])
+        if compiler is not None:
+            compiler.jobs.require_active()
         record['elapsedSeconds'] = round(time.monotonic() - started, 3)
         candidates.append(choices)
         save()
@@ -555,17 +587,15 @@ def main():
     cache = lab.LOGS.parent
     cache.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='compare-', dir=cache)).resolve()
+    baselines = cache / 'private-baselines'
     if not args.trusted_compiler:
-        return compare(args, root)
-
-    def expire(*_):
-        raise lab.Failed('Comparison compiler session expired.')
+        return compare(args, root, baselines=baselines)
 
     compiler = Compiler()
-    signal.signal(signal.SIGALRM, expire)
-    signal.alarm(4500)
+    previous = signal.signal(signal.SIGALRM, compiler.jobs.expire)
     try:
-        result = compare(args, root, compiler)
+        signal.alarm(4500)
+        result = compare(args, root, compiler, baselines=baselines)
         if not args.edit or result == 2:
             return result
         first = read(root / 'manifest.json')
@@ -581,16 +611,24 @@ def main():
             raise lab.Failed('Comparison baseline changed between snapshots.')
         second = root / 'edit'
         second.mkdir(mode=0o700)
-        return max(result, compare(args, second, compiler))
+        return max(result, compare(args, second, compiler, baselines=baselines))
     finally:
         with lab.defer_session_stop():
             signal.alarm(0)
-            compiler.jobs.remove()
+            unwinding = sys.exc_info()[0] is not None
+            try:
+                compiler.jobs.remove()
+            except (lab.Failed, OSError) as error:
+                if not unwinding:
+                    raise
+                print(error, file=sys.stderr)
+            finally:
+                signal.signal(signal.SIGALRM, previous)
 
 
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (lab.Failed, OSError, ValueError) as error:
+    except (SessionExpired, lab.Failed, OSError, ValueError) as error:
         print(error, file=sys.stderr)
         sys.exit(2)

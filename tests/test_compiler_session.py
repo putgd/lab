@@ -14,9 +14,9 @@ from unittest.mock import patch
 
 import baseline
 if __package__:
-    from .test_baseline import fixture, lab
+    from .test_baseline import build_reply, fixture, lab
 else:
-    from test_baseline import fixture, lab
+    from test_baseline import build_reply, fixture, lab
 
 IMAGE = 'ghcr.io/putgd/putgd-ci:native-ubuntu26.04-2026w50-' + 'a' * 16 + '@sha256:' + 'b' * 64
 PACKAGE = 'ubuntu26.04'
@@ -313,21 +313,68 @@ class Session(unittest.TestCase):
             lab.session_container('job', 'seed', None)
         self.assertEqual(lookup.call_args.kwargs['timeout'], 3)
 
-    def test_build_exec_and_archive_binding(self):
-        source = snapshot('d')
-        inputs = baseline.recipe(lab, source, PACKAGE, IMAGE)
-        with patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as execute, \
-                patch.object(lab, 'private_transfer') as transfer, patch.object(lab, 'run') as ack:
-            transfer.side_effect = lambda command, consume: consume(fixture(inputs['build']))
-            lab.session_build(source, PACKAGE, IMAGE, 'seed', 'pod', self.root)
-            self.assertEqual(execute.call_args.kwargs['input'], b'd')
-            self.assertIn('COMMIT=' + source.commit, execute.call_args.args[0])
-            self.assertIn('SOURCE_TREE=' + source.tree, execute.call_args.args[0])
-            ack.assert_called_once()
-            ack.reset_mock()
-            with self.assertRaisesRegex(lab.Failed, 'Invalid package'):
-                lab.session_build(snapshot('e'), PACKAGE, IMAGE, 'build', 'pod', self.root)
+    def test_short_chunk_retries_in_the_same_container_without_resending_source(self):
+        def transfer(command, consume, *, deadline, cancelled):
             ack.assert_not_called()
+            self.assertEqual(command[:len(prefix) + 1], [*prefix, '--'])
+            deadlines.add(deadline)
+            if 'dd' in command:
+                offsets.append(next(arg for arg in command if arg.startswith('skip=')))
+                if len(offsets) == 2:
+                    return consume(io.BytesIO(b'short'))
+            return build_reply(command, consume, raw)
+
+        for stage, source in [('seed', snapshot('d')), ('build', snapshot('e'))]:
+            prefix = [*lab.KUBECTL, 'exec', 'pod', '-c', stage]
+            inputs = baseline.recipe(lab, source, PACKAGE, IMAGE)
+            raw = fixture(inputs['build']).getvalue()
+            offsets, deadlines, record = [], set(), {}
+            with self.subTest(stage=stage), patch.object(lab, 'BUILD_CHUNK', 4096), \
+                    patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as execute, \
+                    patch.object(lab, 'private_transfer', transfer), patch.object(lab, 'run') as ack:
+                archive = lab.session_build(source, PACKAGE, IMAGE, stage, 'pod', self.root, record=record)
+                execute.assert_called_once()
+                self.assertEqual(execute.call_args.kwargs['input'], source.private_input[1])
+                command = execute.call_args.args[0]
+                self.assertEqual(command[:len(prefix) + 2], [*prefix, '-i', '--'])
+                self.assertIn('COMMIT=' + source.commit, command)
+                self.assertIn('SOURCE_TREE=' + source.tree, command)
+                self.assertEqual(offsets, ['skip=0', 'skip=4096', 'skip=4096', 'skip=8192'])
+                self.assertEqual(len(deadlines), 1)
+                self.assertEqual(record['inputs'], inputs)
+                self.assertEqual(record['artifact'], baseline.inspect_build(lab, archive, inputs))
+                ack.assert_called_once_with(*prefix, '--', 'touch', '/work/collected')
+
+    def test_incomplete_corrupt_or_stale_archive_never_acknowledged(self):
+        def transfer(command, consume, **options):
+            if fault == 'truncated':
+                return build_reply(command, consume, raw[:513])
+            if 'dd' in command:
+                if fault == 'short':
+                    return consume(io.BytesIO(b'short'))
+                if fault == 'checksum':
+                    return consume(io.BytesIO(b'X' * len(raw)))
+            return build_reply(command, consume, raw)
+
+        for fault, message in [('short', 'Short private build chunk'), ('checksum', 'checksum mismatch'),
+                               ('truncated', 'during a tar member'), ('stale', 'Invalid package')]:
+            source = snapshot('e')
+            built = snapshot('d') if fault == 'stale' else source
+            raw = fixture(baseline.recipe(lab, built, PACKAGE, IMAGE)['build']).getvalue()
+            work = self.root / fault
+            work.mkdir()
+            record = {}
+            with self.subTest(fault=fault), patch.object(lab, 'LOGS', work), \
+                    patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as execute, \
+                    patch.object(lab, 'private_transfer', side_effect=transfer) as read, patch.object(lab, 'run') as ack:
+                with self.assertRaisesRegex(lab.Failed, message):
+                    lab.session_build(source, PACKAGE, IMAGE, 'build', 'pod', work, record=record)
+                execute.assert_called_once()
+                self.assertEqual(read.call_count, 1 + (lab.BUILD_TRIES if fault == 'short' else 1))
+                ack.assert_not_called()
+                self.assertEqual(record, {})
+                if fault != 'stale':
+                    self.assertFalse((work / 'build.tar').exists())
 
     def test_failed_exec_or_transfer_never_advances(self):
         with patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as execute, \

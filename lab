@@ -365,7 +365,7 @@ def verify(source, args):
     return 0 if passed else 1
 
 
-def build(source, package, *, private=None, cancelled=None, baseline=None):
+def build(source, package, *, private=None, cancelled=None, baseline=None, session=None):
     """Return a registry tag for normal builds or a temporary package and catalog archive for private ones."""
     settings = CONFIG['packages'][package]
     if baseline is not None:
@@ -389,9 +389,10 @@ def build(source, package, *, private=None, cancelled=None, baseline=None):
     name, log = f'build-{RUN}-{package}', LOGS / f'build-{package}.log'
     if cancelled is not None and cancelled.is_set():
         raise Failed(f'Cancelled {package}.')
-    start(name, 'build', {**settings, 'package': package, 'image': image, 'tag': tag, 'commit': source.commit,
-                          **({'private': True, 'minutes': 60, 'commitCount': count} if private is not None
-                             else {'base': source.base})})
+    launch = start if session is None else session.start
+    launch(name, 'build', {**settings, 'package': package, 'image': image, 'tag': tag, 'commit': source.commit,
+                           **({'private': True, 'minutes': 60, 'commitCount': count} if private is not None
+                              else {'base': source.base})})
     where = pod(name, package, cancelled)
     run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
         input=pack if private is not None else source.pack())
@@ -410,7 +411,10 @@ def build(source, package, *, private=None, cancelled=None, baseline=None):
         try:
             collect_build(where, archive, package, cancelled=cancelled)
             stage = 'removing the build job'
-            remove(name)
+            if session is None:
+                remove(name)
+            else:
+                session.remove(name)
             if baseline is not None:
                 stage = 'verifying the private baseline'
                 baseline.built(archive, name)
@@ -464,7 +468,7 @@ def private_recipes(harness, profile, selection, identity):
     return ','.join(names)
 
 
-def private_checks(harness, args, temporary, pool, *, baseline=None, timings=None, comparison_theme=None):
+def private_checks(harness, args, temporary, pool, *, baseline=None, timings=None, comparison_theme=None, session=None):
     desktops = CONFIG['desktops']
     chosen = args.desktop or [d for d, c in desktops.items() if c.get('checks') and c['package'] in CONFIG['packages']]
     packages = {d: desktops[d]['package'] for d in chosen}
@@ -481,6 +485,18 @@ def private_checks(harness, args, temporary, pool, *, baseline=None, timings=Non
             raise Failed('Expected a single private comparison baseline.')
         builder = functools.partial(build, baseline=baseline)
     started = time.monotonic()
+    if session is not None:
+        # SIGALRM interrupts only the main thread. A pool worker could still
+        # start a build after expiry, or block cleanup while joining a desktop.
+        if baseline is None or comparison_theme is None:
+            raise Failed('Expected one private comparison baseline for this session.')
+        desktop, = packages
+        package = packages[desktop]
+        archive = builder(source, package, private=temporary, session=session)
+        if timings is not None:
+            timings['packageSeconds'] = round(time.monotonic() - started, 3)
+        return [checks(harness, desktop, None, recipes[desktop], package, args.node, args.minutes, args.red,
+                       archive=archive, identity=dict(source.identity, comparisonTheme=comparison_theme), session=session)]
     builds = {pool.submit(builder, source, p, private=temporary, cancelled=cancelled): p
               for p in dict.fromkeys(packages.values())}
     archives = {}
@@ -517,9 +533,12 @@ def check_transfer(deadline, cancelled):
         raise Failed('Private build transfer timed out.')
 
 
-def fetch_build(where, stream, *, deadline, cancelled=None):
+def fetch_build(where, stream, *, deadline, cancelled=None, container=None):
     """Copy the completed file from one pod into empty private scratch space and verify it."""
-    command = [*KUBECTL, 'exec', where, '--']
+    command = [*KUBECTL, 'exec', where]
+    if container is not None:
+        command.extend(['-c', container])
+    command.append('--')
 
     def read(args, limit, offset=None):
         def bounded(pipe):
@@ -578,11 +597,11 @@ def fetch_build(where, stream, *, deadline, cancelled=None):
     check_transfer(deadline, cancelled)
 
 
-def collect_build(where, archive, package, *, cancelled=None):
+def collect_build(where, archive, package, *, cancelled=None, container=None):
     """Only expose the sanitized archive once both transfer and tar validation succeed."""
     deadline = time.monotonic() + TRANSFER_SECONDS
     with tempfile.TemporaryFile(dir=archive.parent) as raw:
-        fetch_build(where, raw, deadline=deadline, cancelled=cancelled)
+        fetch_build(where, raw, deadline=deadline, cancelled=cancelled, container=container)
         with tempfile.NamedTemporaryFile(dir=archive.parent) as output:
             take_private_build(raw, output, package)
             output.flush()
@@ -1272,7 +1291,7 @@ def session_container(name, stage, expected):
 
 
 def session_build(source, package, image, stage, where, directory, *, record=None):
-    """No retry on a lost exec stream. Each container gets exactly one private source pack."""
+    """Send the source once. Only reads of the completed archive may retry."""
     import baseline
 
     lab = sys.modules[__name__]
@@ -1289,9 +1308,7 @@ def session_build(source, package, image, stage, where, directory, *, record=Non
     if built.returncode:
         raise Failed(f'Compiler session failed during {stage}. See {log}.')
     archive = directory / f'{stage}.tar'
-    with archive.open('xb') as output:
-        private_transfer([*command, '--', 'cat', '/work/private.tar'],
-                         lambda stream: take_private_build(stream, output, package))
+    collect_build(where, archive, package, container=stage)
     # Reuse the exact archive validator only. No baseline lookup, write or provenance.
     try:
         artifact = baseline.inspect_build(lab, archive, inputs)

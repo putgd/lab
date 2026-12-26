@@ -4,10 +4,13 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import signal
+import sys
 import tarfile
 import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import compare
 from charts.desktop import comparison
@@ -171,7 +174,7 @@ class Pictures(unittest.TestCase):
                 self.assertTrue((root / report[side][key]).is_file())
             self.assertEqual((root / side).stat().st_mode & 0o777, 0o700)
 
-    def test_second_comparison_reuses_only_before_and_runs_both_desktops(self):
+    def fake_builds(self):
         started = []
         original = lab.run
 
@@ -194,6 +197,10 @@ class Pictures(unittest.TestCase):
 
         self.build.side_effect = build
         self.read_archive = True
+        return started
+
+    def test_second_comparison_reuses_only_before_and_runs_both_desktops(self):
+        started = self.fake_builds()
         _, first = self.compare(0)
         _, second = self.compare(0)
         self.assertEqual(started, ['commit', 'worktree', 'worktree'])
@@ -253,12 +260,9 @@ class Pictures(unittest.TestCase):
                 self.assertFalse((root / 'before.png').exists())
         self.build.assert_not_called()
 
-    def test_compiler_keeps_only_authorized_edit_in_same_pod_and_rechecks_every_desktop(self):
-        flags = self.nightly()
+    def fake_compiler(self):
         lab.git('symbolic-ref', 'HEAD', 'refs/heads/fix', cwd=self.app)
         lab.git('update-ref', 'refs/heads/fix', self.baseline, cwd=self.app)
-        args = compare.options(['--source', str(self.app), '--desktop', 'kubuntu', '--recipe', RECIPE,
-                                *flags, '--trusted-compiler', '--edit'])
         self.read_archive = True
         compiler = compare.Compiler()
         self.enterContext(patch.object(compiler.jobs, 'start'))
@@ -274,6 +278,13 @@ class Pictures(unittest.TestCase):
             return archive
 
         built = self.enterContext(patch.object(lab, 'session_build', side_effect=build))
+        return compiler, image, container, built
+
+    def test_compiler_keeps_only_authorized_edit_in_same_pod_and_rechecks_every_desktop(self):
+        flags = self.nightly()
+        args = compare.options(['--source', str(self.app), '--desktop', 'kubuntu', '--recipe', RECIPE,
+                                *flags, '--trusted-compiler', '--edit'])
+        compiler, image, container, built = self.fake_compiler()
 
         def check(expected):
             root = Path(tempfile.mkdtemp(dir=self.base))
@@ -303,6 +314,106 @@ class Pictures(unittest.TestCase):
         self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree', 'commit', 'commit', 'commit', 'worktree'])
         self.build.assert_not_called()
 
+    def trusted_main(self, compiler):
+        self.enterContext(patch.object(compare, 'Compiler', return_value=compiler))
+        self.enterContext(patch.object(sys, 'argv', ['compare.py', '--source', str(self.app), '--desktop',
+                                                    'kubuntu', '--recipe', RECIPE, '--trusted-compiler', '--edit']))
+        self.enterContext(patch.object(compare.os, 'umask'))
+        self.enterContext(patch.object(lab, 'jobs', set()))
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        self.previous_alarm = signal.getsignal(signal.SIGALRM)
+        self.alarm = self.enterContext(patch.object(signal, 'alarm'))
+        self.decision = self.enterContext(patch.object(lab, 'session_decision', return_value='rebuild'))
+
+    def test_edit_reuses_private_baseline_outside_both_comparisons(self):
+        started = self.fake_builds()
+        compiler, _, _, built = self.fake_compiler()
+        self.trusted_main(compiler)
+        self.assertEqual(compare.main(), 0)
+        root, = self.base.glob('compare-*')
+        first = compare.read(root / 'manifest.json')['before']
+        second = compare.read(root / 'edit/manifest.json')['before']
+        self.assertTrue(first['stored'])
+        self.assertEqual(second['cache'], 'hit')
+        self.assertEqual(first['origin'], second['origin'])
+        self.assertTrue((self.base / 'private-baselines/ubuntu26.04.bundle').is_file())
+        self.assertFalse((root / 'private-baselines').exists())
+        self.assertEqual(started, ['commit'])
+        self.assertEqual([c.args[3] for c in built.call_args_list], ['seed', 'build'])
+        self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree'] * 2)
+        self.assertIs(signal.getsignal(signal.SIGALRM), self.previous_alarm)
+
+    def test_expiry_in_baseline_helper_aborts_before_compiler_and_cleans_session(self):
+        self.check_expiry(masked=False)
+
+    def test_cache_cleanup_error_cannot_trigger_a_build_after_expiry(self):
+        self.check_expiry(masked=True)
+
+    def check_expiry(self, *, masked):
+        compiler = compare.Compiler()
+        self.trusted_main(compiler)
+        check = self.enterContext(patch.object(compiler, 'check'))
+        self.enterContext(patch.object(lab, 'build_image', return_value=IMAGE))
+        self.enterContext(patch.object(lab, 'start', side_effect=AssertionError('unexpected build')))
+        self.enterContext(patch.object(lab.SessionJobs, 'start', side_effect=AssertionError('unexpected session build')))
+        compiler.jobs.pending.update(('job/seed', 'configmap/seed'))
+        deleted = []
+        original = lab.run
+
+        def run(*args, **options):
+            if args[0] != 'kubectl':
+                return original(*args, **options)
+            verb, resource = args[len(lab.KUBECTL):][:2]
+            if verb == 'get':
+                return compiler.jobs.owner.encode()
+            self.assertEqual(verb, 'delete')
+            deleted.append(resource)
+
+        def expire(*args):
+            self.assertIs(threading.current_thread(), threading.main_thread())
+            try:
+                signal.getsignal(signal.SIGALRM)(signal.SIGALRM, None)
+            finally:
+                if masked:
+                    raise OSError('cache cleanup failed')
+
+        # Baseline.restore treats lab.Failed and malformed inputs as cache misses.
+        # An expired session must never turn into permission to build on a miss.
+        self.build.side_effect = self.real_build
+        slot = self.base / 'private-baselines/ubuntu26.04.bundle'
+        slot.parent.mkdir(mode=0o700)
+        slot.touch(mode=0o600)
+        with patch.object(lab, 'run', run), patch('baseline.open_slot', side_effect=expire), \
+                self.assertRaisesRegex(compare.SessionExpired, 'expired'):
+            compare.main()
+        root, = self.base.glob('compare-*')
+        report = compare.read(root / 'manifest.json')
+        self.assertEqual(report['before'].get('cache'), 'miss-invalid' if masked else None)
+        self.assertEqual(report['before']['result'], 'error')
+        self.assertIn('expired', report['before']['problem'])
+        self.assertNotIn('after', report)
+        self.assertCountEqual(deleted, ['job/seed', 'configmap/seed'])
+        self.assertFalse(compiler.jobs.pending)
+        self.assertEqual(self.alarm.call_args_list, [call(4500), call(0)])
+        self.assertIs(signal.getsignal(signal.SIGALRM), self.previous_alarm)
+        check.assert_not_called()
+        self.decision.assert_not_called()
+        self.assertFalse(self.calls)
+
+    def test_cleanup_reports_failure_without_replacing_interrupt(self):
+        compiler = compare.Compiler()
+        self.trusted_main(compiler)
+        with patch.object(compiler.jobs, 'remove', side_effect=lab.Failed('cleanup failed')), \
+                patch.object(compare, 'compare', side_effect=[SystemExit(130), 2]):
+            with self.assertRaises(SystemExit) as interrupted:
+                compare.main()
+            self.assertEqual(interrupted.exception.code, 130)
+            self.assertIn('cleanup failed', sys.stderr.getvalue())
+            self.assertIs(signal.getsignal(signal.SIGALRM), self.previous_alarm)
+            with self.assertRaisesRegex(lab.Failed, 'cleanup failed'):
+                compare.main()
+            self.assertIs(signal.getsignal(signal.SIGALRM), self.previous_alarm)
 
     def test_guard_options(self):
         flags = self.nightly()
@@ -313,15 +424,20 @@ class Pictures(unittest.TestCase):
         self.build.assert_not_called()
 
     def test_mounted_asset_and_installed_release_must_match_same_catalog_source(self):
-        mount = self.base / 'mounted'
+        for target, fmt, arch in [('ubuntu26.04', 'DEB', 'amd64'), ('fedora45', 'RPM', 'x86_64')]:
+            with self.subTest(target=target):
+                self.check_release(target, fmt, arch)
+
+    def check_release(self, target, fmt, arch):
+        mount = self.base / target
         mount.mkdir()
-        package = mount / 'putgd-26.1225.123-nightly-ubuntu26.04-x86_64.deb'
+        package = mount / f'putgd-26.1225.123-nightly-{target}-x86_64.{fmt.lower()}'
         package.write_bytes(b'fixture')
         checksum = comparison.digest(package)
         build = dict(gitCommit='a'*40, gitTree='b'*40, version='26.1225.123-nightly',
                      packageVersion='26.1225.123~nightly', dirty=False)
         dev = dict(build, version='26.1225.123-dev+gaaaaaaaaaaaa')
-        pin = dict(packageSha256=checksum, file=package.name, format='DEB', package='ubuntu26.04',
+        pin = dict(packageSha256=checksum, file=package.name, format=fmt, package=target,
                    build=build, catalogBuild=dev, catalogScope=compare.SCOPE)
         comparison.verify_mount(pin, mount)
         with self.assertRaises(ValueError):
@@ -331,8 +447,10 @@ class Pictures(unittest.TestCase):
             comparison.verify_mount(pin, mount)
         installed = self.base / 'installed'
         write(installed, build)
-        native = dict(name='putgd', format='DEB', architecture='amd64', size=7, sha256=checksum,
+        native = dict(name='putgd', format=fmt, architecture=arch, size=7, sha256=checksum,
                       version=build['packageVersion'])
+        if fmt == 'RPM':
+            native['release'] = '1.fc45'
         receipt = dict(manifest=build, package=native)
         release = dict(gitCommit='a'*40, gitTree='b'*40, tag='v' + build['version'], version=build['version'],
                        packageVersion=build['packageVersion'], channel='nightly', prerelease=True)
@@ -343,6 +461,12 @@ class Pictures(unittest.TestCase):
         write(catalog / 'manifest.json', doc)
         (catalog / 'ui.png').write_bytes(PNG)
         comparison.verify_release(pin, package, installed, catalog)
+        for change in (dict(version=build['version']), dict(sha256='c'*64)):
+            bad = dict(receipt, package=dict(native, **change))
+            write(mount / 'release-builds.json', dict(release=release, receipts={target: bad}))
+            with self.assertRaises(ValueError):
+                comparison.verify_release(pin, package, installed, catalog)
+        write(mount / 'release-builds.json', dict(release=release, receipts={target: receipt}))
         for changes in (dict(build=dict(dev, dirty=0)), dict(build=dict(dev, gitTree='f'*40)),
                         dict(images=['../installed']), dict(skippedCaptures=['ui'])):
             write(catalog / 'manifest.json', dict(doc, **changes))
