@@ -9,13 +9,13 @@ src=/dev-cache/ubuntu26.04.tar
 if cp --reflink=always "$src" seed.tar 2>/dev/null; then
   echo "Reflinked development seed"
 else
-  cp --reflink=auto "$src" seed.tar
+  cp --remove-destination --reflink=auto "$src" seed.tar
   echo "Copied development seed"
 fi
 printf '%s  seed.tar\n' "$EXPECTED" | sha256sum --check -
-tar -xf seed.tar image revision
+tar --no-same-owner -xf seed.tar image revision
 [[ $(cat image) == "$IMAGE" && $(cat revision) =~ ^[0-9a-f]{40}$ ]]
-tar -xf seed.tar build
-tar -xf seed.tar --exclude=compiler/tmp --strip-components=1 -C /compiler compiler
+tar --no-same-owner -xf seed.tar build
+tar --no-same-owner -xf seed.tar --exclude=compiler/tmp --strip-components=1 -C /compiler compiler
 rm -- seed.tar
 echo "Seed from $(cat revision) ready at ${SECONDS}s"

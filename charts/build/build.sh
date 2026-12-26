@@ -99,6 +99,13 @@ if [[ ${COMPILER_SESSION:-} == worktree && -n ${COMPILER_SEED:-} ]]; then
   step "Checking dependencies from $(cat /dependencies/revision)"
   if [[ $(cat /dependencies/build/.lab-sdk) == "$sdk" ]]; then
     cp -a --reflink=auto /dependencies/build/sdk build/
+    # CMake packages upstream notices, including comments from embedded sources.
+    if [[ -d /dependencies/build/dependencies/aws-sdk-cpp ]]; then
+      mkdir -p build/dependencies
+      cp -a --reflink=auto /dependencies/build/dependencies/aws-sdk-cpp build/dependencies/
+    else
+      bash tools/ci/sdk-source.sh
+    fi
     remember sdk "$sdk"
     step "Reused the AWS SDK"
     if [[ $(cat /dependencies/build/.lab-proton) == "$(git rev-parse HEAD:tools/proton)" ]]; then
@@ -165,7 +172,11 @@ if [[ $PRIVATE == true ]]; then
   # Same checkout and build identity. Only the renderer needs the extra test targets.
   step "Rendering the private UI catalog"
   # Native test configuration requires both tools, even for an offscreen render.
-  if ! command -v Xvfb >/dev/null || ! command -v xvfb-run >/dev/null; then
+  parallel_catalog=false
+  if [[ ${COMPILER_SESSION:-} == worktree && ( -n ${COMPILER_SEED:-} || ${PREPARE_SEED:-} == true ) ]]; then
+    parallel_catalog=true
+    bash tools/ci/install-packages.sh xvfb libfaketime
+  elif ! command -v Xvfb >/dev/null || ! command -v xvfb-run >/dev/null; then
     if [[ $FORMAT == RPM ]]; then
       bash tools/ci/install-packages.sh xorg-x11-server-Xvfb
     else
@@ -190,7 +201,12 @@ cmake_language(DEFER CALL private_catalog)
 CMAKE
   cmake -S . -B build/release -DBUILD_TESTING=ON -DCMAKE_PROJECT_putgd_INCLUDE="$src/build/catalog.cmake"
   cmake --build --preset release --target putgd-ui-catalog --parallel "$(nproc)"
-  QT_QPA_PLATFORM=offscreen PUTGD_CATALOG_THEME=dark build/release/putgd-ui-catalog /work/catalog
+  if $parallel_catalog; then
+    python3 tools/ci/check_catalog_render.py --catalog build/release/putgd-ui-catalog \
+      --scheme dark --output /work/catalog --sharded
+  else
+    QT_QPA_PLATFORM=offscreen PUTGD_CATALOG_THEME=dark build/release/putgd-ui-catalog /work/catalog
+  fi
   python3 -c 'from pathlib import Path
 from tools.ci.check_catalog_render import render_problem
 problem = render_problem(Path("/work/catalog"))
@@ -206,7 +222,17 @@ if problem:
       step "Saving compiler and dependency inputs"
       printf "%s\n" "$IMAGE" > /work/image
       printf "%s\n" "$COMMIT" > /work/revision
-      tar -cf /work/seed.tar -C /work image revision -C / compiler -C "$src" build/.lab-sdk build/sdk build/.lab-proton build/dependencies/proton-runtime
+      drop "$CCACHE_TEMPDIR"
+      # Keep only the runtime outputs and the pinned SDK packaging inputs.
+      tar --owner=0 --group=0 -cf /work/seed.tar -C /work image revision -C / compiler -C "$src" \
+        build/.lab-sdk build/sdk build/.lab-proton \
+        build/dependencies/proton-runtime/{putgd-proton-runtime,manifest.json,THIRD-PARTY-NOTICES.txt,redistribution}
+      cd "$src"
+      find build/dependencies/aws-sdk-cpp -type f \
+        \( -name LICENSE -o -name NOTICE -o -name NOTICE.txt -o -name THIRD-PARTY-LICENSES.txt \
+           -o -name cJSON.cpp -o -name tinyxml2.cpp -o -name xxhash.h \) -print0 |
+        tar --owner=0 --group=0 -rf /work/seed.tar --null -T -
+      cd /work
       sha256sum /work/seed.tar
     fi
     drop "$src" "$CCACHE_TEMPDIR"

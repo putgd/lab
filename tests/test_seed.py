@@ -45,8 +45,12 @@ class Seed(unittest.TestCase):
         (src / 'build/.lab-sdk').write_text('sdk')
         archive = root / 'dev-cache/ubuntu26.04.tar'
         subprocess.run(['tar', '-cf', archive, 'image', 'revision', 'build', 'compiler'], cwd=src, check=True)
+        archive.chmod(0o444)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         script = (ROOT / 'charts/build/restore-seed.sh').read_text()
+        # Simulate a failed reflink that leaves a read-only destination.
+        script = script.replace('if cp --reflink=always "$src" seed.tar 2>/dev/null; then',
+                                'if (cp "$src" seed.tar && exit 1); then')
         for folder in ('dependencies', 'compiler', 'dev-cache'):
             script = script.replace(' /' + folder, ' ' + str(root / folder)).replace('=/' + folder, '=' + str(root / folder))
         for expected, image in [('f' * 64, IMAGE), (digest, 'other'), (digest, IMAGE)]:

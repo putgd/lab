@@ -24,7 +24,7 @@ class PrivateCatalog(unittest.TestCase):
         (self.root / 'build/release').mkdir(parents=True)
         (self.root / 'bin').mkdir()
 
-    def run_block(self, *, session='', fmt='DEB', missing='', real=False):
+    def run_block(self, *, session='', fmt='DEB', missing='', real=False, seed=''):
         for command in ('Xvfb', 'xvfb-run'):
             if command != missing:
                 (self.root / 'bin' / command).symlink_to('/bin/true')
@@ -34,7 +34,7 @@ class PrivateCatalog(unittest.TestCase):
             renderer = self.root / 'build/release/putgd-ui-catalog'
             renderer.write_text('#!/bin/sh\necho "render $QT_QPA_PLATFORM $PUTGD_CATALOG_THEME $1"\n')
             renderer.chmod(0o755)
-        env = dict(os.environ, FORMAT=fmt, COMPILER_SESSION=session, PATH=f'{self.root}/bin')
+        env = dict(os.environ, FORMAT=fmt, COMPILER_SESSION=session, COMPILER_SEED=seed, PATH=f'{self.root}/bin')
         if real:
             env['PATH'] += os.pathsep + os.environ['PATH']
         else:
@@ -51,6 +51,13 @@ class PrivateCatalog(unittest.TestCase):
         self.assertIn('--target putgd-ui-catalog', log)
         self.assertIn('render offscreen dark /work/catalog', log)
         self.assertIn('render_problem(Path("/work/catalog"))', log)
+
+    def test_seeded_comparison_uses_the_full_parallel_renderer(self):
+        log = self.run_block(session='worktree', seed='a' * 64)
+        self.assertIn('install tools/ci/install-packages.sh xvfb libfaketime', log)
+        self.assertIn('--scheme dark --output /work/catalog --sharded', log)
+        self.assertIn('render_problem(Path("/work/catalog"))', log)
+        self.assertNotIn('render offscreen', log)
 
     def test_missing_server(self):
         self.assertIn('install tools/ci/install-packages.sh xvfb', self.run_block(missing='Xvfb'))
