@@ -40,15 +40,21 @@ class Matrix(unittest.TestCase):
                                    has_image=Mock(return_value=True))
         self.plan = Mock(return_value=['editor.undo', 'editor.redo'])
         self.publish = Mock()
+
+        def dispatch(config, desktop, package, names, tag):
+            return Mock(requested=tuple(names), rejection=None, run=None)
+
+        self.publisher = SimpleNamespace(publish=self.publish, flush=Mock(), ProvenanceError=ValueError,
+                                         TransportError=ConnectionError, dispatch=dispatch)
         self.enterContext(patch.dict(sys.modules, suite_plan=SimpleNamespace(plan=self.plan),
-                                     map_publish=SimpleNamespace(publish=self.publish, flush=Mock(),
-                                                                 Delivery=lambda names: Mock(requested=tuple(names)),
-                                                                 ProvenanceError=ValueError)))
+                                     map_publish=self.publisher))
 
     def worker(self, source, desktop, version, recipes, package, node, minutes, *, delivery=None):
         print('private-output')
         print('private-output', file=sys.stderr)
         folder = self.lab.LOGS / desktop
+        if delivery is not None:
+            delivery.run = folder / 'run'
         for recipe in recipes.split(','):
             (folder / 'run' / 'recipes' / recipe).mkdir(parents=True)
         return [dict(recipe=name, folder=str(folder), result='passed', reason='private-output')
@@ -114,7 +120,7 @@ class Matrix(unittest.TestCase):
         def worker(*params, delivery):
             if params[1] == 'nixos':
                 raise RuntimeError('private-output')
-            result = self.worker(*params)
+            result = self.worker(*params, delivery=delivery)
             result[0].update(result='failed', reason='Expected: private-output /home/fixture/key')
             result[1].update(result='couldnt-run', reason='no compositor window for private-output',
                              code='passed', screenshot='/home/fixture/frame.png')
@@ -146,6 +152,89 @@ class Matrix(unittest.TestCase):
         self.assertEqual(nixos['unverified'], ['review.trim'])
         self.assertEqual(nixos['batch_error'], 'worker.error')
         self.assertFalse(nixos['failed'])
+
+    def test_cross_delivery_reply_cannot_supply_a_pass_or_gallery_cell(self):
+        name = 'outcomes.edit_upload'
+        foreign = self.root / 'foreign'
+        (foreign / 'run' / 'recipes' / name).mkdir(parents=True)
+        delivery = SimpleNamespace(run=self.root / 'expected' / 'run')
+        cells = {}
+        self.assertEqual(matrix.audit(self.putgd, dict(folder=str(foreign)), name, cells, self.root, delivery),
+                         'audit.mismatch')
+        self.putgd.verdict.assert_not_called()
+        self.assertFalse(cells)
+
+    def test_rejected_pass_is_not_delivered_and_cannot_supply_a_screenshot(self):
+        args = self.scheduled()
+        self.lab.CONFIG['desktops']['debian'] = dict(checks='debian-kde-wayland', package='debian13')
+
+        def publish(work, deliveries, source):
+            # No provisional success even while the exporter is working.
+            self.assertNotIn('rows', json.loads((matrix.STATE / 'weekly.json').read_text()))
+            deliveries[1].rejection = 'receipt'
+            return 'verified', {}
+
+        self.publish.side_effect = publish
+        gallery = Mock()
+        with patch.dict(sys.modules, matrix_samples=gallery):
+            self.assertFalse(matrix.run(self.lab, self.putgd, args, matrix.STATE, time.monotonic() + 5400))
+        gallery.publish.assert_not_called()
+        raw = (matrix.STATE / 'weekly.json').read_text()
+        self.assertEqual(raw, (matrix.STATE / 'weekly-last-failure.json').read_text())
+        report = json.loads(raw)
+        self.assertEqual(report['stage'], 'incomplete')
+        first, rejected, last = report['rows']
+        self.assertEqual([first['passed'], rejected['passed'], last['passed']], [2, 0, 2])
+        self.assertEqual(rejected['unverified'], self.plan.return_value)
+        self.assertEqual(rejected['delivery'], 'not delivered')
+        self.assertEqual(rejected['delivery_error'], 'receipt')
+        self.assertIn('nixos (appimage): not delivered', self.output.getvalue())
+        self.assertNotIn('nixos (appimage): 2/2', self.output.getvalue())
+        self.assertNotIn('private-output', raw + self.output.getvalue() + self.errors.getvalue())
+
+    def test_transport_outage_keeps_checking_and_reports_missing_separately(self):
+        self.publisher.flush.side_effect = ConnectionError('private-output')
+
+        def worker(*params, delivery):
+            if params[1] == 'nixos':
+                raise RuntimeError('copying results from nixos failed: private-output')
+            return self.worker(*params, delivery=delivery)
+
+        def publish(work, deliveries, source):
+            deliveries[1].rejection = 'missing'
+            raise ConnectionError('private-output')
+
+        self.lab.checks.side_effect = worker
+        self.publish.side_effect = publish
+        with self.assertRaises(ConnectionError):
+            matrix.run(self.lab, self.putgd, self.scheduled(), matrix.STATE, time.monotonic() + 5400)
+        self.publish.assert_called_once()
+        raw = (matrix.STATE / 'weekly.json').read_text()
+        self.assertEqual(raw, (matrix.STATE / 'weekly-last-failure.json').read_text())
+        report = json.loads(raw)
+        self.assertEqual(report['export_error'], 'transport')
+        good, missing = report['rows']
+        self.assertEqual((good['passed'], good['delivery']), (2, 'queued'))
+        self.assertEqual((missing['passed'], missing['delivery']), (0, 'not delivered'))
+        self.assertEqual(missing['batch_error'], 'worker.transfer')
+        self.assertEqual(missing['delivery_error'], 'missing')
+        self.assertNotIn('private-output', raw + self.output.getvalue() + self.errors.getvalue())
+
+    def test_rejection_keeps_failure_and_invalidates_remaining_passes(self):
+        row = dict(desktop='mint', package='ubuntu24.04', planned=3, passed=1,
+                   failed=['editor.undo'], unverified=['editor.redo'])
+        names = ['editor.undo', 'editor.redo', 'editor.save']
+        matrix.summarize({}, [('mint', 'ubuntu24.04', names)], [row], [SimpleNamespace(rejection='evidence')])
+        self.assertEqual(row['passed'], 0)
+        self.assertEqual(row['failed'], ['editor.undo'])
+        self.assertEqual(row['unverified'], ['editor.redo', 'editor.save'])
+
+    def test_queue_integrity_failure_does_not_start_workers(self):
+        self.publisher.flush.side_effect = ValueError('invalid queue')
+        with self.assertRaises(ValueError):
+            matrix.run(self.lab, self.putgd, self.scheduled(), matrix.STATE, time.monotonic() + 5400)
+        self.lab.checks.assert_not_called()
+        self.publish.assert_not_called()
 
     def test_specific_driver_codes_do_not_copy_window_or_control_text(self):
         cases = {
@@ -270,7 +359,9 @@ class Matrix(unittest.TestCase):
             matrix.run(self.lab, self.putgd, self.scheduled(), matrix.STATE, time.monotonic() + 5400)
         for name in ('weekly.json', 'weekly-last-failure.json'):
             raw = (matrix.STATE / name).read_text()
-            self.assertEqual(json.loads(raw)['export_error'], 'provenance')
+            report = json.loads(raw)
+            self.assertEqual(report['export_error'], 'provenance')
+            self.assertTrue(all(r['passed'] == 0 and r['delivery'] == 'not delivered' for r in report['rows']))
             self.assertNotIn('private-output', raw)
 
     def test_export_error_releases_lock_and_contention_does_not_delete_it(self):

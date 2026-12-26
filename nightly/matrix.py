@@ -141,6 +141,8 @@ def batches(config, args, plan):
             if not set(args.recipe) <= set(names):
                 raise ValueError('Recipe outside the selected plan')
             names = [name for name in names if name in args.recipe]
+        if not all(re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}', value) for value in (desktop, package)):
+            raise ValueError('Invalid desktop or package key')
         rows.append((desktop, package, names))
     if not rows:
         raise ValueError('No matching desktop with a checks profile')
@@ -161,10 +163,15 @@ def sync(lab, version, rows):
             raise RuntimeError('Missing package after sync')
 
 
-def audit(putgd, item, name, cells=None, work=None):
-    receipts = list(islice(Path(item['folder']).glob(f'*/recipes/{name}'), 2))
+def audit(putgd, item, name, cells=None, work=None, delivery=None):
+    folder = Path(item['folder'])
+    if delivery is not None and (delivery.run is None or folder != delivery.run.parent):
+        return 'audit.mismatch'
+    receipts = list(islice(folder.glob(f'*/recipes/{name}'), 2))
     if len(receipts) != 1:
         return 'audit.multiple' if receipts else 'audit.missing'
+    if delivery is not None and receipts[0] != delivery.run / 'recipes' / name:
+        return 'audit.mismatch'
     verdict = putgd.verdict(receipts[0], name)
     if verdict['green'] is not True:
         return 'audit.' + reason_code(verdict.get('assertion'))
@@ -212,7 +219,7 @@ def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None)
         status = item.get('result')
         if status == 'passed':
             try:
-                code = audit(putgd, item, name, cells, lab.LOGS)
+                code = audit(putgd, item, name, cells, lab.LOGS, delivery)
             except Exception as error:
                 return dict(result, batch_error='audit.' + error_code(error))
             if code is None:
@@ -229,6 +236,8 @@ def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None)
         if len(diagnosis) < BATCH and len(name) <= 128:
             diagnosis[name] = code
     result.update(passed=passed, failed=failed, unverified=unverified)
+    if delivery is not None:
+        delivery.audited = set(names).difference(failed, unverified)
     if diagnosis:
         result['diagnosis'] = diagnosis
     omitted = len(failed) + len(unverified) - len(diagnosis)
@@ -248,12 +257,37 @@ def save(root, report, suffix=''):
     temporary.replace(path)
 
 
+def summarize(report, rows, results, deliveries):
+    # Do not log or persist provisional passes before validating the deliveries.
+    report['rows'] = results
+    for (desktop, package, names), row, delivery in zip(rows, results, deliveries, strict=True):
+        label = f'{desktop} ({package})'
+        if delivery is not None:
+            # A transport failure leaves the validated record in the queue.
+            error = report.get('export_error')
+            reason = delivery.rejection or (error if error != 'transport' else None)
+            if reason:
+                # Keep known failures and worker diagnostics. Revoke all other credit.
+                row.update(delivery='not delivered', delivery_error=reason, passed=0,
+                           unverified=[name for name in names if name not in row['failed']])
+                print(f"{label}: not delivered ({reason})", flush=True)
+                continue
+            if error == 'transport':
+                row['delivery'] = 'queued'
+        print(f"{label}: {row['passed']}/{row['planned']} verified passes, "
+              f"{len(row['failed'])} failed, {len(row['unverified'])} unverified", flush=True)
+
+
 def run(lab, putgd, args, root, deadline):
     import suite_plan
 
     if args.scheduled:
         import map_publish
-        map_publish.flush(root / 'pending-map')
+        try:
+            map_publish.flush(root / 'pending-map')
+        except map_publish.TransportError:
+            # Stage this rotation even during an outage. Publication retries the backlog.
+            print('Map transport unavailable, retrying after checks', flush=True)
     source = lab.Harness()
     version = args.tag[1:]
     rows = batches(lab.CONFIG, args, suite_plan.plan)
@@ -267,29 +301,32 @@ def run(lab, putgd, args, root, deadline):
         try:
             # Keep the auditor's original receipt hashes in memory only, separate from the report.
             proofs = [{} if args.scheduled else None for _ in rows]
-            deliveries = [map_publish.Delivery(names) if args.scheduled else None for _, _, names in rows]
+            deliveries = [map_publish.dispatch(lab.CONFIG, *row, args.tag) if args.scheduled else None
+                          for row in rows]
             # lab.say includes text from the worker on failure. Only print counts below.
             with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
                     concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
                 results = list(pool.map(lambda row, cells, delivery:
                                         check(lab, putgd, source, version, row, deadline - 600, cells, delivery),
                                         rows, proofs, deliveries))
-            report['rows'] = results
-            report['stage'] = 'export' if args.scheduled else 'trial'
-            save(root, report)
-            for row in results:
-                print(f"{row['desktop']} ({row['package']}): {row['passed']}/{row['planned']} verified passes, "
-                      f"{len(row['failed'])} failed, {len(row['unverified'])} unverified", flush=True)
             if args.scheduled:
-                import map_publish
+                report['stage'] = 'export'
+                save(root, report)
                 try:
                     verified = map_publish.publish(lab.LOGS, deliveries, source)
                 except Exception as error:
                     if isinstance(error, map_publish.ProvenanceError):
                         report['export_error'] = 'provenance'
-                        save(root, report)
+                    elif isinstance(error, map_publish.TransportError):
+                        report['export_error'] = 'transport'
+                    else:
+                        report['export_error'] = 'export'
+                    summarize(report, rows, results, deliveries)
+                    save(root, report)
                     save(root, report, '-last-failure')
                     raise
+            summarize(report, rows, results, deliveries)
+            if args.scheduled and not any(item.rejection for item in deliveries):
                 # An optional gallery must never affect the map queue or its verdict.
                 try:
                     import matrix_samples

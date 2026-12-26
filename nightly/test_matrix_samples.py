@@ -172,6 +172,7 @@ class Samples(unittest.TestCase):
 
         def worker(*_, delivery):
             cell = self.fixture(runner.lab.LOGS)
+            delivery.run = Path(cell['receipt']).parents[2]
             return [dict(recipe=self.recipe, result='passed', folder=str(Path(cell['receipt']).parents[3]))]
 
         runner.lab.checks.side_effect = worker
@@ -218,6 +219,7 @@ class Samples(unittest.TestCase):
         current.mkdir(parents=True)
         retry.mkdir()
         verified = self.url, {'part.json': self.public}
-        with patch.object(map_publish, 'send', side_effect=[verified, ('other', {})]):
+        with patch.object(map_publish, 'send', side_effect=[('other', {}), verified]) as send:
             self.assertEqual(map_publish.flush(queue, current), verified)
+            self.assertEqual([call.args[0] for call in send.call_args_list], [retry, current])
         self.assertFalse(list(queue.iterdir()))
