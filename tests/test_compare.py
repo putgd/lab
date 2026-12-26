@@ -1,0 +1,190 @@
+"""Offline comparison contracts. Run from lab with python3 -B -m unittest discover -s tests."""
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import compare
+
+lab = compare.lab
+RECIPE = 'settings_folders.config_file'
+PNG = b'\x89PNG\r\n\x1a\n'
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+class Pictures(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.app = self.base / 'app'
+        self.harness = self.base / 'harness'
+        for repo in self.app, self.harness:
+            lab.git('init', '-q', repo)
+            lab.git('config', 'user.email', 'fixture@localhost', cwd=repo)
+            lab.git('config', 'user.name', 'Fixture', cwd=repo)
+        write(self.app / 'tools/releases/native.py', {})
+        self.baseline = self.commit(self.app)
+        lab.git('update-ref', 'refs/remotes/origin/nightly', self.baseline, cwd=self.app)
+        (self.app / 'new').write_text('uncommitted')
+        (self.harness / 'bundle.py').write_text('print("fixture")')
+        (self.harness / 'map_export.py').touch()
+        (self.harness / 'suite_plan.py').write_text(
+            f'print(\'{{"recipes":[{{"id":"{RECIPE}","category":"local"}}]}}\')')
+        collect = self.harness / 'tools/lab/surface_driver/collect.py'
+        collect.parent.mkdir(parents=True)
+        collect.write_text('import json\nfrom pathlib import Path\ndef require_terminal(folder):\n'
+                           '    assert json.loads((Path(folder) / "terminal.json").read_text())["secret_scan"]\n')
+        self.pin = self.commit(self.harness)
+        self.enterContext(contextlib.chdir(self.harness))
+        self.enterContext(patch.object(lab, 'LOGS', self.base / 'logs'))
+        self.enterContext(patch.object(lab, 'RUN', 'fixture'))
+        self.build = self.enterContext(patch.object(lab, 'build', return_value=self.base / 'package'))
+        self.enterContext(patch.object(lab, 'checks', self.desktop))
+        self.calls = []
+        self.change = lambda out: None
+        self.result = 'passed'
+
+    def commit(self, repo):
+        lab.git('add', '.', cwd=repo)
+        lab.git('commit', '-qm', 'fixture', cwd=repo)
+        return lab.git('rev-parse', 'HEAD', cwd=repo)
+
+    def desktop(self, harness, desktop, version, recipe, package, node, minutes, red, *, archive, identity):
+        self.assertEqual((harness.commit, desktop, version, recipe, package, node, red, archive),
+                         (self.pin, 'kubuntu', None, RECIPE, 'ubuntu26.04', 'lab71', False, self.base / 'package'))
+        self.calls.append((lab.RUN, lab.LOGS, identity['kind']))
+        folder = lab.LOGS / 'fresh'
+        run = folder / 'runs/only'
+        out = run / 'recipes' / recipe
+        source = dict(identity, harness=harness.commit, package=package)
+        profile = lab.CONFIG['desktops'][desktop]['checks']
+        write(folder / 'source.json', dict(privateSource=source, recipes=recipe, profile=profile, red=False))
+        write(run / 'run.json', dict(privateSource=source, recipes=[dict(name=recipe)], desktop=profile, red=False,
+                                     package='deb', commit=identity['commit'], tag='private-' + identity['commit']))
+        result = self.result if identity['kind'] == 'worktree' else 'passed'
+        row = dict(result=result, recipe=recipe, seconds=1, reason='synthetic')
+        write(run / 'results.json', dict(results=[dict(row, evidence=recipe, source=dict(commit=self.pin, changed=[]))]))
+        frames, masks = [], {}
+        for i, label in enumerate(('before', 'folder', 'after')):
+            name = f'frames/{recipe}/{i:02}-{label}.png'
+            frames.append(dict(path=name, label=label))
+            data = PNG + (identity['kind'] + label).encode()
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            (out / name).write_bytes(data)
+            masks[name] = dict(sha256=hashlib.sha256(data).hexdigest(), visible_pixels=True)
+        write(out / 'frame-masks.json', dict(frames=masks))
+        fields = dict(build=identity['commit'], desktop=profile, package='deb', host='container', destination='local')
+        observed = dict(gitCommit=identity['commit'], dirty=False)
+        export = dict(published=True, scanned_before_copy=True, copy_scan_passed=True)
+        write(out / 'receipt.json', dict(environment=dict(fields, observed_build=observed, coverage_export=export),
+                                         secret_scan=dict(passed=True),
+                                         interactions=[dict(fields, recipe=recipe, frames=frames)]))
+        write(out / 'coverage.json', {})
+        files = {name: hashlib.sha256((out / name).read_bytes()).hexdigest()
+                 for name in ('coverage.json', 'receipt.json')}
+        write(out / 'terminal.json', dict(schemaVersion=1, exit_code=int(result != 'passed'),
+                                          secret_scan=True, coverage_export=True, files=files))
+        if identity['kind'] == 'worktree':
+            self.change(out)
+        return [dict(row, folder=str(folder))]
+
+    def compare(self, expected, *extra):
+        args = compare.options(['--source', str(self.app), '--desktop', 'kubuntu', '--recipe', RECIPE, *extra])
+        root = Path(tempfile.mkdtemp(dir=self.base))
+        self.assertEqual(compare.compare(args, root), expected)
+        return root, json.loads((root / 'manifest.json').read_text())
+
+    def test_two_private_checks_use_one_pin_and_different_job_names(self):
+        root, report = self.compare(0)
+        self.assertEqual(len(self.calls), 2)
+        self.assertNotEqual(self.calls[0][0], self.calls[1][0])
+        self.assertEqual([c[1:] for c in self.calls], [(root / 'before', 'commit'), (root / 'after', 'worktree')])
+        self.assertTrue(all(c.kwargs['private'] for c in self.build.call_args_list))
+        self.assertEqual(report['before']['source']['commit'], self.baseline)
+        self.assertTrue(report['after']['source']['dirty'])
+        self.assertNotEqual(report['before']['source']['tree'], report['after']['source']['tree'])
+        self.assertEqual(report['frame'], '01-folder.png')
+        self.assertEqual((root / 'before.png').read_bytes(), PNG + b'commitfolder')
+        self.assertEqual((root / 'after.png').read_bytes(), PNG + b'worktreefolder')
+        for side in compare.SIDES:
+            for key in 'settings', 'plan', 'results', 'receipt', 'original', 'picture':
+                self.assertTrue((root / report[side][key]).is_file())
+            self.assertEqual((root / side).stat().st_mode & 0o777, 0o700)
+
+    def test_explicit_frame_does_not_hide_failure(self):
+        self.result = 'failed'
+        root, report = self.compare(1, '--frame', '02-after.png')
+        self.assertEqual(report['after']['result'], 'failed')
+        self.assertEqual((root / 'after.png').read_bytes(), PNG + b'worktreeafter')
+
+    def test_no_fallback_to_bookends_or_previous_run(self):
+        self.compare(0)
+        self.result = 'couldnt-run'
+        self.change = lambda out: write(out / 'frame-masks.json', {'frames': {}})
+        root, report = self.compare(1)
+        self.assertEqual(report['after']['result'], 'couldnt-run')
+        self.assertNotIn('frame', report)
+        self.assertFalse((root / 'before.png').exists())
+
+    def test_missing_requested_frame_does_not_select_another(self):
+        root, report = self.compare(2, '--frame', '03-other.png')
+        self.assertNotIn('frame', report)
+        self.assertFalse((root / 'after.png').exists())
+
+    def test_refuse_changed_or_unsafe_evidence(self):
+        def link(out):
+            path = out / 'frames' / RECIPE / '01-folder.png'
+            path.symlink_to(path.rename(out / 'outside'))
+
+        for change in (link, lambda out: (out / 'frames' / RECIPE / '01-folder.png').write_bytes(PNG + b'changed'),
+                       lambda out: write(out / 'terminal.json', False),
+                       lambda out: write(out.parents[1] / 'run.json', {}),
+                       lambda out: write(out.parents[2] / 'extra/run.json', {})):
+            with self.subTest(change=change):
+                self.change = change
+                root, report = self.compare(2)
+                self.assertNotIn('frame', report)
+                self.assertFalse((root / 'before.png').exists())
+
+    def test_failed_build_keeps_other_result(self):
+        self.build.side_effect = [lab.Failed('build failed'), self.base / 'package']
+        root, report = self.compare(2)
+        self.assertEqual(report['before']['result'], 'error')
+        self.assertEqual(report['after']['result'], 'passed')
+        self.assertFalse((root / 'after.png').exists())
+
+    def test_changed_harness_stops_second_build(self):
+        def move(*args, **kwargs):
+            (self.harness / 'changed').touch()
+            self.commit(self.harness)
+            return self.base / 'package'
+
+        self.build.side_effect = move
+        root, report = self.compare(2)
+        self.assertEqual(report['after']['result'], 'error')
+        self.assertFalse((root / 'after.png').exists())
+        self.build.assert_called_once()
+
+    def test_refuse_nonlocal_or_dirty_harness_before_build(self):
+        with self.assertRaises(lab.Failed):
+            self.compare(0, '--recipe', 'unknown')
+        (self.harness / 'new').touch()
+        with self.assertRaises(lab.Failed):
+            self.compare(0)
+        self.build.assert_not_called()
+
+    def test_refuse_globs_lists_and_paths(self):
+        for option, value in (('--recipe', 'auto'), ('--recipe', 'a,b'), ('--recipe', 'a.*'),
+                              ('--frame', '../01-folder.png'), ('--frame', '*.png')):
+            with self.assertRaises(SystemExit):
+                self.compare(0, option, value)
+        self.build.assert_not_called()
