@@ -7,6 +7,9 @@ metadata:
 data:
   run: {{ .Values.test | toJson }}
   settings.json: {{ .Values.settings | toJson | quote }}
+  {{- if and (hasPrefix "checks-" .Release.Name) (eq .Values.settings.profile "ubuntu-gnome-wayland") }}
+  gnome_login.py: {{ .Files.Get "gnome_login.py" | toJson }}
+  {{- end }}
 ---
 apiVersion: batch/v1
 kind: Job

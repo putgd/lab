@@ -64,6 +64,9 @@ kind = next(kind for end, kind in (('.deb', 'deb'), ('.rpm', 'rpm'), ('.pkg.tar.
 subprocess.run([sys.executable, '-c', "import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None)"])
 if '-gnome-' in settings['profile']:
     add_gnome_witness()
+    # The witness logs out. Prepare the new login before the local suite starts.
+    if settings['profile'] == 'ubuntu-gnome-wayland' and 'history.categories' in settings['recipes'].split(','):
+        subprocess.run([sys.executable, '-I', '/lab-test/gnome_login.py'], check=True, timeout=15)
 if '-hyprland-' in settings['profile']:
     # A screen without a monitor has no pointer of its own: Hyprland draws it into the screen, and so into what put.gd captures.
     os.environ['HYPRLAND_INSTANCE_SIGNATURE'] = next(pathlib.Path('/run/user/1000/hypr').iterdir()).name
