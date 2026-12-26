@@ -56,6 +56,85 @@ class Publish(unittest.TestCase):
 
     profiles = {'kubuntu': 'kubuntu-kde-wayland', 'debian': 'debian-kde-wayland', 'mint': 'mint-cinnamon-x11'}
 
+    def dedicated_fixture(self):
+        config = json.loads((Path(matrix.__file__).resolve().parents[1] / 'lab.json').read_bytes())
+        args = SimpleNamespace(scheduled=True, tier='weekly', tag='v26.1222.9030-nightly',
+                               seed='123', desktop=None, recipe=[])
+        return config, args
+
+    def test_dedicated_checks_require_an_explicit_schedule_and_matching_pin(self):
+        config, args = self.dedicated_fixture()
+        rows = matrix.batches(config, args, suite_plan.plan)
+
+        def extra():
+            return matrix.dedicated_batches(config, args, self.harness, rows)
+
+        name = 'monitors.drag_across'
+        self.assertEqual(extra(), [])
+        with patch.dict(matrix.DEDICATED_SCHEDULE, weekly=(self.pin, (name,))):
+            with patch.object(args, 'scheduled', False):
+                self.assertEqual(extra(), [])
+            with patch.object(args, 'tier', 'nightly'):
+                self.assertEqual(extra(), [])
+            with patch.object(map_publish, 'reviewed', return_value='d' * 40), self.assertRaises(ValueError):
+                extra()
+            with patch.object(self.harness, 'commit', 'e' * 40), self.assertRaises(ValueError):
+                extra()
+            for change in (dict(desktop='debian'), dict(recipe=[name])):
+                with patch.multiple(args, **change), self.assertRaises(ValueError):
+                    extra()
+            for names in ((), (name, name), ('monitors.*',), ('monitors.bar_other_monitor',),
+                          ('editor.tool_line,editor.mouse_pan',), ('outcomes_live.s3_region_upload',)):
+                with self.subTest(names=names), patch.dict(matrix.DEDICATED_SCHEDULE, weekly=(self.pin, names)):
+                    with self.assertRaises(ValueError):
+                        extra()
+            with patch.dict(config['desktops']['debian'], checks='other'), self.assertRaises(ValueError):
+                extra()
+            with patch.dict(config['packages']['debian13'], format='RPM'), self.assertRaises(ValueError):
+                extra()
+            with self.assertRaises(ValueError):
+                matrix.dedicated_batches(config, args, self.harness, [('debian', 'appimage', ['review.trim'])])
+            with patch('tools.lab.surface_driver.run.discover',
+                       return_value=[SimpleNamespace(name=name, destinations=('s3',))]), self.assertRaises(ValueError):
+                extra()
+            rows.append(('debian', 'debian13', [name]))
+            with self.assertRaises(ValueError):
+                extra()
+
+    def test_dedicated_checks_get_separate_ordinary_jobs_and_the_same_audit(self):
+        config, args = self.dedicated_fixture()
+        config['desktops'] = {d: config['desktops'][d] for d in ('mint', 'debian')}
+        mint = ('events.panel_theme_changed', 'editor.mouse_pan', 'editor.tool_line')
+        debian = ('monitors.display_changed', 'monitors.drag_across', 'monitors.tab_between')
+        calls = []
+
+        def worker(source, desktop, version, recipe, package, node, minutes, *, delivery):
+            calls.append((desktop, package, version, recipe, delivery))
+            delivery.run = lab.LOGS / desktop / recipe / 'run'
+            (delivery.run / 'recipes' / recipe).mkdir(parents=True)
+            return [dict(recipe=recipe, result='passed', folder=str(delivery.run.parent))]
+
+        lab = SimpleNamespace(CONFIG=config, LOGS=self.root, Harness=lambda: self.harness,
+                              has_image=lambda _: True, checks=worker)
+        with (patch.dict(matrix.DEDICATED_SCHEDULE, weekly=(self.pin, mint + debian)),
+              patch.object(suite_plan, 'plan', return_value=['review.trim']),
+              patch.object(nightly_desktops, 'verdict', return_value={'green': True}) as verdict,
+              patch.object(map_publish, 'publish') as publish, patch('matrix_samples.publish')):
+            self.assertTrue(matrix.run(lab, nightly_desktops, args, self.root, time.monotonic() + 5400))
+        expected = [(d, p, args.tag[1:], name) for d, p, names in (
+            ('mint', 'ubuntu24.04', mint), ('debian', 'debian13', debian)) for name in ('review.trim', *names)]
+        self.assertCountEqual([call[:4] for call in calls], expected)
+        self.assertCountEqual([call.args[1] for call in verdict.call_args_list], [row[3] for row in expected])
+        publish.assert_called_once()
+        deliveries = publish.call_args.args[1]
+        self.assertEqual(len(set(deliveries)), len(expected))
+        self.assertCountEqual(deliveries, [call[-1] for call in calls])
+        for desktop, _, _, name, delivery in calls:
+            self.assertEqual(delivery.requested, (name,))
+            self.assertEqual(delivery.audited, {name})
+            self.assertEqual(delivery.target, dict(desktop=self.profiles[desktop], package='deb', tag=args.tag))
+        self.remote.assert_not_called()
+
     def scheduled(self, dispatch_desktop, *, missing=False, work='work', **changes):
         profile = self.profiles[dispatch_desktop]
         config = dict(desktops={dispatch_desktop: dict(checks=profile)})
