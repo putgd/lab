@@ -1,11 +1,13 @@
-# put.gd lab
+# put.gd Kubernetes lab
 
-The Kubernetes test lab for [put.gd](https://github.com/putgd/put.gd-desktop): six machines on one OS, running
-builds and desktop tests as containers.
+[Check a bug fix](docs/bug-checks.md) to build a branch, run unit or desktop tests and compare private pictures. See [fixture checks](docs/fixture-checks.md) for specific workloads.
 
-The k3s server, `lab72`, runs [the wall](wall/README.md), the [nightly controller](nightly/README.md)
-and the [package publisher](jobs/signer/README.md). Workers `lab66`, `lab71` and `lab74` run builds and
-[tests](tests/README.md) on fresh [desktops](images/README.md). The registry uses the SSD on `lab74`.
-See [the plan](docs/plan.md) for the migration.
+This repository owns Kubernetes operations, the [desktop images](images/README.md), [registry and cluster](terraform/cluster), [wall](wall/README.md), [nightly controller](nightly/README.md) and [package publisher](jobs/signer/README.md).
 
-This repository is public. Never commit a token, key, Terraform state file, kubeconfig or built USB image.
+| Repository | What belongs there |
+| --- | --- |
+| [put.gd-desktop](https://github.com/putgd/put.gd-desktop) | The app, product tests, UI catalog and product documentation |
+| [test-harness](https://github.com/putgd/test-harness) | Desktop recipes, fixtures, map code and testing instructions |
+| [put.gd-evidence](https://github.com/putgd/put.gd-evidence) | Verified public results and selected synthetic pictures |
+
+Keep all credentials, private pictures, infrastructure state and machine-specific connection details outside this public repository.

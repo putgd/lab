@@ -75,3 +75,8 @@ Packages built this way are named `dev/putgd:...` in the registry. They go after
 
 `lab` uses `~/.kube/lab-agent`, which [Terraform](../terraform/cluster/runs.tf) writes. It can start and remove jobs in
 the namespace `runs` and read their output, and nothing else.
+
+## Isolated fixtures
+
+See [isolating services and test data](../docs/fixture-checks.md) for receiver,
+storage, Quick redact and GUI fuzzing requirements and the limits of each check.
