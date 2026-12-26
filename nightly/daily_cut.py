@@ -46,7 +46,9 @@ def api(path, token):
         error.close()
         if error.code == 404 and path.startswith(('/releases/tags/', '/git/ref/tags/')):
             return None
-        if error.code < 500 and error.code != 429:
+        limited = error.code == 403 and (error.headers.get('X-RateLimit-Remaining') == '0'
+                                         or error.headers.get('Retry-After') is not None)
+        if error.code < 500 and error.code != 429 and not limited:
             raise RuntimeError(f'GitHub request refused ({error.code})') from None
     except (OSError, http.client.HTTPException, EOFError):
         pass
@@ -94,11 +96,18 @@ def packages(version):
 
 
 def public_version(sha, token):
-    releases = api('/releases?per_page=5', token)
-    recent = [r for r in releases if TAG.fullmatch(r['tag_name']) and r['published_at']
-              and r['draft'] is False and r['prerelease'] is True]
-    if not recent:
-        return None
+    # Drafts and separate source releases can fill a page ahead of the nightly.
+    # Keep the common case small while waiting for publication.
+    for page in range(1, 11):
+        releases = api(f'/releases?per_page=10&page={page}', token)
+        recent = [r for r in releases if TAG.fullmatch(r.get('tag_name') or '') and r['published_at']
+                  and r['draft'] is False and r['prerelease'] is True]
+        if recent:
+            break
+        if len(releases) < 10:
+            return None
+    else:
+        raise RuntimeError('Could not identify the latest nightly in 100 releases')
     release = max(recent, key=lambda r: r['published_at'])
     tag = release['tag_name']
     if commit('tags/' + tag, token) != sha:

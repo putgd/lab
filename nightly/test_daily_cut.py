@@ -47,8 +47,10 @@ class Cut(unittest.TestCase):
             return dict(ref='refs/heads/nightly', object=dict(type='commit', sha=self.heads.pop(0)))
         if path == '/git/ref/tags/' + TAG:
             return dict(ref='refs/tags/' + TAG, object=dict(type='commit', sha=self.tag_sha))
-        if path == '/releases?per_page=5':
-            return self.releases
+        if path == '/releases?per_page=10&page=1':
+            return self.releases[:10]
+        if path == '/releases?per_page=10&page=2':
+            return self.releases[10:20]
         if path == '/actions/workflows/ci.yml/runs?event=push&branch=nightly&head_sha=' + SHA:
             return dict(workflow_runs=self.runs)
         if path == '/actions/runs/123/attempts/2/jobs?per_page=100':
@@ -85,6 +87,13 @@ class Cut(unittest.TestCase):
         cut.main()
         self.assertEqual(self.sent, 0)
         self.pause.assert_called_once()
+
+    def test_existing_nightly_behind_drafts_and_sources_is_not_dispatched_again(self):
+        self.releases = [dict(tag_name=None), dict(tag_name='sources-' + TAG + '-files')] * 5 + [self.release]
+        cut.main()
+        self.assertEqual(self.sent, 0)
+        self.heads = [SHA, SHA]
+        self.assertEqual(cut.desktop_release(), (VERSION, SHA))
 
     def test_missing_failed_or_unrelated_push(self):
         for change in (dict(event='pull_request'), dict(head_sha=OTHER), dict(head_branch='main'),
@@ -183,6 +192,10 @@ class Transport(unittest.TestCase):
             send.side_effect = urllib.error.HTTPError(cut.API, 403, 'sensitive', {}, io.BytesIO(b'sensitive'))
             with self.assertRaisesRegex(RuntimeError, r'^GitHub request refused \(403\)$'):
                 cut.api(cut.DISPATCH, 'dedicated')
+            for headers in ({'X-RateLimit-Remaining': '0'}, {'Retry-After': '60'}):
+                send.side_effect = urllib.error.HTTPError(cut.API, 403, 'limited', headers, io.BytesIO())
+                with self.assertRaises(cut.TemporaryFailure):
+                    cut.api(PUBLIC, None)
 
 
 class Selection(unittest.TestCase):
@@ -196,6 +209,7 @@ class Selection(unittest.TestCase):
                 patch.object(cut, 'desktop_release', return_value=(VERSION, SHA)) as gate:
             controller = runpy.run_path(str(Path(__file__).with_name('nightly.py')))
             main = controller['main']
+            run = controller['run']
             main.__globals__.update(lab=lab, newest=Mock(return_value=VERSION), run=Mock())
             main()
             self.assertEqual(evidence.scheduled.call_args.kwargs, dict(expected=SHA))
@@ -213,12 +227,13 @@ class Selection(unittest.TestCase):
             main.__globals__['newest'].assert_called_once()
             gate.assert_called_once()
 
-            lab.CONFIG = {'nightly': [('desktop', 'deb')]}
+            lab.CONFIG = {'nightly': [('desktop', 'deb')], 'registry': 'registry.invalid'}
+            lab.has_image.return_value = True
             lab.Failed = RuntimeError
             providers = Mock()
             receipt = {'cells': {'flow': {'observedBuild': OTHER}}}
             main.__globals__.update(providers=providers, row=Mock(return_value=receipt),
                                     recording=Mock(return_value=receipt))
             with self.assertRaisesRegex(RuntimeError, 'admitted nightly'):
-                controller['run'](VERSION, 'folder', SHA)
+                run(VERSION, 'folder', SHA)
             providers.assert_not_called()

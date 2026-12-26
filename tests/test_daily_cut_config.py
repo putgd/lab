@@ -10,7 +10,7 @@ CLUSTER = ROOT / 'terraform/cluster'
 
 def source(name):
     lines = (CLUSTER / name).read_text().splitlines()
-    return '\n'.join(line for line in lines if not line.lstrip().startswith('#'))
+    return '\n'.join(line.partition('#')[0].rstrip() for line in lines)
 
 
 def block(text, header):
@@ -81,7 +81,7 @@ class DailyCutConfig(unittest.TestCase):
         self.assertIn('apiVersion = "external-secrets.io/v1" kind = "ExternalSecret"', secret)
         self.assertIn('metadata = { name = "daily-cut-github" ' + NAMESPACE + ' }', secret)
         self.assertIn('secretStoreRef = { kind = "SecretStore", name = "daily-cut-github" }', secret)
-        self.assertIn('target = { name = "daily-cut-github" creationPolicy = "Owner" }', secret)
+        self.assertIn('target = { name = "daily-cut-github", creationPolicy = "Owner" }', secret)
         self.assertIn('data = [{ secretKey = "token" remoteRef = { key = "putgd-lab/daily-cut-github", '
                       'property = "token" } }]', secret)
         self.assertNotRegex(CUT, r'test-logins|"github-token"|aws_iam|kubernetes_secret_v1|ClusterSecretStore')
