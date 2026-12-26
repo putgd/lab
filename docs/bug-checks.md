@@ -24,8 +24,10 @@ printf 'Expected harness %s\n' "$PIN"
 If the harness commit differs, make a separate checkout. The directory must be new. Keep the original checkout unchanged.
 
 ```sh
-git -C "$HARNESS" worktree add --detach "$APP/../harness-$PIN" "$PIN"
-HARNESS=$(cd "$APP/../harness-$PIN" && pwd)
+CHECKOUT=$(mktemp -d)
+git -C "$HARNESS" worktree add --detach "$CHECKOUT/harness" "$PIN"
+HARNESS="$CHECKOUT/harness"
+git -C "$HARNESS" status --short --branch
 ```
 
 Review changed, staged and untracked files before sending a working tree. The lab includes all of them except ignored files. Keep unrelated work and credentials out. Use a full commit SHA to ignore working changes. The source report distinguishes the branch head, snapshot commit and tree. A dirty snapshot does not prove that a published build passed.
@@ -129,3 +131,13 @@ kubectl --kubeconfig "$HOME/.kube/lab-agent" get pods -n runs -o wide
 ```
 
 Interrupt your own controller normally to cancel. It removes its jobs and temporary transfers. Leave other jobs, caches, images, storage, signers and provider sessions alone. Keep only the minimum private material needed to explain the issue. Respect holds and unique failures. Never upload a run folder, private picture, log, recording, credential or unreviewed crop. The scheduled publisher selects small crops only from allowlisted synthetic scenes with verified evidence. A private trial stays private.
+
+
+If you created the temporary checkout above, keep it until both jobs finish. Return to the app and remove only that clean temporary checkout.
+
+```sh
+cd "$APP"
+if [ -n "${CHECKOUT:-}" ] && [ "$HARNESS" = "$CHECKOUT/harness" ]; then
+  git -C "$HARNESS" worktree remove "$HARNESS" && rmdir "$CHECKOUT"
+fi
+```
