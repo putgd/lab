@@ -3,7 +3,7 @@
 set -euo pipefail
 export LC_ALL=C.UTF-8 LANG=C.UTF-8
 if [[ -n $TARGET || -n $TEST_NAME ]]; then
-  [[ $VERIFY != contracts && $TARGET =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}$ &&
+  [[ ( $VERIFY == unit || $VERIFY == sanitizers ) && $TARGET =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}$ &&
      $TEST_NAME =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}$ ]] || exit 2
 fi
 case "$VERIFY" in
@@ -184,7 +184,7 @@ PYTHON
     check proton python3 "$runner" proton
     check evidence python3 "$runner" evidence
     exit "$failed" ;;
-  unit) preset=dev; scale=3 ;;
+  unit|stress) preset=dev; scale=3 ;;
   sanitizers) preset=clang-asan; scale=5 ;;
   *) exit 2 ;;
 esac
@@ -209,28 +209,109 @@ cmake --preset "$preset" -DPUTGD_TEST_TIMEOUT_SCALE="$scale" \
   -DPUTGD_AWS_SOURCE_DIR="$PWD/build/sdk/share/putgd-ci/aws-sdk-source-licenses" "${options[@]}"
 targets=()
 tests=()
+expected=()
 if [[ -n $TEST_NAME ]]; then
   targets=(--target "$TARGET")
   tests=(-R "^$TEST_NAME$")
+  expected=("$TEST_NAME")
+elif [[ $VERIFY == stress ]]; then
+  mapfile -t expected < "$(dirname "$0")/stress-tests.txt"
+  [[ ${#expected[@]} == 9 ]] || exit 2
+  pattern=$(IFS='|'; echo "${expected[*]}")
+  tests=(--repeat until-fail:10 -R "^($pattern)$")
 fi
 echo "== Building $preset ${TARGET:-all}"
 cmake --build --preset "$preset" --parallel 8 "${targets[@]}"
 tmp=$(mktemp -d /tmp/pgci.XXXXXX)
 python3 tools/ci/ctest_preflight.py --build "build/$preset" --tmp "$tmp" --user putgd-ci
 chown -R putgd-ci:putgd-ci "build/$preset" "$tmp"
-echo "== Running CTest $preset ${TEST_NAME:-preset selection}"
-runuser -u putgd-ci -- env TMPDIR="$tmp" PUTGD_TEST_TIME_SCALE="$scale" "${runtime[@]}" \
-  ctest --preset "$preset" --parallel 4 --no-tests=error --output-junit "$tmp/report.xml" --resource-spec-file "$PWD/tools/ci/ctest-resources.json" "${tests[@]}"
+run=(runuser -u putgd-ci -- env TMPDIR="$tmp" PUTGD_TEST_TIME_SCALE="$scale" "${runtime[@]}"
+     ctest --preset "$preset" --parallel 4 --no-tests=error --output-junit "$tmp/report.xml"
+     --resource-spec-file "$PWD/tools/ci/ctest-resources.json" "${tests[@]}")
+status=0
+if [[ $VERIFY == stress ]]; then
+  echo "== Running CTest $preset under CPU load: ${tests[*]}"
+  load=()
+  stop_load() {
+    local pid
+    for pid in "${load[@]}"; do
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    done
+  }
+  trap stop_load EXIT
+  for _ in {1..6}; do
+    (ulimit -t 3600; exec yes >/dev/null) &
+    load+=("$!")
+  done
+  "${run[@]}" &
+  runner=$!
+  trap 'kill "$runner" 2>/dev/null || true; exit 1' HUP INT TERM
+  # Even on failure CTest writes the names we need for the controller.
+  wait "$runner" || status=$?
+  if (( status )); then echo "== Stress: CTest failed"; fi
+  trap - HUP INT TERM
+  # A worker that exited early invalidates the run.
+  for pid in "${load[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "== Stress: load worker exited early"
+      if (( status == 0 )); then status=1; fi
+      break
+    fi
+  done
+  stop_load
+  trap - EXIT
+else
+  echo "== Running CTest $preset ${TEST_NAME:-preset selection}"
+  "${run[@]}"
+fi
 
-# A focused test can return CTest's skip code even when the command succeeds.
-python3 - "$tmp/report.xml" "$TEST_NAME" <<'PYTHON'
+# CTest can succeed even when requested tests were skipped or missing.
+python3 -I - "$tmp/report.xml" "$VERIFY" "$status" "${expected[@]}" <<'PYTHON'
 import sys
 from xml.etree import ElementTree
-cases = ElementTree.parse(sys.argv[1]).findall('.//testcase')
-if sys.argv[2] and [case.get('name') for case in cases] != [sys.argv[2]]:
-    raise SystemExit('CTest did not run precisely the requested test')
-ran = sum(case.find('skipped') is None and case.get('status') not in ('notrun', 'disabled') for case in cases)
+report, suite, status, *expected = sys.argv[1:]
+status = int(status)
+try:
+    cases = ElementTree.parse(report).findall('.//testcase')
+except (OSError, ValueError, LookupError, ElementTree.ParseError):
+    print('== Stress: missing or invalid CTest report' if suite == 'stress' else 'Invalid CTest report')
+    sys.exit(status or 1)
+
+
+def skipped(case):
+    return case.find('skipped') is not None or case.get('status') in ('notrun', 'disabled', 'skipped')
+
+
+names = [case.get('name', '') for case in cases]
+if suite == 'stress':
+    problems = set()
+    if set(names) - set(expected):
+        problems.add('unexpected CTest name')
+    for name in expected:
+        if name not in names:
+            problems.add('missing ' + name)
+        elif names.count(name) > 1:
+            problems.add('duplicate ' + name)
+    for case, name in zip(cases, names):
+        if name not in expected:
+            continue
+        if skipped(case):
+            problems.add('skipped ' + name)
+        if (case.find('failure') is not None or case.find('error') is not None
+                or case.get('status') in ('fail', 'failed', 'error')):
+            problems.add('failed ' + name)
+    for problem in sorted(problems):
+        print('== Stress: ' + problem)
+    if status or problems:
+        sys.exit(status or 1)
+
+if expected and sorted(names) != sorted(expected):
+    raise SystemExit(f'Expected CTest names {expected}, got {names}')
+ran = sum(not skipped(case) for case in cases)
 print(f'== {ran} tests ran, {len(cases) - ran} skipped')
+if expected and ran != len(expected):
+    raise SystemExit('CTest skipped a requested test')
 if not ran:
     raise SystemExit('No test ran')
 PYTHON

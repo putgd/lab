@@ -361,6 +361,7 @@ class Private(unittest.TestCase):
     def test_verify_rejects_partial_or_ambiguous_selection_before_sending_source(self):
         for args in (['unit', '--target', 'foo'], ['unit', '--test', 'foo'],
                      ['contracts', '--target', 'x', '--test', 'y'],
+                     ['stress', '--target', 'x', '--test', 'y'],
                      ['sanitizers', '--target', 'test_example', '--test', '.*']):
             with self.subTest(args=args), patch.object(sys, 'argv', ['lab', 'verify', *args]), \
                     patch.object(lab, 'Source') as source, patch.object(sys, 'stderr', io.StringIO()), \
@@ -377,7 +378,7 @@ class Private(unittest.TestCase):
             self.assertFalse(seen('== Ready'))
             self.assertFalse(seen('== Private build ready'))
             return False
-        for suite in ('unit', 'contracts', 'sanitizers'):
+        for suite in ('unit', 'contracts', 'sanitizers', 'stress'):
             args = argparse.Namespace(suite=suite, target='', test='')
             with patch.object(lab, 'build_image', return_value='image') as image, \
                     patch.object(lab, 'start') as start, patch.object(lab, 'pod', return_value='test'), \
