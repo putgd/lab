@@ -138,6 +138,33 @@ class Matrix(unittest.TestCase):
         self.assertEqual(nixos['batch_error'], 'worker.error')
         self.assertFalse(nixos['failed'])
 
+    def test_specific_driver_codes_do_not_copy_window_or_control_text(self):
+        cases = {
+            'geometry.no-window': 'geometry: RuntimeError: live window match is missing or ambiguous (0 matches)',
+            'geometry.ambiguous': 'live window match is missing or ambiguous (2 matches)',
+            'geometry.popup': 'owned live control has no desktop placement: compositor popup window for pid 100',
+            'geometry.witness': 'clear_screen: no compositor window witness configured',
+            'geometry.unplaced': 'Wayland window cannot be placed on the desktop',
+            'geometry.wait': 'No unambiguous live geometry after waiting for historyConfirmAction',
+            'input.obscured': "input target 'region' is obscured by an unnamed window",
+            'input.unverified': "input target 'history' could not be verified on screen",
+            'control.tray': 'Desktop tray icon selector is missing',
+            'control.clipped': 'owned live control is clipped by ancestor',
+            'control.missing': 'owned live control is missing, hidden, disabled or ambiguous (0 matches)',
+            'control.ambiguous': 'owned live control is missing, hidden, disabled or ambiguous (3 matches)',
+            'guest.held-keys': 'physical held keys require input-agent scoped cleanup',
+            'guest.file-dialog': 'a stand-in file dialog needs a disposable guest',
+            'resident.start': 'isolated resident did not answer capabilities'
+        }
+        for text in ('Desktop tray icon selector is ambiguous', 'Profile has no owned desktop tray icon selector'):
+            self.assertEqual(matrix.reason_code(text), 'control.tray')
+        self.assertEqual(matrix.reason_code('Wayland window cannot be placed: compositor popup window for pid 1'),
+                         'geometry.popup')
+        self.assertEqual(matrix.reason_code('owned live control has no desktop placement: private'), 'geometry.unplaced')
+        for code, text in cases.items():
+            with self.subTest(code=code):
+                self.assertEqual(matrix.reason_code(text + ': private example window title'), code)
+
     def check(self, names):
         row = ('mint', 'ubuntu24.04', names)
         return matrix.check(self.lab, self.putgd, None, self.version, row, time.monotonic() + 600)

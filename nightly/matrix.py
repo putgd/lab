@@ -30,11 +30,27 @@ LOCK = 'e2e-matrix-controller'
 # Hints only. The suite's reason, the auditor's assertion and the lab's log
 # tail can all contain desktop text. Never return a match or an input field.
 REASONS = (
+    ('guest.held-keys', ('physical held keys require input-agent scoped cleanup',)),
     ('cleanup', ('cleanup',)),
     ('build', ('not the published build', 'clean build was not verified')),
     ('receipt', ('without a receipt', 'receipt missing or invalid', 'no assertion receipt')),
     ('evidence', ('before its evidence was checked', 'no evidence')),
     ('shell', ('shell crashed', 'graphics chip was reset')),
+    # Specific, reviewed signatures precede the broad window and control buckets.
+    ('guest.file-dialog', ('a stand-in file dialog needs a disposable guest',)),
+    ('geometry.witness', ('no compositor window witness',)),
+    ('geometry.popup', ('compositor popup window for pid',)),
+    ('geometry.unplaced', ('wayland window cannot be placed', 'owned live control has no desktop placement')),
+    ('geometry.no-window', ('live window match is missing or ambiguous (0 matches)',)),
+    ('geometry.ambiguous', ('live window match is missing or ambiguous (',)),
+    ('geometry.wait', ('no unambiguous live geometry after waiting',)),
+    ('input.obscured', ('is obscured by',)),
+    ('input.unverified', ('could not be verified on screen',)),
+    ('control.tray', ('desktop tray icon selector',)),
+    ('control.clipped', ('owned live control is clipped',)),
+    ('control.missing', ('owned live control is missing, hidden, disabled or ambiguous (0 matches)',)),
+    ('control.ambiguous', ('owned live control is missing, hidden, disabled or ambiguous (',)),
+    ('resident.start', ('isolated resident did not answer capabilities',)),
     ('input', ('obscured', 'no focused window', 'input target')),
     ('window', ('window', 'compositor witness')),
     ('control', ('accessibility', 'at-spi', 'control', 'selector')),

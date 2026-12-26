@@ -1,0 +1,250 @@
+"""Offline published desktop exports. Only the fake sender opens a pipe."""
+import hashlib
+from importlib.machinery import SourceFileLoader
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+loader = SourceFileLoader('lab', str(Path(__file__).resolve().parents[1] / 'lab'))
+lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
+loader.exec_module(lab)
+
+# Stand in for kubectl exec. Record each requested offset before doing anything that could block.
+SENDER = '''
+from pathlib import Path
+import sys, time
+root = Path(__file__).parent
+offset = int(sys.argv[-1].split('--export ')[1])
+trace = root / 'trace'
+with trace.open('a') as log:
+    print(offset, file=log)
+step = (root / 'actions').read_text().split()[len(trace.read_text().split()) - 1]
+data = (root / 'bytes').read_bytes()[offset:]
+if step == 'noisy':
+    sys.stderr.buffer.write(b'x' * 1024**2)
+if step == 'hang':
+    time.sleep(20)
+if step == 'short-hang':
+    import os
+    sys.stdout.buffer.write(data[:13])
+    sys.stdout.buffer.flush()
+    os.close(1)
+    time.sleep(20)
+if step.isdigit():
+    sys.stdout.buffer.write(data[:int(step)])
+    sys.exit(1 if offset else 0)
+sys.stdout.buffer.write(data)
+if step == 'wait':
+    sys.stdout.buffer.flush()
+    import os
+    os.close(1)
+    time.sleep(20)
+sys.exit(int(step == 'error'))
+'''
+
+
+class Published(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.logs = self.root / 'logs'
+        self.logs.mkdir()
+        self.run_dir = self.root / 'runs/one'
+        self.run_dir.mkdir(parents=True)
+        self.harness = SimpleNamespace(commit='a' * 40, bundle=b'harness')
+        self.row = dict(recipe='example.capture', result='passed', reason='ok', seconds=4)
+        self.plan = dict(tag='v1.2.3-nightly', desktop='mint-cinnamon-x11', package='deb',
+                         host='container', mode='container', recipes=[dict(name=self.row['recipe'])], red=False)
+        self.attempt = dict(self.row, source=dict(commit=self.harness.commit, changed=[]))
+        self.trace = self.root / 'trace'
+        self.sender = self.root / 'sender.py'
+        self.sender.write_text(SENDER)
+        self.enterContext(patch.object(lab, 'KUBECTL', [sys.executable, str(self.sender)]))
+        self.enterContext(patch.object(lab, 'LOGS', self.logs))
+        self.enterContext(patch.object(lab.time, 'sleep'))  # skip retry backoff, never the sender's sleep
+        self.start = self.enterContext(patch.object(lab, 'start'))
+        self.enterContext(patch.object(lab, 'pod', return_value='one-pod'))
+        self.remove = self.enterContext(patch.object(lab, 'remove'))
+        self.run = self.enterContext(patch.object(lab, 'run'))
+        self.enterContext(patch.object(lab, 'follow', side_effect=self.logs_for_job))
+        self.duplicate = False
+        self.data = os.urandom(192 * 1024)
+        (self.run_dir / 'picture').write_bytes(self.data)
+        self.prepare()
+
+    def export(self, offset=0):
+        return subprocess.check_output([sys.executable, '-I', lab.LAB / 'tests/checks.py', '--export', str(offset)],
+                                       cwd=self.run_dir.parent)
+
+    def prepare(self):
+        (self.run_dir / 'run.json').write_text(json.dumps(self.plan))
+        (self.run_dir / 'results.json').write_text(json.dumps(dict(results=[self.attempt])))
+        self.payload(self.export())
+
+    def payload(self, data):
+        (self.root / 'bytes').write_bytes(data)
+        self.reply = dict(size=len(data), sha256=hashlib.sha256(data).hexdigest(), results=[self.row.copy()])
+
+    def logs_for_job(self, name, log, step):
+        log.write_text('desktop\n')
+        settings = self.start.call_args.args[2]['settings']
+        self.assertGreater(settings['collectionSeconds'], lab.EXPORT_SECONDS + lab.ACK_SECONDS * lab.ACK_TRIES)
+        line = 'RESULTS ' + settings['resultsId'] + ' ' + json.dumps(self.reply)
+        step('RESULTS []')
+        step('suite: ' + line)
+        self.assertFalse(self.trace.exists())
+        step(line)
+        self.assertFalse(list(self.logs.rglob('run.json')))
+        if self.duplicate:
+            step(line)
+        return self.row['result'] == 'passed'
+
+    def collect(self, actions):
+        (self.root / 'actions').write_text(actions)
+        self.trace.unlink(missing_ok=True)
+        return lab.checks(self.harness, 'mint', '1.2.3-nightly', 'example.*', 'ubuntu24.04', '', 60)
+
+    def acks(self):
+        return [call for call in self.run.call_args_list if call.args[-1] == 'touch ~/results-taken']
+
+    def test_resume_exact_bytes_after_clean_and_failed_short_writes(self):
+        self.assertGreater(lab.EXPORT_SECONDS, 300)
+        self.assertEqual(self.export(32001), (self.root / 'bytes').read_bytes()[32001:])
+        result, = self.collect('1 32000 noisy')
+        self.assertEqual(self.trace.read_text().split(), ['0', '1', '32001'])
+        folder = Path(result.pop('folder'))
+        self.assertEqual(result, self.row)
+        self.assertEqual(folder.parent, self.logs)
+        self.assertEqual((folder / 'one/picture').read_bytes(), self.data)
+        self.assertEqual(json.loads((folder / 'one/results.json').read_text()), dict(results=[self.attempt]))
+        self.start.assert_called_once()
+        self.remove.assert_called_once_with(self.start.call_args.args[0])
+        ack, = self.acks()
+        self.assertEqual(ack.kwargs['timeout'], lab.ACK_SECONDS)
+
+    def test_stalled_stdout_and_final_wait_are_bounded(self):
+        start = time.monotonic()
+        with patch.object(lab, 'EXPORT_IDLE', 0.4):
+            self.collect('hang wait ok')
+        self.assertEqual(self.trace.read_text().split(), ['0', '0', str(self.reply['size'])])
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_short_eof_reconnects_without_waiting_for_sender_exit(self):
+        start = time.monotonic()
+        with patch.object(lab, 'EXPORT_IDLE', 10):
+            self.collect('short-hang ok')
+        self.assertEqual(self.trace.read_text().split(), ['0', '13'])
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_unfinished_public_suite_keeps_its_error_without_announcing_a_transfer(self):
+        # Exercise the guest after the suite exits, without booting a desktop.
+        source = (lab.LAB / 'tests/checks.py').read_text()
+        finish = source[source.index('runs = list('):]
+        for results in (None, [], [self.attempt]):
+            with self.subTest(results=results):
+                self.plan['recipes'] = [dict(name=self.row['recipe']), dict(name='example.other')]
+                self.prepare()
+                result = self.run_dir / 'results.json'
+                if results is None:
+                    result.unlink()
+                else:
+                    result.write_text(json.dumps(dict(results=results)))
+                with self.assertRaises(SystemExit) as error:
+                    exec(finish, dict(SUITE=self.root, private=False, json=json, sys=sys))
+                self.assertEqual(error.exception.code, 1)
+
+    def test_retry_ack_without_repeating_the_export(self):
+        self.run.side_effect = [None, lab.Failed('disconnected'), subprocess.TimeoutExpired('touch', 20), None]
+        self.collect('ok')
+        self.assertEqual(self.trace.read_text().split(), ['0'])
+        self.assertEqual(len(self.acks()), 3)
+        self.start.assert_called_once()
+
+    def test_unconfirmed_ack_never_promotes(self):
+        self.run.side_effect = [None] + [lab.Failed('disconnected')] * 3
+        with self.assertRaisesRegex(lab.Failed, 'copying results from mint failed: Could not acknowledge'):
+            self.collect('ok')
+        self.assertEqual(len(self.acks()), 3)
+        self.assertEqual(list(self.logs.rglob('*.json')), [])
+        self.remove.assert_called_once()
+
+    def test_wall_clock_deadline_is_shared(self):
+        start = time.monotonic()
+        with patch.object(lab, 'EXPORT_SECONDS', 0.4), self.assertRaisesRegex(lab.Failed, 'timed out'):
+            self.collect('hang hang hang')
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(self.trace.read_text().split(), ['0'])
+        self.assertEqual(self.acks(), [])
+
+    def rejected(self, actions='ok'):
+        with self.assertRaises(lab.Failed):
+            self.collect(actions)
+        self.assertEqual(list(self.logs.rglob('*.json')), [])
+        self.assertEqual(list(self.root.glob('.collect-*')), [])
+        self.assertEqual(self.acks(), [])
+
+    def test_never_promote_or_ack_incomplete_or_unverified_bytes(self):
+        self.rejected('120000 5 5')
+        self.assertEqual(self.trace.read_text().split(), ['0', '120000', '120005'])
+        self.rejected('error error error')
+        self.reply['sha256'] = '0' * 64
+        self.rejected()
+        archive = self.export()
+        for bad in (archive[:-1], archive + b'foreign'):
+            self.payload(bad)
+            self.rejected()
+        self.payload(archive)
+        self.reply['size'] -= 1
+        self.rejected()
+
+    def test_invalid_manifests_and_unsafe_archives(self):
+        for change in (dict(size=True), dict(size=lab.RESULT_BYTES + 1), dict(sha256='x' * 64),
+                       dict(results=[dict(self.row, seconds=True)]), dict(results=[self.row, self.row])):
+            with patch.dict(self.reply, change):
+                self.rejected()
+                self.assertFalse(self.trace.exists())
+        (self.run_dir / 'link').symlink_to('../outside')
+        self.prepare()
+        self.rejected()
+
+    def test_no_extra_receipts_in_the_exporters_search_tree(self):
+        nested = self.run_dir / 'recipes/another'
+        nested.mkdir(parents=True)
+        for name in ('run.json', 'results.json'):
+            (nested / name).write_bytes((self.run_dir / name).read_bytes())
+        self.prepare()
+        self.rejected()
+
+    def test_bind_summary_to_exact_plan_attempts_and_harness(self):
+        self.reply['results'][0]['reason'] = 'different'
+        self.rejected()
+        for change in (dict(tag='vother'), dict(package='rpm'), dict(desktop='other'), dict(red=0),
+                       dict(privateSource={}), dict(recipes=[dict(name='example.other')])):
+            with patch.dict(self.plan, change):
+                self.prepare()
+                self.rejected()
+        self.attempt['source']['commit'] = 'b' * 40
+        self.prepare()
+        self.rejected()
+
+    def test_duplicate_message_never_promotes(self):
+        self.duplicate = True
+        with self.assertRaisesRegex(lab.Failed, 'Duplicate'):
+            self.collect('ok')
+        self.assertEqual(self.trace.read_text().split(), ['0'])
+        self.assertEqual(len(self.acks()), 1)
+        self.assertEqual(list(self.logs.rglob('*.json')), [])
+
+    def test_complete_failures_keep_their_evidence(self):
+        self.row['result'] = self.attempt['result'] = 'failed'
+        self.prepare()
+        result, = self.collect('ok')
+        self.assertEqual(result['result'], 'failed')
+        self.assertTrue((Path(result['folder']) / 'one/run.json').is_file())
