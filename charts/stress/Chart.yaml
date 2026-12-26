@@ -1,0 +1,4 @@
+apiVersion: v2
+name: stress
+description: Offline contention checks for capture, local IPC, settings and history
+version: 0.1.0

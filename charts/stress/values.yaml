@@ -1,0 +1,4 @@
+# Setting this permits a manual copy only. Scheduling stays suspended.
+enabled: false
+digest: ""    # sha256 digest of the reviewed private test image
+revision: ""  # matching full desktop commit

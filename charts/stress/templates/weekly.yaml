@@ -1,0 +1,63 @@
+{{- if not (kindIs "bool" .Values.enabled) }}
+{{- fail "enabled must be a boolean" }}
+{{- end }}
+{{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" .Values.digest)) (not (regexMatch "^[0-9a-f]{40}$" .Values.revision)) }}
+{{- fail "A pinned test image and desktop revision are required" }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: weekly-stress
+  labels: { pod-security.kubernetes.io/enforce: restricted }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: offline, namespace: weekly-stress }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: ipc-stress, namespace: weekly-stress }
+spec:
+  suspend: true
+  schedule: "0 3 * * 3"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      ttlSecondsAfterFinished: 3600
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: stress
+              image: localhost:30500/dev/weekly-stress@{{ .Values.digest }}
+              command: ["python3", "-IB", "/stress/runner.py"]
+              args: [{{ ternary "--run" "--disabled" .Values.enabled | quote }}, {{ .Values.revision | quote }}]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: "1", memory: 1Gi, ephemeral-storage: 64Mi }
+                limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 64Mi }
+              volumeMounts:
+                - { name: scratch, mountPath: /tmp }
+          volumes:
+            - name: scratch
+              emptyDir: { medium: Memory, sizeLimit: 64Mi }
