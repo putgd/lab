@@ -1,4 +1,4 @@
-# Inert until the publisher has a dedicated node, the existing state, and its nightly credentials.
+# Live publisher on lab72. Pause the schedule before restoring the repository or changing writers.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -24,7 +24,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata: {name: publish-packages, namespace: package-signer}
 spec:
-  suspend: true
+  suspend: false
   schedule: "*/10 * * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
@@ -37,9 +37,9 @@ spec:
       activeDeadlineSeconds: 7200
       template:
         spec:
-          nodeSelector: {lab.put.gd/signer: dedicated}
+          nodeSelector: {kubernetes.io/hostname: lab72}
           tolerations:
-          - {key: lab.put.gd/signer, operator: Equal, value: dedicated, effect: NoSchedule}
+          - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
           restartPolicy: Never
           automountServiceAccountToken: false
           enableServiceLinks: false
@@ -51,6 +51,36 @@ spec:
             fsGroup: 1000
             fsGroupChangePolicy: OnRootMismatch
             seccompProfile: {type: RuntimeDefault}
+          initContainers:
+          - name: retrieve
+            image: localhost:30500/signer@sha256:6c01ff82d71a478a600c5333bb8e1a2503f49e0bcb48e9e428617173ca0e1358
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: {drop: [ALL]}
+            volumeMounts:
+            - {name: access, mountPath: /access, readOnly: true}
+            - {name: credentials, mountPath: /input}
+            command: [python3, -I, -B, -c]
+            args:
+            - |
+              import base64, boto3, json, os
+              from pathlib import Path
+              os.umask(0o077)
+              try:
+                  sm = boto3.client('secretsmanager', region_name='us-east-2',
+                                    aws_access_key_id=Path('/access/id').read_text(),
+                                    aws_secret_access_key=Path('/access/secret').read_text())
+                  bundle = json.loads(sm.get_secret_value(SecretId='putgd-lab/nightly-package-signer',
+                                                          VersionStage='AWSCURRENT')['SecretBinary'])
+                  files = {'nightly.gpg', 'nightly.key', 'signer.json', 'aws-config', 'aws-credentials'}
+                  if set(bundle) != files:
+                      raise ValueError()
+                  for name in files:
+                      with (Path('/input') / name).open('xb') as stream:
+                          stream.write(base64.b64decode(bundle[name], validate=True))
+              except Exception as error:
+                  raise SystemExit('Signer input unavailable: ' + type(error).__name__) from None
           containers:
           - name: publisher
             image: localhost:30500/signer@sha256:6c01ff82d71a478a600c5333bb8e1a2503f49e0bcb48e9e428617173ca0e1358
@@ -74,6 +104,8 @@ spec:
               actual=$(gpg --batch --with-colons --list-secret-keys 2>/dev/null |
                 awk -F: '$1=="sec"{primary=1} $1=="fpr" && primary{print $10;primary=0}')
               test -n "$public" && test "$public" = "$actual"
+              minisign -R -s /input/nightly.key -p "$HOME/nightly.pub" </dev/null >/dev/null 2>&1
+              test "$(sed -n '2p' "$HOME/nightly.pub")" = "$(sed -n '2p' packaging/linux/repo/keys/putgd-nightly.minisign.pub)"
               python3 -I - <<'PY'
               import json, pathlib
               settings = json.loads(pathlib.Path('/input/signer.json').read_text())
@@ -90,7 +122,7 @@ spec:
             - {name: AWS_EC2_METADATA_DISABLED, value: "true"}
             resources:
               requests: {cpu: "1", memory: 1Gi}
-              limits: {cpu: "4", memory: 6Gi}
+              limits: {cpu: "2", memory: 5Gi}
             securityContext:
               allowPrivilegeEscalation: false
               readOnlyRootFilesystem: true
@@ -105,15 +137,11 @@ spec:
           - name: state
             persistentVolumeClaim: {claimName: repository-state}
           - name: credentials
+            emptyDir: {medium: Memory, sizeLimit: 1Mi}
+          - name: access
             secret:
-              secretName: nightly-signing
+              secretName: signer-reader
               defaultMode: 288
-              items:
-              - {key: nightly.gpg, path: nightly.gpg}
-              - {key: nightly.key, path: nightly.key}
-              - {key: signer.json, path: signer.json}
-              - {key: aws-config, path: aws-config}
-              - {key: aws-credentials, path: aws-credentials}
           - name: home
             emptyDir: {medium: Memory, sizeLimit: 128Mi}
           - name: temporary
