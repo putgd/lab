@@ -148,6 +148,26 @@ class InventoryAdmission(unittest.TestCase):
             return doc['results'][0]
         return doc
 
+    def test_candidate_preparation_rechecks_the_reference_requirement_before_selecting_a_builder(self):
+        args = options('--inventory-only', '--trusted-compiler', desktop='mint', recipe='editor.mouse_pan')
+        desktop = lab.CONFIG['desktops'][args.desktop]
+        source = SimpleNamespace(base=self.snapshot['head'], commit=COMMIT, identity=self.snapshot)
+        report = dict(package=desktop['package'], nightlyTip=source.base, baseline=source.base)
+        self.compiler.pod = None
+        row = dict(id=args.recipe, category='local', requiresReference=False)
+        self.run.return_value = json.dumps(dict(recipes=[row])).encode()
+        self.assertEqual(lab.private_recipes(self.harness, desktop['checks'], args.recipe, self.snapshot,
+                                             inventory_only=True), args.recipe)
+        with patch.object(lab, 'Source', return_value=source), patch.object(lab, 'trusted_selection') as select:
+            for flag in (True, None, 0, 'false'):
+                with self.subTest(flag=flag):
+                    row['requiresReference'] = flag
+                    self.run.return_value = json.dumps(dict(recipes=[row])).encode()
+                    with self.assertRaisesRegex(lab.Failed, 'without --inventory-only'):
+                        self.compiler.prepare(self.harness, args, report, self.root, {})
+            select.assert_not_called()
+            self.start.assert_not_called()
+
     def test_required_picture_stops_before_either_build_or_desktop(self):
         args = options('--inventory-only', '--trusted-compiler', desktop='mint', recipe='editor.mouse_pan')
         desktop = lab.CONFIG['desktops'][args.desktop]
