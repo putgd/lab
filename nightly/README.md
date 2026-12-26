@@ -25,8 +25,18 @@ canary issues. Keep all six old d69 timers off. Only the cluster uses the active
 Follow the details link in [the desktop report](https://github.com/putgd/put.gd-desktop/issues/1003).
 Each new release gets one add-only Markdown record. The name uses the release date and version.
 The record gives the time, build and driver commits, verdicts, retry outcomes and known provider
-failure categories. Raw logs, session data, browser links, screenshots and arbitrary error messages
-stay out of the public record.
+failure categories. Raw logs, session data, browser links and arbitrary error messages stay private.
+
+Every new nightly automatically includes up to three [desktop screenshots](https://github.com/putgd/put.gd-evidence/blob/6560ac43984e88d5ba5d9c87dd25c8be7f4cc67e/records/2026-12-26-nightly-screenshots-26.1225.11794/README.md).
+Each caption names the desktop session and check. The release version seeds a shuffle so the mix
+changes between releases and stays the same on retry. The controller selects different checks and
+desktops from passing local runs with synthetic data. It can show the editor, the recording preview,
+the tray menu or the text recognition fixture. Live destinations and failed attempts are excluded.
+
+The controller verifies the build, receipt and frame hashes, then crops the selected surface.
+It skips unknown layouts and missing or unverified frames. A record can have fewer than three
+screenshots when too few qualify. Each WebP preview is at most 960 × 600 and 64 KiB. The full
+desktop image stays out of the public record.
 
 - [Old desktop history](https://github.com/putgd/put.gd-evidence/blob/d486f7794e25dbf427b0a5f3a6e1350c7528cde0/records/2026-12-25-nightly-history/README.md)
   covers 63 completed runs and 16 Imgur checks.
@@ -44,9 +54,10 @@ The old controller's recovery indexes, holds, original failure evidence and stab
 The frame recovery index names matching files inside the original verified attachment bundles. Keep
 those bundles with the index.
 
-Before publishing, the controller saves a sanitized `/results/cluster/pending.json`. It checks the file
-on GitHub byte for byte at the published commit, updates the issue, reads the issue back and only then
-removes the pending file. On error, inspect the job and check the pending release and repository path.
+Before publishing, the controller saves the summary and selected previews in
+`/results/cluster/pending.json`. It reads back the Markdown and checks the Git blob ID of each
+preview at the same commit, updates the issue, reads the issue back and only then removes the
+pending file. On error, inspect the job and check the pending release and repository path.
 After fixing access or connectivity, let the next job retry or run one unmodified copy of the CronJob.
 It handles pending work first and can start live tests of a newer release. Avoid concurrent jobs.
 A different record at the same path stops publication. Investigate the source and existing commit before
