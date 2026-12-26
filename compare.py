@@ -25,13 +25,14 @@ lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loa
 loader.exec_module(lab)
 
 FRAME = re.compile(r'([0-9]{2,6})-([a-zA-Z0-9_.-]{1,80})\.png')
+NATIVE = {'DEB': 'deb', 'RPM': 'rpm'}
 SIDES = ('before', 'after')
 
 
 def options(argv):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     desktops = {d: c for d, c in lab.CONFIG['desktops'].items()
-                if c.get('checks') and c['package'] in lab.CONFIG['packages']}
+                if c.get('checks') and lab.CONFIG['packages'].get(c['package'], {}).get('format') in NATIVE}
     p.add_argument('--source', required=True, type=Path)
     p.add_argument('--desktop', required=True, choices=desktops)
     p.add_argument('--recipe', required=True, help='one exact local recipe ID')
@@ -93,15 +94,17 @@ def frames(harness, args, report, side, directory, rows):
     plan = read(run / 'run.json')
     done, = read(run / 'results.json')['results']
     record.update(plan=str((run / 'run.json').relative_to(directory.parent)),
-                  results=str((run / 'results.json').relative_to(directory.parent)),
-                  receipt=str((out / 'receipt.json').relative_to(directory.parent)))
+                  results=str((run / 'results.json').relative_to(directory.parent)))
     # lab itself checks successful jobs. Require the same binding on failures too.
     lab.check_private_receipt(folder, settings, rows)
+    native = NATIVE[lab.CONFIG['packages'][report['package']]['format']]
     if (done.get('evidence') != args.recipe or done.get('red') or done.get('older')
-            or plan['package'] != lab.CONFIG['packages'][report['package']]['format'].lower()):
+            or plan['package'] != native or plan['asset'] != f"{report['package']}-x86_64.{native}"):
         raise lab.Failed('Unexpected driver attempt.')
     pinned(harness.commit)
     receipt = read(out / 'receipt.json')
+    terminal = read(out / 'terminal.json')
+    read(out / 'coverage.json')
     # Use the pinned driver's terminal audit, including scan and receipt digests.
     try:
         lab.run(sys.executable, '-B', '-c',
@@ -115,6 +118,12 @@ def frames(harness, args, report, side, directory, rows):
     if (observed['gitCommit'] != source['commit'] or observed['dirty'] is not False or env.get('red_run')
             or any(item.get(k) != v for item in [env, *receipt['interactions']] for k, v in identity.items())):
         raise lab.Failed('Driver identity mismatch.')
+    if not receipt['interactions']:
+        raise lab.Failed('Empty driver receipt.')
+    if done['result'] == 'passed' and (
+            terminal['exit_code'] != 0 or env.get('blocked') or env.get('cleanup_errors')
+            or any(entry.get('functional') != 'passed' for entry in receipt['interactions'])):
+        raise lab.Failed('The driver did not confirm the reported pass.')
     masks = read(out / 'frame-masks.json')['frames']
     found = {}
     for entry in receipt['interactions']:
@@ -135,7 +144,12 @@ def frames(harness, args, report, side, directory, rows):
             value = (label, path, info['sha256'])
             if found.setdefault(name, value) != value:
                 raise lab.Failed('Ambiguous frame.')
+    record['receipt'] = str((out / 'receipt.json').relative_to(directory.parent))
     return found
+
+
+class NoMatch(lab.Failed):
+    pass
 
 
 def pair(root, report, candidates, requested):
@@ -145,22 +159,29 @@ def pair(root, report, candidates, requested):
         actions = [name for name in common if before[name][0] not in ('before', 'after')]
         requested = min(actions, key=lambda name: (int(FRAME.fullmatch(name)[1]), name), default=None)
     if requested not in common:
-        raise lab.Failed('No matching audited action. Use --frame to choose an exact shared filename.')
+        raise NoMatch('No matching audited action. Use --frame to choose an exact shared filename.')
     # Verify both byte copies before exposing either. Never change the original receipts.
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         for side, choices in zip(SIDES, candidates):
             _, path, digest = choices[requested]
-            if path.resolve() != path or not path.is_file() or not path.stat().st_size:
-                raise lab.Failed('Unsafe or missing frame.')
-            checksum = hashlib.sha256()
-            with path.open('rb') as source, (Path(tmp) / side).open('xb') as dest:
-                if source.peek(8)[:8] != b'\x89PNG\r\n\x1a\n':
-                    raise lab.Failed('Expected PNG evidence.')
-                while chunk := source.read(65536):
-                    checksum.update(chunk)
-                    dest.write(chunk)
-            if checksum.hexdigest() != digest:
-                raise lab.Failed('Frame hash mismatch.')
+            try:
+                if path.resolve() != path or not path.is_file() or not 0 < path.stat().st_size <= 64 * 1024**2:
+                    raise lab.Failed('Unsafe or missing frame.')
+                checksum = hashlib.sha256()
+                with path.open('rb') as source, (Path(tmp) / side).open('xb') as dest:
+                    header = source.read(8)
+                    if header != b'\x89PNG\r\n\x1a\n':
+                        raise lab.Failed('Expected PNG evidence.')
+                    checksum.update(header)
+                    dest.write(header)
+                    while chunk := source.read(65536):
+                        checksum.update(chunk)
+                        dest.write(chunk)
+                if checksum.hexdigest() != digest:
+                    raise lab.Failed('Frame hash mismatch.')
+            except (OSError, lab.Failed):
+                report[side]['result'] = 'error'
+                raise
         for side, choices in zip(SIDES, candidates):
             _, path, digest = choices[requested]
             picture = root / (side + '.png')
@@ -197,20 +218,20 @@ def compare(args, root):
         try:
             pinned(harness.commit)
             rows = check(harness, args, package, commit, root / side)
-            record['result'] = rows[0]['result'] if len(rows) == 1 else 'couldnt-run'
-            if not rows:
-                raise lab.Failed('Check returned no results.')
+            if len(rows) != 1:
+                raise lab.Failed('Expected one check result.')
+            record['reported'] = rows[0]['result']
             choices = frames(harness, args, report, side, root / side, rows)
+            record['result'] = record['reported']
         except (lab.Failed, OSError, ValueError, LookupError, TypeError, AttributeError,
                 RecursionError, tarfile.TarError) as error:
-            if record['result'] == 'running':
-                record['result'] = 'error'
-                if not (root / side).exists():
-                    record['problem'] = 'Could not confirm the clean pinned harness.'
-                else:
-                    record['problem'] = f'Check error ({type(error).__name__}). See {side}/.'
+            record['result'] = 'error'
+            if isinstance(error, lab.Failed):
+                record['problem'] = str(error)
+            elif 'reported' in record:
+                record['problem'] = 'Missing or malformed evidence.'
             else:
-                record['problem'] = str(error) if isinstance(error, lab.Failed) else 'Missing or malformed evidence.'
+                record['problem'] = f'Could not start or collect the check ({type(error).__name__}).'
             choices = {}
         candidates.append(choices)
         save()
@@ -219,10 +240,12 @@ def compare(args, root):
         pair(root, report, candidates, args.frame)
         print(f"Matched {report['frame']} in {root}/before.png and {root}/after.png")
     except (lab.Failed, OSError) as error:
+        if not isinstance(error, NoMatch):
+            report['integrity_error'] = True
         report['problem'] = str(error)
         print(error, file=sys.stderr)
     save()
-    if any(report[side]['result'] == 'error' for side in SIDES):
+    if report.get('integrity_error') or any(report[side]['result'] == 'error' for side in SIDES):
         return 2
     if any(report[side]['result'] != 'passed' for side in SIDES):
         return 1

@@ -52,6 +52,7 @@ class Pictures(unittest.TestCase):
         self.calls = []
         self.change = lambda out: None
         self.result = 'passed'
+        self.desktop_id = 'kubuntu'
 
     def commit(self, repo):
         lab.git('add', '.', cwd=repo)
@@ -60,7 +61,7 @@ class Pictures(unittest.TestCase):
 
     def desktop(self, harness, desktop, version, recipe, package, node, minutes, red, *, archive, identity):
         self.assertEqual((harness.commit, desktop, version, recipe, package, node, red, archive),
-                         (self.pin, 'kubuntu', None, RECIPE, 'ubuntu26.04', 'lab71', False, self.base / 'package'))
+                         (self.pin, self.desktop_id, None, RECIPE, lab.CONFIG['desktops'][self.desktop_id]['package'], 'lab71', False, self.base / 'package'))
         self.calls.append((lab.RUN, lab.LOGS, identity['kind']))
         folder = lab.LOGS / 'fresh'
         run = folder / 'runs/only'
@@ -68,8 +69,9 @@ class Pictures(unittest.TestCase):
         source = dict(identity, harness=harness.commit, package=package)
         profile = lab.CONFIG['desktops'][desktop]['checks']
         write(folder / 'source.json', dict(privateSource=source, recipes=recipe, profile=profile, red=False))
+        native = lab.CONFIG['packages'][package]['format'].lower()
         write(run / 'run.json', dict(privateSource=source, recipes=[dict(name=recipe)], desktop=profile, red=False,
-                                     package='deb', commit=identity['commit'], tag='private-' + identity['commit']))
+                                     package=native, asset=f'{package}-x86_64.{native}', commit=identity['commit'], tag='private-' + identity['commit']))
         result = self.result if identity['kind'] == 'worktree' else 'passed'
         row = dict(result=result, recipe=recipe, seconds=1, reason='synthetic')
         write(run / 'results.json', dict(results=[dict(row, evidence=recipe, source=dict(commit=self.pin, changed=[]))]))
@@ -82,12 +84,12 @@ class Pictures(unittest.TestCase):
             (out / name).write_bytes(data)
             masks[name] = dict(sha256=hashlib.sha256(data).hexdigest(), visible_pixels=True)
         write(out / 'frame-masks.json', dict(frames=masks))
-        fields = dict(build=identity['commit'], desktop=profile, package='deb', host='container', destination='local')
+        fields = dict(build=identity['commit'], desktop=profile, package=native, host='container', destination='local')
         observed = dict(gitCommit=identity['commit'], dirty=False)
         export = dict(published=True, scanned_before_copy=True, copy_scan_passed=True)
         write(out / 'receipt.json', dict(environment=dict(fields, observed_build=observed, coverage_export=export),
                                          secret_scan=dict(passed=True),
-                                         interactions=[dict(fields, recipe=recipe, frames=frames)]))
+                                         interactions=[dict(fields, recipe=recipe, frames=frames, functional=result)]))
         write(out / 'coverage.json', {})
         files = {name: hashlib.sha256((out / name).read_bytes()).hexdigest()
                  for name in ('coverage.json', 'receipt.json')}
@@ -98,7 +100,7 @@ class Pictures(unittest.TestCase):
         return [dict(row, folder=str(folder))]
 
     def compare(self, expected, *extra):
-        args = compare.options(['--source', str(self.app), '--desktop', 'kubuntu', '--recipe', RECIPE, *extra])
+        args = compare.options(['--source', str(self.app), '--desktop', self.desktop_id, '--recipe', RECIPE, *extra])
         root = Path(tempfile.mkdtemp(dir=self.base))
         self.assertEqual(compare.compare(args, root), expected)
         return root, json.loads((root / 'manifest.json').read_text())
@@ -152,13 +154,46 @@ class Pictures(unittest.TestCase):
             with self.subTest(change=change):
                 self.change = change
                 root, report = self.compare(2)
+                self.assertEqual(report['after']['result'], 'error')
                 self.assertNotIn('frame', report)
                 self.assertFalse((root / 'before.png').exists())
+
+    def test_receipt_must_confirm_a_pass(self):
+        for name, key, value in [('terminal.json', 'exit_code', 1), ('receipt.json', 'interactions', []),
+                                 ('receipt.json', 'functional', 'blocked')]:
+            def change(out):
+                target = out / name
+                data = json.loads(target.read_text())
+                if key == 'functional':
+                    data['interactions'][0][key] = value
+                else:
+                    data[key] = value
+                write(target, data)
+
+            with self.subTest(key=key):
+                self.change = change
+                root, report = self.compare(2)
+                self.assertEqual(report['after']['result'], 'error')
+                self.assertNotIn('receipt', report['after'])
+                self.assertFalse((root / 'after.png').exists())
+
+    def test_rpm_asset(self):
+        self.desktop_id = 'gnome'
+        _, report = self.compare(0)
+        self.assertEqual(report['package'], 'fedora45')
+
+    def test_integrity_errors_take_priority_over_a_failed_check(self):
+        self.result = 'failed'
+        self.change = lambda out: (out / 'frames' / RECIPE / '01-folder.png').write_bytes(PNG + b'changed')
+        _, report = self.compare(2)
+        self.assertEqual(report['after']['reported'], 'failed')
+        self.assertEqual(report['after']['result'], 'error')
 
     def test_failed_build_keeps_other_result(self):
         self.build.side_effect = [lab.Failed('build failed'), self.base / 'package']
         root, report = self.compare(2)
         self.assertEqual(report['before']['result'], 'error')
+        self.assertEqual(report['before']['problem'], 'build failed')
         self.assertEqual(report['after']['result'], 'passed')
         self.assertFalse((root / 'after.png').exists())
 
