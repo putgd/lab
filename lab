@@ -210,10 +210,16 @@ def pod(name, what, cancelled=None):
         found = json.loads(run(*KUBECTL, 'get', 'pods', '-l', f'job-name={name}', '-o', 'json'))['items']
         if found:
             status = found[0]['status']
+            check = next((c['state'] for c in status.get('initContainerStatuses', [])
+                          if c['name'] == 'build-space'), {})
+            ended = check.get('terminated', {})
+            if ended.get('exitCode'):
+                reason = ended.get('message') or 'Build space check failed.'
+                raise Failed(f'{what}: {reason.strip()}')
             state = status.get('containerStatuses', [{}])[0].get('state', {})
             if 'running' in state or 'terminated' in state or status['phase'] in ('Succeeded', 'Failed'):
                 return found[0]['metadata']['name']
-            problem = state.get('waiting', {})
+            problem = check.get('waiting') or state.get('waiting', {})
             stuck = stuck + 1 if problem.get('reason', '') not in ('', 'ContainerCreating', 'PodInitializing') else 0
             if stuck > 60:
                 raise Failed(f"{what} does not start: {problem['reason']}: {problem.get('message', '')}")

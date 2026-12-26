@@ -22,6 +22,82 @@ lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loa
 loader.exec_module(lab)
 
 
+class BuildSpace(unittest.TestCase):
+    def test_build_volumes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stat = Path(directory) / 'stat'
+            stat.write_text("""#!/bin/sh
+case "$4" in
+  /work) echo "$WORK" ;;
+  /cache) echo "$CACHE" ;;
+  *) exit 1 ;;
+esac
+""")
+            stat.chmod(0o700)
+
+            def check(work, cache, node='lab66'):
+                return subprocess.run(['/bin/sh', lab.LAB / 'charts/build/space.sh', '/work', '/cache'],
+                                      env=dict(PATH=directory, NODE_NAME=node, WORK=work, CACHE=cache),
+                                      capture_output=True, text=True)
+
+            enough = '15728640 4096'  # exactly 60 GiB
+            low = '15728639 4096'
+            self.assertEqual(check(enough, enough).returncode, 0)
+            self.assertEqual(check(low, low, 'lab71').returncode, 0)
+            self.assertNotEqual(check(enough, enough, '').returncode, 0)
+            for work, cache, path in [(low, enough, '/work'), (enough, low, '/cache'), ('?', enough, '/work')]:
+                result = check(work, cache)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('lab66', result.stderr)
+                self.assertIn(path, result.stderr)
+
+    def test_remote_store_before_unpack_or_login(self):
+        script = """
+git() { echo /unused/.git; }
+ssh() { bash -c "${!#}"; }
+kubectl() { echo registry >&2; }
+uname() { echo "$WORKER_NAME"; }
+podman() {
+  if [ "$1" = info ]; then
+    [ "$3" = '{{.Store.GraphRoot}}' ] || exit 2
+    [ -n "$SPACE" ] || { echo diagnostic >&2; exit 1; }
+    echo '/disk/podman store'
+  else echo "$1" >&2; fi
+}
+stat() { [ "$4" = '/disk/podman store' ] || exit 2; echo "$SPACE"; }
+tar() { cat; }
+export -f uname podman stat tar
+. images/lib.sh
+build_and_push trial:tag
+"""
+
+        def build(node, space):
+            return subprocess.run(['bash', '-c', script], cwd=lab.LAB, text=True, capture_output=True,
+                                  input='context', env=dict(WORKER='alias', WORKER_NAME=node, SPACE=space))
+
+        denied = build('lab66.example', '1 4096')
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertEqual(denied.stdout, '')
+        self.assertIn('60 GiB', denied.stderr)
+        self.assertNotRegex(denied.stderr, 'registry|build|login|push')
+        unknown = build('lab66', '')
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn('Podman store', unknown.stderr)
+        self.assertNotRegex(unknown.stderr, 'registry|diagnostic|login|push')
+        for node, space in [('lab66', '15728640 4096'), ('lab74', '0 4096')]:
+            allowed = build(node, space)
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+            self.assertEqual(allowed.stdout, 'context')
+            self.assertIn('push', allowed.stderr)
+
+    def test_refusal_reaches_caller_before_source_transfer(self):
+        init = dict(name='build-space', state=dict(terminated=dict(exitCode=1, message='lab66 needs 60 GiB')))
+        status = dict(phase='Failed', initContainerStatuses=[init])
+        with patch.object(lab, 'run', return_value=json.dumps(dict(items=[dict(status=status)]))), \
+                self.assertRaisesRegex(lab.Failed, 'lab66 needs 60 GiB'):
+            lab.pod('build-trial', 'example')
+
+
 class Private(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -195,6 +271,11 @@ class Private(unittest.TestCase):
             self.assertNotIn('/private/ready', ordinary)
             if chart == 'build':
                 self.assertIn('secretName: package-push', ordinary)
+                for manifest in (job, ordinary):
+                    init = manifest.split('initContainers:')[1].split('containers:')[0]
+                    self.assertIn('fieldPath: spec.nodeName', init)
+                    self.assertIn('/lab/space.sh, /work, /cache', init)
+                    self.assertNotRegex(init, '/login|/crane')
 
     def test_receipt_binds_exact_recipes_harness_and_app(self):
         private = dict(commit=self.head, harness='b' * 40, dirty=False)
