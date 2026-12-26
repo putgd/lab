@@ -142,14 +142,23 @@ Private source checks require a native package the lab builds. For an AppImage, 
 
 ## Compare nightly and a branch
 
-Run this **instead of** the single desktop command. Keep the app branch unchanged. The controller resolves the app's `refs/remotes/origin/nightly` once, builds that baseline, then snapshots the branch. Both runs use the same harness, desktop profile, worker, package format and recipe in fresh sessions.
+Run this **instead of** the single desktop command. Keep the app branch unchanged. The controller uses your local `origin/nightly` as **before**, then snapshots and builds your branch for **after**. Each side runs the same recipe in a fresh session with the same harness, desktop profile, desktop worker and package format. Kubernetes schedules builds separately.
 
-The nightly pin `8c38027` ignores `comparisonTheme`. Use a harness with [comparison support](https://github.com/putgd/test-harness/pull/45) so each side records its dark theme and assertion steps. The private worktree below leaves `nightly/harness.rev` unchanged.
+### Set up the comparison harness
+
+After [choosing the desktop and recipe](#find-the-desktop-and-recipe), run this block once for all comparison modes. The nightly pin `8c38027` ignores `comparisonTheme`. This clean worktree adds [comparison support](https://github.com/putgd/test-harness/pull/45) so each side records its dark theme and assertion steps. It leaves `nightly/harness.rev` unchanged.
 
 ```sh
 COMPARE_REV=dc84b7d3cc23faaef6f55ee1759b74e5faa3a272
 COMPARE_DIR=$(mktemp -d) &&
-git -C "$HARNESS" worktree add --detach "$COMPARE_DIR/harness" "$COMPARE_REV" &&
+git -C "$HARNESS" worktree add --detach "$COMPARE_DIR/harness" "$COMPARE_REV"
+```
+
+In the same shell, choose **one** command. For [optional comparison modes](#optional-comparison-modes), skip the basic run. After any run, [read the comparison results](#read-the-comparison-results).
+
+### Run a basic comparison
+
+```sh
 (
   cd "$COMPARE_DIR/harness" &&
   python3 -B "$LAB/compare.py" --source "$APP" --desktop "$DESKTOP" \
@@ -157,34 +166,86 @@ git -C "$HARNESS" worktree add --detach "$COMPARE_DIR/harness" "$COMPARE_REV" &&
 )
 ```
 
-`01-folder.png` shows the open folder in the Kubuntu `settings_folders.config_file` example. For another check, omit `--frame` or name the exact picture. An explicit filename must appear at the same step on both sides. The controller never substitutes another frame.
+For Kubuntu's `settings_folders.config_file`, look for Dolphin with `config.json` selected in `01-folder.png` after **Show in folder** under **Settings → Advanced → Desktop support**. For another check, omit `--frame` or name the exact picture. An explicit filename must appear at the same step on both sides. The controller never substitutes another frame.
 
 Without `--frame`, a failure paired with a pass needs a unique match for the failed interaction. The filenames can differ. A failure paired with `couldnt-run` has no match. Otherwise the controller tries the first shared numbered action, skipping `before` and `after`.
+
+### Read the comparison results
 
 The command prints the private manifest path at startup. Wait for it to finish before reading the final verdicts and matched frame. Confirm the baseline SHA in the manifest, then check the branch revision, the shared action and the files alongside it.
 
 ```sh
 read -r -p 'Comparison manifest: ' REPORT
-jq '{baseline,harness,desktop,package,node,recipe,frame,before,after,problem}' "$REPORT"
+jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,before,after,problem}' "$REPORT"
 PAIR=$(dirname "$REPORT")
 if jq -e '.frame and .before.picture and .after.picture' "$REPORT" >/dev/null; then
   sha256sum "$PAIR/before.png" "$PAIR/after.png"
 else
-  jq '{problem, before: .before.result, after: .after.result}' "$REPORT"
+  jq '{problem, before: (.before | if . then {result,reported,problem} else null end), after: (.after | if . then {result,reported,problem} else null end)}' "$REPORT"
 fi
 ```
 
 If the manifest lists a pair, open both pictures in a trusted private viewer and look for the expected change. If you need OCR, run it in a private lab pod. Never run OCR on the workstation. File hashes alone cannot verify the visible change.
 
-Read both results in the manifest. The comparison directory keeps each side's logs and receipts.
+Check `before.cache`. A `hit` skips only the baseline build. The controller can reuse one private package and UI catalog per native target for up to 24 hours. It rebuilds unless the archive verifies and the inputs match, including the pinned builder and controller code. Desktop results are never reused.
+
+Read the verdicts and any `problem` fields. Open each available `receipt` relative to the manifest directory. If baseline verification stopped the run, the branch side may be absent.
 
 - `0` — Both checks passed and the controller saved a pair. Inspect it to judge the change.
-- `1` — At least one check returned `failed` or `couldnt-run`, with or without a pair.
+- `1` — At least one check returned `failed` or `couldnt-run` with valid evidence. A pair may be unavailable.
 - `2` — Setup, controller or evidence integrity errors take priority over a failed check. Two passes without a pair also return `2`.
+
+**Interrupted transfers.** [Offset recovery](https://github.com/putgd/lab/pull/45) covers only downloads of finished private build archives. The controller allows up to three attempts for the initial size and checksum read and for each interrupted chunk. It resumes at that chunk’s starting byte in the same pod. All reads share a four-minute budget per archive. Invalid metadata, extra bytes, a SHA-256 mismatch or invalid archive contents stop collection. The source, package with catalog, and harness uploads each get one attempt. So does the private result download. A missing required receipt returns `2` even after a logged pass.
+
+### Optional comparison modes
+
+Start with the [comparison harness setup](#set-up-the-comparison-harness). The examples assume the Kubuntu folder check. For a different local recipe, change or omit `--frame`. For another desktop, update the package filename in the published baseline prompt to match its native asset.
+
+**Rebuild both sides.** When dependencies change, add `--cold` to the [basic command](#run-a-basic-comparison) to rebuild both sides without caching. Omit `--published-nightly`, `--package-sha256`, `--trusted-compiler`, `--compiler-seed` and `--edit`.
+
+**Compare one more edit.** Use this only for a reviewed development branch whose code and build steps you trust. Keep the reviewed app worktree unchanged from launch until the edit prompt. Each snapshot’s commit must differ from both the baseline and the local `origin/nightly` tip. Use a digest-pinned builder and a branch other than `main` or `nightly`. Detached HEAD is ineligible. Run in the foreground.
+
+```sh
+(
+  cd "$COMPARE_DIR/harness" &&
+  python3 -B "$LAB/compare.py" --source "$APP" --desktop "$DESKTOP" \
+    --recipe "$RECIPE" --frame 01-folder.png --trusted-compiler --edit
+)
+```
+
+Without `--compiler-seed`, the first branch build starts with an empty compiler cache. Both archive downloads support offset recovery. Omit `--edit` for one pair. With it, the controller offers one more build only if each check returned `passed` or `failed` and the first comparison did not exit `2`.
+
+1. At the prompt, type `stop` and press Enter to keep the first result. To continue, make and review the edit, including staged, unstaged and nonignored new files. Type `rebuild` and press Enter within ten minutes. An invalid command, EOF or timeout returns `2`. The 75-minute overall limit and 60-minute compiler pod limit still apply while you edit.
+2. Leave the authorized files unchanged until the run finishes. Keep the same checkout, branch, HEAD, nightly ref, harness and builder. The second comparison uses the same baseline. The command returns the higher of the two exit codes.
+3. Compare `manifest.json` and `edit/manifest.json`. Check that `after.snapshot.tree` changed as intended and `after.compiler.podUid` stayed the same. Look for cache hits in the log named by `after.compiler.log` under each manifest’s `after/` directory.
+
+**Use a compiler seed.** Only trusted native `ubuntu26.04` DEB builds can use this option. To refresh the seed, the lab operator fetches `origin/nightly` in the app checkout and runs `python3 -B "$LAB/prepare_seed.py" --source "$APP"`. It builds only the public merged nightly tip on `lab66`. Each successful preparation replaces the single development archive (at most 2 GiB). Private builds cannot write to it.
+
+Get the SHA-256 directly from the operator’s successful preparation output, independently of the stored archive. Add `--compiler-seed "$SEED_SHA256"` to a `--trusted-compiler` command after setting `SEED_SHA256` to those 64 lowercase hex digits. Keep the published package digest separate. The branch build on `lab66` verifies a private copy before use. A missing archive, wrong digest or mismatched builder image stops the build without a cold fallback.
+
+Both **before** and **after** still run the same check in fresh desktop sessions. Check `after.compiler.seedSha256` against the operator’s digest. The first branch build reports `stage: seed` even without an archive. Use the compiler log to confirm cache hits and SDK or Proton reuse. Use measured timings for any speed comparison.
+
+**Use a published baseline.** Update the local `origin/nightly` tracking ref and tags first. Use a complete history of both branches. The controller reads local refs and does not refresh them. The command selects the nearest nightly tag on the first-parent history. Check the tag’s commit against a trusted release record. Use the signed checksums you verified independently for the exact package below. Never take the expected digest from the lab image or its receipt. The lab needs the matching package and catalog images.
+
+```sh
+(
+  cd "$COMPARE_DIR/harness" &&
+  TAG=$(GIT_NO_REPLACE_OBJECTS=1 git -C "$APP" describe --tags --first-parent --abbrev=0 --match 'v[0-9]*-nightly' refs/remotes/origin/nightly) &&
+  GIT_NO_REPLACE_OBJECTS=1 git -C "$APP" rev-parse --verify "refs/tags/${TAG}^{commit}" &&
+  read -r -p "Verified SHA-256 (64 lowercase hex digits) for putgd-${TAG#v}-ubuntu26.04-x86_64.deb: " DIGEST &&
+  python3 -B "$LAB/compare.py" --source "$APP" --desktop "$DESKTOP" \
+    --recipe "$RECIPE" --frame 01-folder.png \
+    --published-nightly "${TAG#v}" --package-sha256 "$DIGEST"
+)
+```
+
+The controller rejects a version that is no longer the nearest tag. To allow a second edit, add `--trusted-compiler --edit` to this invocation. Check `publishedTag` and `baseline`. The `firstParentBehind` count measures the distance to `nightlyTip`. For the tested branch, read `branchBase` and `branchBaseFirstParentBehind`. If the tag is newer than that fork, read `branchBaseFirstParentAhead` instead. Either gap can explain a difference. If `branchBaseProblem` is present or the snapshot is missing, treat the distance as unknown.
+
+`before.cache` records the selection only. Check `before.result` and any errors, match `before.artifact.file` and `before.artifact.packageSha256` to the trusted package, and inspect the catalog and release hashes in `before.publishedProof`. A baseline verification error stops the run before the branch build. Both sides’ results stay private.
 
 ## Compare both scrolling bugs
 
-For every scrolling change, run the two reports and their controls on each build. Use one worker and the same Kubuntu Plasma Wayland image at 1920 × 1080 and 100% scale. Use [the setup above](#set-up-once) and the lab controller with [verified transfers](https://github.com/putgd/lab/pull/45). These private checks need a newer harness than the general comparison example. Use the commit that added both checks in a clean checkout. Leave the app tree and its origin/nightly reference unchanged throughout.
+For every scrolling change, run the two reports and their controls on each build. Use one worker and the same Kubuntu Plasma Wayland image at 1920 × 1080 and 100% scale. Use [the setup above](#set-up-once) and the lab controller with [build archive recovery](https://github.com/putgd/lab/pull/45). The recovery count in a scrolling receipt describes how the app stitched the image, independently of any transfer retries. These private checks need a newer harness than the general comparison example. Use the commit that added both checks in a clean checkout. Leave the app tree and its origin/nightly reference unchanged throughout.
 
 ```sh
 SCROLL_DIR=$(mktemp -d) &&
