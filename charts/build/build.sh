@@ -43,6 +43,11 @@ git index-pack --stdin --fix-thin < /work/source.pack > /dev/null
 git checkout --quiet --force --detach "$COMMIT"
 git clean -fdq
 
+if [[ -n $VERIFY ]]; then
+  [[ $PRIVATE == true ]] || exit 2
+  exec bash /lab/verify.sh
+fi
+
 # made NAME KEY: was this made from the same inputs? remember NAME KEY: it is now.
 made() { [ "$(cat "build/.lab-$1" 2>/dev/null)" = "$2" ]; }
 remember() { echo "$2" > "build/.lab-$1"; }

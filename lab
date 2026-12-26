@@ -9,6 +9,9 @@ compiled, installed or tested on this computer.
   lab test my_test.py         run your own script instead; several run at the same time
   lab test --putgd TAG        test a package that is already in the lab registry
   lab build                   only build the package
+  lab verify unit --target test_settings --test settings_contract
+  lab verify sanitizers       run the Clang ASan and UBSan contract preset
+  lab verify contracts        run all four Python contract groups
   lab checks --source ../put.gd auto --desktop kubuntu
                               private local checks of the working folder
   lab checks --source ../put.gd --pr 123 settings_folders.config_file --desktop kubuntu
@@ -21,11 +24,13 @@ import concurrent.futures
 import datetime
 import gzip
 import hashlib
+import io
 import json
 import os
 import pathlib
 import re
 import secrets
+import select
 import signal
 import subprocess
 import sys
@@ -53,6 +58,10 @@ MAX_ENTRIES = 50000
 GPU_NODES = {'intel': ['lab66', 'lab74'], 'amd': ['lab71']}
 GPU_IDS = {'intel': '0x8086', 'amd': '0x1002'}
 TRANSFER_SECONDS = 240  # the desktop waits five minutes for collection
+EXPORT_SECONDS = 20 * 60  # a 100 MiB batch can take over five minutes on a busy cluster
+EXPORT_IDLE = 60
+ACK_SECONDS = 20
+ACK_TRIES = 3
 
 
 class Failed(Exception):
@@ -152,8 +161,8 @@ def has_image(url, token=None):
 
 
 def image_tags(source, package):
-    """Mirror ci_images.tag for native profiles. Never import or run the selected desktop's Python locally."""
-    name = f'native-{package}'
+    """Mirror ci_images.tag for the native and Linux test profiles. Never import or run the selected desktop's Python locally."""
+    name = package if package in ('linux-26.04', 'sanitizers') else f'native-{package}'
     config = json.loads(source.blob('tools/ci/images/profiles.json'))
     profile = config['profiles'][name]
     paths = set(config['common']) | set(profile.get('inputs', ()))
@@ -200,7 +209,10 @@ def remove(*names):
 def pod(name, what, cancelled=None):
     """The job's pod once its container runs or has ended."""
     waiting = stuck = 0
+    deadline = time.monotonic() + 900 if name.startswith('verify-') else None
     while True:
+        if deadline and time.monotonic() >= deadline:
+            raise Failed(f'{what} did not start within fifteen minutes. Check available cluster capacity.')
         if cancelled is not None and cancelled.is_set():
             raise Failed(f'Cancelled {what}.')
         found = json.loads(run(*KUBECTL, 'get', 'pods', '-l', f'job-name={name}', '-o', 'json'))['items']
@@ -244,11 +256,42 @@ def follow(name, log, line_seen):
             time.sleep(0.5)
 
 
+def refresh_log(name, log):
+    whole = subprocess.run([*KUBECTL, 'logs', f'job/{name}'], capture_output=True)  # following can miss the last lines
+    if whole.returncode == 0:
+        log.write_bytes(whole.stdout)
+
+
 def tail(log, lines):
     return '\n'.join([line for line in log.read_text().splitlines() if not line.startswith('[')][-lines:])
 
 
 # The three things it does
+
+def verify(source, args):
+    """Run the selected checkout in a private build job. Only the job exit status decides success."""
+    profile = 'sanitizers' if args.suite == 'sanitizers' else 'linux-26.04'
+    name = f'verify-{RUN}-{args.suite}'
+    log = LOGS / f'{name}.log'
+    say(args.suite, f'job {name}, log {log}')
+    start(name, 'build', dict(image=build_image(source, profile), package=profile, private=True,
+                              minutes=90 if args.suite == "sanitizers" else 60,
+                              commit=source.commit, base=source.base, verify=args.suite,
+                              target=args.target, testName=args.test))
+    where = pod(name, args.suite)
+    run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
+        input=source.pack())
+
+    def progress(line):
+        if line.startswith('== '):
+            say(args.suite, line[3:])
+        return False
+
+    passed = follow(name, log, progress)
+    refresh_log(name, log)
+    say(args.suite, 'passed' if passed else f'failed, see {log}')
+    return 0 if passed else 1
+
 
 def build(source, package, *, private=None, cancelled=None):
     """Return a registry tag for normal builds or a temporary package and catalog archive for private ones."""
@@ -300,9 +343,7 @@ def test(desktop, putgd, script, node, title):
     pod(name, what)
     say(what, 'desktop started')
     passed = follow(name, log, lambda line: False)
-    whole = subprocess.run([*KUBECTL, 'logs', f'job/{name}'], capture_output=True)  # following can miss the last lines
-    if whole.returncode == 0:
-        log.write_bytes(whole.stdout)
+    refresh_log(name, log)
     remove(name)
     say(what, ('passed' if passed else 'FAILED') + f', log: {log}\n' + tail(log, 10 if passed else 60))
     return passed
@@ -485,16 +526,28 @@ def take_private_results(stream, folder):
                         left -= len(chunk)
 
 
-def private_rows(rows):
+def result_rows(rows, *, allow_repeated=False):
     if not isinstance(rows, list) or any(
             not isinstance(row, dict) or not isinstance(row.get('recipe'), str) or not row['recipe']
             or row.get('result') not in ('passed', 'failed', 'couldnt-run')
             or type(row.get('seconds')) is not int or row['seconds'] < 0
             or not isinstance(row.get('reason'), str) for row in rows):
-        raise Failed('Malformed private results.')
-    if len({row['recipe'] for row in rows}) != len(rows):
-        raise Failed('Duplicate private recipe results.')
+        raise Failed('Malformed desktop results.')
+    if not allow_repeated and len({row['recipe'] for row in rows}) != len(rows):
+        raise Failed('Duplicate desktop recipe results.')
     return rows
+
+
+def read_receipt(path):
+    try:
+        if path.stat().st_size > 16 * 1024**2:
+            raise Failed('Oversized desktop receipt.')
+        value = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError) as error:
+        raise Failed('Unreadable desktop receipt.') from error
+    if not isinstance(value, dict):
+        raise Failed('Malformed desktop receipt.')
+    return value
 
 
 def check_private_receipt(folder, settings, results):
@@ -503,20 +556,9 @@ def check_private_receipt(folder, settings, results):
     if len(plans) != 1:
         raise Failed(f'Expected one private run in {folder}.')
 
-    def read(path):
-        try:
-            if path.stat().st_size > 16 * 1024**2:
-                raise Failed(f'Oversized private receipt in {folder}.')
-            value = json.loads(path.read_bytes())
-        except (OSError, ValueError, RecursionError) as error:
-            raise Failed(f'Unreadable private receipt in {folder}.') from error
-        if not isinstance(value, dict):
-            raise Failed(f'Malformed private receipt in {folder}.')
-        return value
-
-    plan = read(plans[0])
-    attempts = private_rows(read(plans[0].with_name('results.json')).get('results'))
-    private_rows(results)
+    plan = read_receipt(plans[0])
+    attempts = result_rows(read_receipt(plans[0].with_name('results.json')).get('results'))
+    result_rows(results)
     private = settings['privateSource']
     planned = plan.get('recipes')
     requested = sorted(settings['recipes'].split(','))
@@ -562,20 +604,172 @@ def check_gpu_receipt(runs, gpu, where):
         raise Failed(f'Expected {gpu} on {where} in {path}.')
 
 
+def check_graphics(folder, gpu, profile, results):
+    """The device probe alone cannot prove drawing or encoding. Check each successful recipe separately."""
+    for row in results:
+        if row['result'] != 'passed':
+            continue
+        name = row['recipe']
+        if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*', name):
+            raise Failed('Invalid GPU recipe name.')
+        receipt = read_receipt(folder / 'recipes' / name / 'receipt.json')
+        env = receipt.get('environment')
+        graphics = env.get('graphics') if isinstance(env, dict) else None
+        if not isinstance(graphics, dict) or graphics.get('requestedVendor') != gpu:
+            raise Failed(f'{name}: missing graphics evidence for {gpu}.')
+        renderer = graphics.get('renderer')
+        if (not isinstance(renderer, dict) or renderer.get('mode') != 'hardware'
+                or renderer.get('vendor') != gpu or renderer.get('probe') != 'Qt GL_RENDERER'
+                or renderer.get('protocol') != profile.split('-')[-1]):
+            raise Failed(f'{name}: hardware rendering with {gpu} was not demonstrated.')
+        recordings = graphics.get('recordings')
+        if not isinstance(recordings, list) or (name.startswith('recording') and not recordings):
+            raise Failed(f'{name}: missing recording evidence.')
+        for clip in recordings:
+            if (not isinstance(clip, dict) or type(clip.get('framesEncoded')) is not int
+                    or clip['framesEncoded'] <= 0 or not isinstance(clip.get('recordingId'), str)
+                    or not clip['recordingId']):
+                raise Failed(f'{name}: missing encoded frames.')
+            # Stock Fedora drivers lack hardware H.264 encoding. Still require hardware drawing above.
+            if profile.startswith(('fedora-', 'fedora44-', 'fedora45-')):
+                if (clip.get('backend') != 'software' or clip.get('encoder') not in ('openh264enc', 'x264enc')
+                        or any(clip.get(key) is not None for key in ('renderNode', 'vendorId', 'vendor'))):
+                    raise Failed(f'{name}: expected stock Fedora software H.264 encoding.')
+            elif (clip.get('backend') != 'vaapi' or clip.get('vendor') != gpu
+                  or clip.get('encoder') not in ('vah264enc', 'vah264lpenc', 'vaapih264enc')
+                  or clip.get('vendorId') != GPU_IDS[gpu] or clip.get('renderNode') != '/dev/dri/renderD128'):
+                raise Failed(f'{name}: expected hardware H.264 encoding with {gpu}.')
+            say(profile, f"{name}: {gpu} drawing, {clip['backend']} encoding, {clip['framesEncoded']} frames")
+
+
+class ResultStream(io.RawIOBase):
+    """Resume kubectl exec at the last compressed byte, keeping one decoder and one overall deadline."""
+
+    def __init__(self, as_lab, size, checksum):
+        self.command, self.size, self.checksum = as_lab, size, checksum
+        self.end = time.monotonic() + EXPORT_SECONDS
+        self.digest = hashlib.sha256()
+        self.offset = self.connections = 0
+        self.sender = None
+        self.verified = False
+
+    def readable(self):
+        return True
+
+    def remaining(self):
+        left = self.end - time.monotonic()
+        if left <= 0:
+            raise Failed('Desktop results transfer timed out.')
+        return min(EXPORT_IDLE, left)
+
+    def disconnect(self):
+        if self.sender is not None:
+            if self.sender.poll() is None:
+                self.sender.kill()
+            self.sender.stdout.close()
+            self.sender.wait()
+            self.sender = None
+
+    def close(self):
+        self.disconnect()
+        super().close()
+
+    def readinto(self, buffer):
+        while not self.verified:
+            if self.sender is None:
+                if self.connections == 3:
+                    raise Failed(f'Desktop results transfer stopped at {self.offset} of {self.size} bytes.')
+                if self.connections:
+                    time.sleep(min(self.connections, self.remaining()))
+                self.remaining()
+                self.connections += 1
+                command = f'cd ~/work/map-suite/runs && exec python3 -I /lab-test/run --export {self.offset}'
+                # A separate unread stderr pipe can block stdout indefinitely.
+                self.sender = subprocess.Popen([*self.command, command], stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+            pipe = self.sender.stdout
+            if select.select([pipe], [], [], self.remaining())[0]:
+                count = pipe.readinto(buffer)
+                if count:
+                    self.offset += count
+                    if self.offset > self.size:
+                        raise Failed('Excess desktop result bytes.')
+                    self.digest.update(memoryview(buffer)[:count])
+                    return count
+                try:
+                    if self.offset == self.size and self.sender.wait(timeout=self.remaining()) == 0:
+                        if self.digest.hexdigest() != self.checksum:
+                            raise Failed('Desktop results checksum mismatch.')
+                        self.verified = True
+                except subprocess.TimeoutExpired:
+                    pass
+            self.disconnect()
+        return 0
+
+
+def published_results(as_lab, staging, reply, settings, version, package, harness):
+    if (not isinstance(reply, dict) or type(reply.get('size')) is not int or not 0 < reply['size'] <= RESULT_BYTES
+            or not isinstance(reply.get('sha256'), str) or not re.fullmatch('[a-f0-9]{64}', reply['sha256'])):
+        raise Failed('Invalid desktop export manifest.')
+    red = settings['red']
+    rows = result_rows(reply.get('results'), allow_repeated=red)
+    stream = ResultStream(as_lab, reply['size'], reply['sha256'])
+    try:
+        with io.BufferedReader(stream) as data:
+            take_private_results(data, staging)
+    except (EOFError, OSError, ValueError, zlib.error, tarfile.TarError) as error:
+        raise Failed('Invalid or unreadable desktop export.') from error
+    if not stream.verified:
+        raise Failed('Incomplete desktop export.')
+
+    runs = list(staging.iterdir())
+    # map_publish discovers run.json recursively. Never admit an extra run inside a recipe.
+    if len(runs) != 1 or list(staging.rglob('run.json')) != [runs[0] / 'run.json']:
+        raise Failed('Expected one published run.')
+    plan = read_receipt(runs[0] / 'run.json')
+    attempts = result_rows(read_receipt(runs[0] / 'results.json').get('results'), allow_repeated=red)
+    planned = plan.get('recipes')
+    kind = {'archlinux': 'arch', 'appimage': 'appimage'}.get(package)
+    if kind is None:
+        kind = CONFIG['packages'].get(package, {}).get('format', '').lower()
+    if (not rows or plan.get('tag') != 'v' + version or plan.get('desktop') != settings['profile']
+            or plan.get('red') is not red or 'privateSource' in plan or not kind or plan.get('package') != kind
+            or plan.get('mode') != 'container' or plan.get('host') != 'container'
+            or not isinstance(planned, list) or any(not isinstance(r, dict) for r in planned)
+            or [r.get('name') for r in planned] != [r['recipe'] for r in rows]
+            or [{k: r[k] for k in ('recipe', 'result', 'seconds', 'reason')} for r in attempts] != rows
+            or any(not isinstance(r.get('source'), dict) or r['source'].get('commit') != harness
+                   or r['source'].get('changed') != [] for r in attempts)):
+        raise Failed('Inconsistent published run receipt.')
+    return runs[0], rows
+
+
+def acknowledge(as_lab):
+    """A touch is idempotent. Retry it separately, never replay a completed transfer."""
+    for attempt in range(ACK_TRIES):
+        try:
+            run(*as_lab, 'touch ~/results-taken', timeout=ACK_SECONDS)
+            return
+        except (subprocess.TimeoutExpired, Failed) as error:
+            if attempt == ACK_TRIES - 1:
+                raise Failed('Could not acknowledge desktop results.') from error
+            time.sleep(1)
+
+
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None, identity=None):
     """Run the independent harness on a published release or a private package and catalog."""
     config, name = CONFIG['desktops'][desktop], f'checks-{RUN}-{secrets.token_hex(2)}'
     folder = LOGS / f'{desktop}-{package}-{secrets.token_hex(2)}'
-    folder.mkdir()
-    settings = {'profile': config['checks'], 'recipes': recipes, 'red': red}
+    folder.mkdir(mode=0o700)
+    settings = {'profile': config['checks'], 'recipes': recipes, 'red': red, 'resultsId': secrets.token_hex(16)}
     values = {'image': config['image'], 'test': (LAB / 'tests/checks.py').read_text(), 'node': node,
               'minutes': minutes, 'settings': settings}
     if gpu is not None:
         values['gpuNodes'] = gpu_nodes(gpu, node)
         settings['gpu'] = gpu
-    if archive is not None or gpu is not None:
-        settings['resultsId'] = secrets.token_hex(16)
     if archive is None:
+        # Leave time for log delivery and acknowledgement. The pod's --minutes limit still applies.
+        settings['collectionSeconds'] = EXPORT_SECONDS + ACK_TRIES * ACK_SECONDS + 60
         values.update(putgd=f'putgd:{version}-{package}', catalog=f'putgd:{version}-catalog',
                       title=f'{recipes} on {desktop}, {version}')
     else:
@@ -599,46 +793,62 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         input=source.bundle)
     results = []
     received = False
-    prefix = 'RESULTS ' if 'resultsId' not in settings else f"RESULTS {settings['resultsId']} "
+    prefix = f"RESULTS {settings['resultsId']} "
+    published = None
 
     def step(line):
-        nonlocal received
+        nonlocal received, published
         if match := re.match(r' *\d+/\d+ (\S+) +(\d+)s (.*)', line.removeprefix('suite: ')):
             say(desktop, f'{match[1]}, {match[2]} s, {match[3] if match[1] != "passed" else match[3].split(":")[0]}'[:400])
         if line.startswith(prefix):
-            # Stream out and unpack before signalling results-taken, so the container stays alive until the stream finishes.
-            command = [*as_lab, 'tar -cz -C ~/work/map-suite/runs .']
-            if 'resultsId' in settings:
-                if received:
-                    raise Failed(f'Duplicate results from {desktop}.')
-                received = True
-                try:
-                    results.extend(private_rows(json.loads(line[len(prefix):])))
-                except (ValueError, RecursionError) as error:
-                    raise Failed(f'Malformed results from {desktop}.') from error
-            else:
-                results.extend(json.loads(line[len(prefix):]))
+            if received:
+                raise Failed(f'Duplicate results from {desktop}.')
+            received = True
+            try:
+                reply = json.loads(line[len(prefix):])
+            except (ValueError, RecursionError) as error:
+                raise Failed(f'Malformed results from {desktop}.') from error
             if archive is not None:
+                command = [*as_lab, 'tar -cz -C ~/work/map-suite/runs .']
+                results.extend(result_rows(reply))
                 private_transfer(command, lambda stream: take_private_results(stream, folder / 'runs'))
+                run(*as_lab, 'touch ~/results-taken')
             else:
-                with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE) as sender:
-                    extract = subprocess.run(['tar', '-xz', '-C', folder], stdin=sender.stdout, capture_output=True)
-                    sender.stdout.close()
-                    sender_err = sender.stderr.read().decode(errors='replace').strip()
-                    if sender.wait():
-                        raise Failed(f'copying results from {desktop} failed: {sender_err}')
-                    if extract.returncode:
-                        raise Failed(f'tar -xz -C {folder} ...: {extract.stderr.decode(errors="replace").strip()}')
-            run(*as_lab, 'touch ~/results-taken')
-    passed = follow(name, folder / 'log.txt', step)
-    remove(name)
+                try:
+                    published, rows = published_results(as_lab, pathlib.Path(temporary) / 'runs', reply, settings,
+                                                        version, package, source.commit)
+                    acknowledge(as_lab)
+                except Failed as error:
+                    # The matrix uses this prefix to classify transfer failures.
+                    raise Failed(f'copying results from {desktop} failed: {error}') from error
+                results.extend(rows)
+
+    if archive is None:
+        try:
+            # The nightly exporter searches LOGS recursively, including hidden folders.
+            with tempfile.TemporaryDirectory(prefix='.collect-', dir=LOGS.parent) as temporary:
+                passed = follow(name, folder / 'log.txt', step)
+                if published is not None:
+                    if passed != all(r['result'] == 'passed' for r in results):
+                        raise Failed(f'Job status disagrees with the results from {desktop}.')
+                    if gpu is not None:
+                        check_gpu_receipt(published.parent, gpu, where)
+                        check_graphics(published, gpu, settings['profile'], results)
+                    published.rename(folder / published.name)
+                elif passed:
+                    raise Failed(f'No results from {desktop}.')
+        finally:
+            remove(name)
+    else:
+        passed = follow(name, folder / 'log.txt', step)
+        remove(name)
     if not passed and all(r['result'] == 'passed' for r in results):   # it ended before its last check, or could not start
         results.append({'recipe': recipes, 'result': 'couldnt-run', 'seconds': 0, 'reason': tail(folder / 'log.txt', 5)})
-    if gpu is not None and (received or passed):
+    if archive is not None and gpu is not None and (received or passed):
         if not received or not results:
             raise Failed(f'Missing GPU check results from {desktop}.')
-        check_gpu_receipt(folder / 'runs' if archive is not None else folder, gpu, where)
+        check_gpu_receipt(folder / 'runs', gpu, where)
+        check_graphics(next((folder / 'runs').glob('*/run.json')).parent, gpu, settings['profile'], results)
     if archive is not None and passed:
         check_private_receipt(folder, settings, results)
     say(desktop, f'{sum(r["result"] == "passed" for r in results)} of {len(results)} passed, all of it is in {folder}')
@@ -654,7 +864,12 @@ def stopped(*_):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks')
+    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks|verify')
+    verification = commands.add_parser('verify', help='run tests from the app checkout inside a private build pod')
+    verification.add_argument('suite', choices=['unit', 'sanitizers', 'contracts'])
+    verification.add_argument('--commit', help='full local app commit SHA instead of current files')
+    verification.add_argument('--target', default='', help='build only this CMake test target, with --test')
+    verification.add_argument('--test', default='', help='one exact CTest name, with --target')
     testing = commands.add_parser('test', help='build the package and test it on fresh desktops')
     testing.add_argument('script', nargs='*', type=pathlib.Path, default=[LAB / 'tests/smoke.py'])
     testing.add_argument('--desktop', action='append', choices=CONFIG['desktops'], help='default: every desktop')
@@ -677,6 +892,10 @@ def main():
     checking.add_argument('--gpu', choices=GPU_NODES, help='require this GPU vendor on each desktop')
     checking.add_argument('--minutes', type=int, default=60, help='how long they may take (60)')
     arguments = parser.parse_args()
+    if arguments.command == 'verify' and (arguments.target or arguments.test):
+        if arguments.suite == 'contracts' or not all(re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}', field)
+                                                     for field in (arguments.target, arguments.test)):
+            parser.error('supply both a CMake target and an exact CTest name for unit or sanitizers')
     if arguments.command == 'checks':
         if arguments.gpu is not None:
             gpu_nodes(arguments.gpu, arguments.node)
@@ -692,6 +911,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix='putgd-lab-') as temporary, \
             concurrent.futures.ThreadPoolExecutor(32) as pool:
+        if arguments.command == 'verify':
+            return verify(Source(pathlib.Path(temporary), commit=arguments.commit), arguments)
         if arguments.command == 'build':
             source = Source(pathlib.Path(temporary))
             for tag in pool.map(lambda p: build(source, p), arguments.package or CONFIG['packages']):

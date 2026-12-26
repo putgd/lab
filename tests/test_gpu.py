@@ -155,3 +155,49 @@ class Receipt(unittest.TestCase):
             follow.side_effect = logs
             with self.assertRaisesRegex(lab.Failed, 'Expected one GPU'):
                 check()
+
+
+class Graphics(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.rows = [dict(recipe='recording.mcp_recording_review', result='passed')]
+        self.file = self.folder / 'recipes' / self.rows[0]['recipe'] / 'receipt.json'
+        self.file.parent.mkdir(parents=True)
+        self.clip = dict(recordingId='clip', backend='vaapi', encoder='vah264enc', vendor='amd',
+                         vendorId='0x1002', renderNode='/dev/dri/renderD128', framesEncoded=10)
+        self.soft = dict(recordingId='clip', backend='software', encoder='openh264enc', framesEncoded=10)
+        self.renderer = dict(mode='hardware', vendor='amd', probe='Qt GL_RENDERER', protocol='wayland')
+
+    def check(self, clips, profile='kubuntu-kde-wayland', **changes):
+        graphics = dict(requestedVendor='amd', renderer=self.renderer, recordings=clips)
+        self.file.write_text(json.dumps(dict(environment=dict(graphics=graphics | changes))))
+        lab.check_graphics(self.folder, 'amd', profile, self.rows)
+
+    def test_each_clip_needs_live_frames_on_the_requested_device(self):
+        self.check([self.clip])
+        for clips in ([], None, [None], [self.soft], [self.clip, self.soft],
+                      [dict(self.clip, framesEncoded=0)], [dict(self.clip, framesEncoded=True)],
+                      [dict(self.clip, vendorId='0x8086')], [dict(self.clip, encoder='x264enc')],
+                      [dict(self.clip, renderNode=None)]):
+            with self.subTest(clips=clips), self.assertRaises(lab.Failed):
+                self.check(clips)
+
+    def test_hardware_encoding_does_not_prove_hardware_drawing(self):
+        for change in (dict(renderer=None), dict(renderer=dict(self.renderer, mode='software')),
+                       dict(renderer=dict(self.renderer, protocol='x11')), dict(requestedVendor='intel')):
+            with self.subTest(change=change), self.assertRaises(lab.Failed):
+                self.check([self.clip], **change)
+
+    def test_fedora_expects_software_h264_but_still_needs_hardware_drawing(self):
+        for profile in ('fedora-gnome-wayland', 'fedora45-kde-wayland', 'fedora44-budgie-wayland'):
+            self.check([self.soft], profile)
+            with self.assertRaises(lab.Failed):
+                self.check([self.clip], profile)
+            with self.assertRaises(lab.Failed):
+                self.check([self.soft], profile, renderer=dict(self.renderer, mode='software'))
+
+    def test_missing_evidence_cannot_pass_or_mask_an_existing_failure(self):
+        with self.assertRaises(lab.Failed):
+            lab.check_graphics(self.folder, 'amd', 'kubuntu-kde-wayland', self.rows)
+        self.rows[0]['result'] = 'failed'
+        lab.check_graphics(self.folder, 'amd', 'kubuntu-kde-wayland', self.rows)
