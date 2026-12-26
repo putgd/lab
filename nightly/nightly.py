@@ -86,6 +86,7 @@ def main():
     release = None
     if len(sys.argv) == 1 and os.environ.get('WAIT_FOR_DAILY_CUT') == 'yes':
         release = daily_cut.desktop_release()
+        report.publication_time(release.published_at)
         version = release.version
     else:
         version = sys.argv[1] if len(sys.argv) > 1 else newest()
@@ -96,7 +97,7 @@ def main():
         if len(sys.argv) != 1 or str(root) != '/results/cluster' or os.environ.get('NIGHTLY_LIVE') != 'yes':
             raise ValueError('Only scheduled live results can be published')
         evidence.scheduled(root, version, lab.CONFIG['nightly'], putgd.LOCAL, putgd.LABELS,
-                           lambda selected, folder: run(selected, folder, release))
+                           lambda selected, folder: run(selected, folder, release), expected=release.sha if release else None)
         return
     lab.LOGS = root / version
     if (lab.LOGS / 'results.json').exists():
@@ -139,7 +140,7 @@ def run(version, folder, release=None):
     if release:
         if result['build'] != release.sha:
             raise lab.Failed('The receipts do not identify the published nightly commit')
-        result['published_at'] = report.publication_time(release.published_at)
+        result['published_at'] = release.published_at
     result['providers'] = providers(version, result['build'])
     return result
 

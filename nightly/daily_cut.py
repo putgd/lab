@@ -1,11 +1,12 @@
 """Dispatch the existing Nightly workflow once. Desktops independently wait for its public packages."""
+from pathlib import Path
 from typing import NamedTuple
 import gzip
 import http.client
 import json
 import os
 import re
-import subprocess
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -28,6 +29,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class TemporaryFailure(Exception):
+    pass
+
+
+class FailedCI(RuntimeError):
     pass
 
 
@@ -85,13 +90,13 @@ def require_green(sha, token):
     if run['status'] in ('requested', 'waiting', 'pending', 'queued', 'in_progress') and run['conclusion'] is None:
         raise TemporaryFailure('Nightly push CI is pending')
     if run['status'] != 'completed' or run['conclusion'] != 'success':
-        raise RuntimeError('Nightly push CI has not passed')
+        raise FailedCI('Nightly push CI has not passed')
     path = f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
     listing = api(path, token)
     jobs = [item for item in listing['jobs'] if item['name'] == 'CI']
     if (listing['total_count'] != len(listing['jobs']) or len(jobs) != 1 or jobs[0]['head_sha'] != sha
             or jobs[0]['status'] != 'completed' or jobs[0]['conclusion'] != 'success'):
-        raise RuntimeError('Missing successful CI job for this attempt')
+        raise FailedCI('Missing successful CI job for this attempt')
 
 
 def nightly_status(sha, token):
@@ -176,21 +181,37 @@ def wait_catalog(sha):
     wait_until(ready, 15 * 60, 'No UI catalog for ' + sha)
 
 
-def publishing(token):
-    # kubectl uses the desktop controller's in-cluster identity. The agent
-    # kubeconfig used to launch builds cannot read this CronJob.
+def cut_active():
+    # The build agent's kubeconfig cannot read this CronJob. Use the desktop
+    # controller's projected identity and never forward it to another host.
+    root = Path('/var/run/secrets/kubernetes.io/serviceaccount')
+    url = 'https://kubernetes.default.svc/apis/batch/v1/namespaces/nightly/cronjobs/daily-cut'
+    context = ssl.create_default_context(cafile=str(root / 'ca.crt'))
+    request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + (root / 'token').read_text().strip()})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                         urllib.request.HTTPSHandler(context=context))
     try:
-        active = subprocess.check_output(
-            ['kubectl', '-n', 'nightly', 'get', 'cronjob', 'daily-cut', '-o', 'json'],
-            timeout=10, stderr=subprocess.DEVNULL)
-        if json.loads(active).get('status', {}).get('active'):
+        with opener.open(request, timeout=10) as response:
+            return bool(json.load(response).get('status', {}).get('active'))
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code < 500 and error.code != 429:
+            raise
+    except (OSError, http.client.HTTPException):
+        pass
+    raise TemporaryFailure('Could not confirm the daily cut status')
+
+
+def publishing(token):
+    try:
+        if cut_active():
             return True
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, ValueError):
         print('Unable to read the daily cut status, checking GitHub')
     try:
         runs = api('/actions/workflows/nightly.yml/runs?branch=nightly&per_page=30', token)['workflow_runs']
         return any(run['status'] != 'completed' for run in runs)
-    except (RuntimeError, TemporaryFailure):
+    except RuntimeError:
         print('Unable to read workflow status, using the latest publication')
         return False
 
@@ -199,12 +220,22 @@ def desktop_release():
     """Allow an active cut to finish. A later merge cannot invalidate a release."""
     token = os.environ.get('GH_TOKEN')
     deadline = time.monotonic() + 20 * 60
-    while time.monotonic() < deadline and publishing(token):
+    while time.monotonic() < deadline:
+        try:
+            if not publishing(token):
+                break
+        except TemporaryFailure:
+            print('Publication status temporarily unavailable, waiting')
         time.sleep(min(60, max(0, deadline - time.monotonic())))
-    release = latest_public(token)
-    if not release:
-        raise RuntimeError('No complete public nightly available')
-    return release
+
+    def select():
+        release = latest_public(token)
+        if not release:
+            raise RuntimeError('No complete public nightly available')
+        return release
+
+    # A slow cut may have consumed the entire status window.
+    return wait_until(select, 3 * 60, 'Timed out reading the public nightly')
 
 
 def main():
@@ -219,7 +250,13 @@ def main():
         sha = commit('heads/nightly', token)
         version, dispatch = nightly_status(sha, token)
         if dispatch:
-            require_green(sha, token)
+            try:
+                require_green(sha, token)
+            except FailedCI:
+                # A newer push can cancel the run while we are reading it.
+                if commit('heads/nightly', token) != sha:
+                    return None
+                raise
             version, dispatch = nightly_status(sha, token)
         if commit('heads/nightly', token) == sha and time.monotonic() < deadline:
             return sha, version, dispatch

@@ -39,7 +39,16 @@ class Cut(unittest.TestCase):
         self.heads = [SHA, SHA, SHA]
         self.sent = 0
         self.tip = OTHER
-        self.kube = self.enterContext(patch.object(cut.subprocess, 'check_output', return_value=b'{}'))
+        self.kube = self.enterContext(patch.object(cut, 'cut_active', return_value=False))
+
+    def fake_clock(self):
+        clock = self.enterContext(patch.object(cut.time, 'monotonic', return_value=0))
+
+        def advance(seconds):
+            clock.return_value += seconds
+
+        self.pause.side_effect = advance
+        return clock
 
     def reply(self, path, token):
         if path == PUBLIC:
@@ -121,14 +130,10 @@ class Cut(unittest.TestCase):
     def test_new_tip_does_not_restart_ci_deadline(self):
         self.heads = [SHA] * 59 + [OTHER]
         self.runs = []
-        with patch.object(cut.time, 'monotonic', return_value=0) as clock:
-            def advance(seconds):
-                clock.return_value += seconds
-
-            self.pause.side_effect = advance
-            with self.assertRaisesRegex(TimeoutError, 'nightly push CI'):
-                cut.main()
-            self.assertEqual(clock.return_value, 3600)
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(TimeoutError, 'nightly push CI'):
+            cut.main()
+        self.assertEqual(clock.return_value, 3600)
         self.assertEqual(self.heads, [])
         self.assertEqual(self.sent, 0)
 
@@ -158,7 +163,7 @@ class Cut(unittest.TestCase):
                        dict(status='queued', conclusion=None, head_sha=OTHER), dict(conclusion='failure'),
                        dict(conclusion='cancelled'), dict(path='other.yml')):
             with self.subTest(change=change), self.assertRaises(RuntimeError):
-                self.heads = [SHA]
+                self.heads = [SHA, SHA]
                 self.runs = [self.run_info, dict(self.run_info, run_number=100, **change)]
                 cut.main()
         self.assertEqual(self.sent, 0)
@@ -167,10 +172,26 @@ class Cut(unittest.TestCase):
         for jobs in ([], [self.job] * 2, [dict(self.job, head_sha=OTHER)], [dict(self.job, conclusion='cancelled')],
                      [dict(self.job, status='queued')], [dict(self.job, name='Other')]):
             with self.subTest(jobs=jobs), self.assertRaises(RuntimeError):
-                self.heads = [SHA]
+                self.heads = [SHA, SHA]
                 self.jobs = jobs
                 cut.main()
         self.assertEqual(self.sent, 0)
+
+    def test_superseded_failure_follows_new_push_before_dispatch(self):
+        self.heads = [SHA, OTHER, OTHER, OTHER]
+        self.runs = [dict(self.run_info, conclusion='cancelled')]
+
+        def new_push(_):
+            self.assertEqual(self.sent, 0)
+            self.runs = [dict(self.run_info, head_sha=OTHER)]
+            self.jobs = [dict(self.job, head_sha=OTHER)]
+            self.tag_sha = OTHER
+
+        self.pause.side_effect = new_push
+        cut.main()
+        self.pause.assert_called_once_with(60)
+        self.assertEqual(self.sent, 1)
+        self.assertEqual(self.heads, [])
 
     def test_branch_move_before_dispatch_requires_new_green_push(self):
         self.heads = [SHA] + [OTHER] * 5
@@ -221,7 +242,7 @@ class Cut(unittest.TestCase):
         self.assertEqual(cut.desktop_release(), RELEASE)
 
     def test_desktops_wait_only_while_cut_or_workflow_active(self):
-        self.kube.side_effect = [b'{"status":{"active":[{}]}}', b'{}', b'{}']
+        self.kube.side_effect = [True, False, False]
         self.active = [dict(status='in_progress')]
         def publish(_):
             if self.pause.call_count == 2:
@@ -232,14 +253,43 @@ class Cut(unittest.TestCase):
         self.assertEqual(cut.desktop_release(), RELEASE)
         self.assertEqual(self.pause.call_count, 2)
 
-    def test_desktop_wait_is_bounded_even_if_workflow_never_finishes(self):
-        self.releases = [self.release]
-        self.active = [dict(status='queued')]
-        with patch.object(cut.time, 'monotonic', side_effect=[0, 0, 1199, 1200]):
-            self.pause.side_effect = None
+    def test_transient_status_failure_does_not_select_an_old_release(self):
+        self.api.side_effect = [cut.TemporaryFailure(), dict(workflow_runs=[dict(status='queued')]),
+                                dict(workflow_runs=[])]
+        clock = self.fake_clock()
+        with patch.object(cut, 'latest_public', return_value=RELEASE) as latest:
             self.assertEqual(cut.desktop_release(), RELEASE)
-            self.pause.assert_called_once_with(1)
+        self.assertEqual(clock.return_value, 120)
+        latest.assert_called_once_with('reader')
+
+    def test_permanent_status_failure_falls_back_without_waiting(self):
+        self.api.side_effect = RuntimeError('refused')
+        with patch.object(cut, 'latest_public', return_value=RELEASE):
+            self.assertEqual(cut.desktop_release(), RELEASE)
+        self.pause.assert_not_called()
+
+    def test_desktop_retries_release_lookup_after_full_status_wait(self):
+        self.active = [dict(status='queued')]
+        clock = self.fake_clock()
+        with patch.object(cut, 'latest_public', side_effect=[cut.TemporaryFailure(), RELEASE]) as latest:
+            self.assertEqual(cut.desktop_release(), RELEASE)
+        self.assertEqual(clock.return_value, 21 * 60)
+        self.assertEqual(latest.call_count, 2)
         self.assertEqual(self.sent, 0)
+
+    def test_status_and_selection_retries_are_bounded(self):
+        self.api.side_effect = cut.TemporaryFailure()
+        clock = self.fake_clock()
+        with self.assertRaisesRegex(TimeoutError, 'public nightly'):
+            cut.desktop_release()
+        self.assertEqual(self.kube.call_count, 20)
+        self.assertEqual(clock.return_value, 23 * 60)
+
+    def test_permanent_selection_failure_is_not_retried(self):
+        with patch.object(cut, 'latest_public', side_effect=RuntimeError('refused')):
+            with self.assertRaisesRegex(RuntimeError, 'refused'):
+                cut.desktop_release()
+        self.pause.assert_not_called()
 
     def test_status_read_failure_does_not_prevent_selection(self):
         self.kube.side_effect = OSError()
@@ -273,6 +323,36 @@ class Cut(unittest.TestCase):
 
 
 class Transport(unittest.TestCase):
+    def test_cronjob_uses_projected_account_with_no_redirects_or_proxy(self):
+        root = Path('/var/run/secrets/kubernetes.io/serviceaccount')
+        with patch.object(Path, 'read_text', autospec=True, return_value='synthetic\n') as read, \
+                patch.object(cut.ssl, 'create_default_context') as context, \
+                patch.object(cut.urllib.request, 'HTTPSHandler') as https, \
+                patch.object(cut.urllib.request, 'build_opener') as opener:
+            send = opener.return_value.open
+            send.return_value.__enter__.return_value = io.BytesIO(b'{"status":{"active":[{}]}}')
+            self.assertTrue(cut.cut_active())
+            read.assert_called_once_with(root / 'token')
+            context.assert_called_once_with(cafile=str(root / 'ca.crt'))
+            https.assert_called_once_with(context=context.return_value)
+            proxy, redirect, handler = opener.call_args.args
+            self.assertEqual(proxy.proxies, {})
+            self.assertIs(handler, https.return_value)
+            req = send.call_args.args[0]
+            self.assertEqual(req.get_method(), 'GET')
+            self.assertEqual(req.full_url, 'https://kubernetes.default.svc/apis/batch/v1/namespaces/nightly/cronjobs/daily-cut')
+            self.assertEqual(req.get_header('Authorization'), 'Bearer synthetic')
+            self.assertIsNone(redirect.redirect_request(req))
+            self.assertEqual(send.call_args.kwargs, dict(timeout=10))
+            for code in (429, 503):
+                send.side_effect = urllib.error.HTTPError(req.full_url, code, 'busy', {}, io.BytesIO())
+                with self.assertRaises(cut.TemporaryFailure):
+                    cut.cut_active()
+            send.side_effect = urllib.error.HTTPError(req.full_url, 403, 'denied', {}, io.BytesIO())
+            with patch.object(cut, 'api', return_value=dict(workflow_runs=[])) as github:
+                self.assertFalse(cut.publishing('reader'))
+                github.assert_called_once()
+
     def test_malformed_header_rejected_before_transport(self):
         with patch.object(cut.urllib.request, 'build_opener') as opener:
             with self.assertRaisesRegex(ValueError, '^Malformed GitHub credential$'):
@@ -302,7 +382,7 @@ class Selection(unittest.TestCase):
     def test_scheduled_gate_and_manual_and_matrix_isolation(self):
         lab = Mock(LOGS='/results/cluster', CONFIG={'nightly': []})
         evidence, matrix, desktop = Mock(), Mock(), Mock()
-        modules = {'tools.lab': desktop, 'evidence': evidence, 'matrix': matrix, 'private': Mock(), 'report': Mock()}
+        modules = {'tools.lab': desktop, 'evidence': evidence, 'matrix': matrix, 'private': Mock()}
         env = dict(WAIT_FOR_DAILY_CUT='yes', NIGHTLY_LIVE='yes', NIGHTLY_PUBLISH='yes', NIGHTLY='/results/cluster')
         with patch.dict(sys.modules, modules), patch.dict(os.environ, env, clear=True), patch.object(sys, 'path', sys.path[:]), \
                 patch.object(sys, 'argv', ['nightly.py']), patch.object(sys, 'dont_write_bytecode', True), \
@@ -311,8 +391,15 @@ class Selection(unittest.TestCase):
             main = controller['main']
             run = controller['run']
             main.__globals__.update(lab=lab, newest=Mock(return_value=VERSION), run=Mock())
+            gate.return_value = RELEASE._replace(published_at='2026-02-30T00:00:00Z')
+            with self.assertRaises(ValueError):
+                main()
+            evidence.scheduled.assert_not_called()
+            main.__globals__['run'].assert_not_called()
+            gate.reset_mock()
+            gate.return_value = RELEASE
             main()
-            self.assertEqual(evidence.scheduled.call_args.kwargs, {})
+            self.assertEqual(evidence.scheduled.call_args.kwargs, dict(expected=SHA))
             evidence.scheduled.call_args.args[-1](VERSION, 'folder')
             main.__globals__['run'].assert_called_once_with(VERSION, 'folder', RELEASE)
             sys.argv.append(VERSION)
@@ -325,6 +412,7 @@ class Selection(unittest.TestCase):
             del os.environ['E2E_TIER'], os.environ['WAIT_FOR_DAILY_CUT']
             main()
             main.__globals__['newest'].assert_called_once()
+            self.assertIsNone(evidence.scheduled.call_args.kwargs['expected'])
             gate.assert_called_once()
 
             lab.CONFIG = {'nightly': [('desktop', 'deb')], 'registry': 'registry.invalid'}
@@ -340,8 +428,7 @@ class Selection(unittest.TestCase):
 
             receipt['cells']['flow']['observedBuild'] = SHA
             lab.has_image.return_value = False
-            main.__globals__['report'].publication_time.side_effect = lambda value: value
-            with patch.object(cut, 'wait_catalog') as catalog, patch.object(cut.subprocess, 'run') as download:
+            with patch.object(cut, 'wait_catalog') as catalog, patch('subprocess.run') as download:
                 result = run(VERSION, 'folder', RELEASE)
             self.assertEqual(result['published_at'], RELEASE.published_at)
             self.assertEqual(result['build'], SHA)

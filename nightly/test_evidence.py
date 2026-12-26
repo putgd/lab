@@ -152,6 +152,21 @@ class Evidence(unittest.TestCase):
         provider.assert_called_once_with(self.version, 'imgur', self.result['build'])
         run.assert_not_called()
 
+    def test_same_version_requires_the_published_build_before_canary(self):
+        body = evidence.render(self.clean(), self.local, self.labels)
+        run = Mock()
+        args = self.root, self.version, self.rows, self.local, self.labels, run
+        with patch.object(evidence, 'read', return_value=body), patch.object(datetime, 'datetime') as clock, \
+                patch.object(private, 'run', return_value={'imgur': 'passed'}) as provider:
+            clock.now.return_value.date.return_value = datetime.date(2026, 12, 26)
+            with self.assertRaisesRegex(ValueError, 'previously tested build'):
+                evidence.scheduled(*args, expected='b' * 40)
+            provider.assert_not_called()
+            self.assertFalse((self.root / 'canary.json').exists())
+            evidence.scheduled(*args, expected=self.result['build'])
+            provider.assert_called_once_with(self.version, 'imgur', self.result['build'])
+        run.assert_not_called()
+
     def test_canary_failure(self):
         with patch.object(private, 'run', return_value={'imgur': 'challenge'}), patch.object(evidence, 'add', return_value='verified') as add:
             with self.assertRaises(RuntimeError):
