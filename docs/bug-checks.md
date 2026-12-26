@@ -146,7 +146,9 @@ Run this **instead of** the single desktop command. Keep the app branch unchange
 
 ### Set up the comparison harness
 
-After [choosing the desktop and recipe](#find-the-desktop-and-recipe), run this block once for all comparison modes. The nightly pin `8c38027` ignores `comparisonTheme`. This clean worktree adds [comparison support](https://github.com/putgd/test-harness/pull/45) so each side records its dark theme and assertion steps. It leaves `nightly/harness.rev` unchanged.
+After [choosing the desktop and recipe](#find-the-desktop-and-recipe), run this block once with the harness revision for your comparison. The nightly pin `8c38027` ignores `comparisonTheme`. This clean worktree adds [comparison support](https://github.com/putgd/test-harness/pull/45) so each side records its dark theme and assertion steps. It leaves `nightly/harness.rev` unchanged.
+
+For `--inventory-only`, use a controller that includes [lab #63](https://github.com/putgd/lab/pull/63) and an app branch that includes [the inventory renderer and checker](https://github.com/putgd/put.gd-desktop/pull/4020). Use a harness revision that includes [inventory verification](https://github.com/putgd/test-harness/pull/92). The Kubuntu trial used `COMPARE_REV=974a924291ec546ef7eced8a7496bce1b2c81031` in place of the first line below. If the revision is unavailable locally, fetch the reviewed PR head before creating the worktree.
 
 ```sh
 COMPARE_REV=dc84b7d3cc23faaef6f55ee1759b74e5faa3a272
@@ -176,7 +178,7 @@ The command prints the private manifest path at startup. Wait for it to finish b
 
 ```sh
 read -r -p 'Comparison manifest: ' REPORT
-jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,privateTransfer,wallSeconds,overlapBuild,before,after,problem}' "$REPORT"
+jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,privateTransfer,candidateCatalog,wallSeconds,overlapBuild,before,after,problem}' "$REPORT"
 PAIR=$(dirname "$REPORT")
 if jq -e '.frame and .before.picture and .after.picture' "$REPORT" >/dev/null; then
   sha256sum "$PAIR/before.png" "$PAIR/after.png"
@@ -201,13 +203,21 @@ Read the verdicts and any `problem` fields. Open each available `receipt` relati
 
 Start with the [comparison harness setup](#set-up-the-comparison-harness). The examples assume the Kubuntu folder check. For a different local recipe, change or omit `--frame`. For another desktop, update the package filename in the published baseline prompt to match its native asset.
 
-**Compress private transfers.** Add `--compress` to the [basic command](#run-a-basic-comparison) or any other `compare.py` example. Each private build sends the package and full UI catalog to the controller with gzip level 1. The controller also compresses desktop uploads, including verified cache hits. Published baselines, source and harness uploads, and result downloads stay unchanged.
+**Compress private transfers.** Add `--compress` to the [basic command](#run-a-basic-comparison) or any other `compare.py` example. Each private build sends the package and either the full catalog or the requested inventory to the controller with gzip level 1. The controller also compresses desktop uploads, including verified cache hits. Published baselines, source and harness uploads, and result downloads stay unchanged.
 
 The controller checks the expanded size and SHA-256, then validates and repacks the archive. The desktop checks the compressed upload’s SHA-256 before extraction. These checks verify transfer integrity. They cannot establish that the build is trustworthy.
 
 The manifest records `privateTransfer` as `gzip-1` when requested. Compression leaves compilation and desktop checks unchanged. Compare logged byte counts and transfer times for otherwise identical runs with the same cache state. Use `before.elapsedSeconds` and `after.elapsedSeconds` for each side. Only `--overlap-build` also reports `wallSeconds` for the pair.
 
-**Rebuild both sides.** When dependencies change, add `--cold` to the [basic command](#run-a-basic-comparison) to rebuild both sides without caching. Omit `--published-nightly`, `--package-sha256`, `--trusted-compiler`, `--compiler-seed`, `--overlap-build` and `--edit`.
+**Skip synthetic reference pictures on the branch.** Use one eligible local recipe in a native DEB or RPM container. Add `--trusted-compiler --inventory-only` to the [basic command](#run-a-basic-comparison) only after reviewing the development branch and deciding you trust its code and build steps. The trusted compiler restrictions below apply even without `--edit`. Compression, a compiler seed and overlap are optional.
+
+The branch (**after**) supplies control geometry, text and sensitive field information from the same build as the package. It skips synthetic PNGs. You do not need to qualify each branch with a full render and parity check first. **Before** keeps its full catalog and all baseline checks. Both desktops still perform the action and capture evidence. Package, build, receipt, sensitive-data scan and frame checks still apply.
+
+Look for `candidateCatalog` set to `private-inventory-v1`. The candidate run plan, suite result, receipt environment and terminal record must all carry the same `inventorySha256`. The controller checks each digest against the inventory proof. Missing or mismatched proof stops the comparison. A request for a reference PNG or a state without a control inventory blocks the check, even if the recipe catches the error. There is no automatic fallback. Treat a blocked check as missing evidence. For recipes that need those references, omit `--inventory-only`.
+
+One private Kubuntu run of `settings_folders.config_file` took 257.511 seconds with a published baseline, refreshed seed, overlap, compression and inventory. Both desktops passed and showed Dolphin selecting `config.json`. That pair confirms the action on those builds only. It cannot establish a speedup from inventory alone, prove catalog parity or count toward map coverage or release acceptance.
+
+**Rebuild both sides.** When dependencies change, add `--cold` to the [basic command](#run-a-basic-comparison) to rebuild both sides without caching. Omit `--published-nightly`, `--package-sha256`, `--trusted-compiler`, `--inventory-only`, `--compiler-seed`, `--overlap-build` and `--edit`.
 
 **Compare one more edit.** Use this only for a reviewed development branch whose code and build steps you trust. Keep the reviewed app worktree unchanged from launch until the edit prompt. Each snapshot’s commit must differ from both the baseline and the local `origin/nightly` tip. Use a digest-pinned builder and a branch other than `main` or `nightly`. Detached HEAD is ineligible. Run in the foreground.
 
