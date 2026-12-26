@@ -34,7 +34,8 @@ spec:
             - { name: {{ upper $name }}, value: {{ get $.Values $name | quote }} }
             {{- end }}
           resources: # a build may use every idle core. A full machine shares its cores by these requests, so desktops (1) come first.
-            requests: { cpu: 250m, memory: 8Gi }
+            # A cold private build compiles the package and renderer before its deadline.
+            requests: { cpu: {{ ternary "6" "250m" .Values.private | quote }}, memory: 8Gi }
             limits: { memory: 20Gi }
           volumeMounts:
             - { name: script, mountPath: /lab }

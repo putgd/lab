@@ -19,21 +19,23 @@ compiled, installed or tested on this computer.
 import argparse
 import concurrent.futures
 import datetime
+import gzip
 import hashlib
 import json
 import os
 import pathlib
 import re
 import secrets
-import shutil
 import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 LAB = pathlib.Path(__file__).resolve().parent
 CONFIG = json.loads((LAB / 'lab.json').read_text())
@@ -45,6 +47,10 @@ LOGS = pathlib.Path.home() / '.cache/putgd-lab' / f'{datetime.datetime.now():%Y%
 MANIFESTS = 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, ' \
             'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
 jobs = set()  # still to remove from the cluster
+BUILD_BYTES = 1024**3
+RESULT_BYTES = 4 * 1024**3
+MAX_ENTRIES = 50000
+TRANSFER_SECONDS = 240  # the desktop waits five minutes for collection
 
 
 class Failed(Exception):
@@ -174,8 +180,12 @@ def start(name, chart, values):
     files.write_text(json.dumps(values))
     manifest = run('helm', 'template', name, str(LAB / 'charts' / chart), '--values', str(files))
     files.unlink()
-    jobs.add(name)
+    # Only cancel private jobs whose creation we saw succeed.
+    if not values.get('private'):
+        jobs.add(name)
     run(*KUBECTL, 'create', '-f', '-', input=manifest)
+    if values.get('private'):
+        jobs.add(name)
 
 
 def remove(*names):
@@ -185,10 +195,12 @@ def remove(*names):
         jobs.difference_update(names)
 
 
-def pod(name, what):
+def pod(name, what, cancelled=None):
     """The job's pod once its container runs or has ended."""
     waiting = stuck = 0
     while True:
+        if cancelled is not None and cancelled.is_set():
+            raise Failed(f'Cancelled {what}.')
         found = json.loads(run(*KUBECTL, 'get', 'pods', '-l', f'job-name={name}', '-o', 'json'))['items']
         if found:
             status = found[0]['status']
@@ -211,14 +223,17 @@ def follow(name, log, line_seen):
     while True:
         with subprocess.Popen([*KUBECTL, 'logs', '--follow', f'job/{name}'], stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, errors='replace') as output, log.open('w') as copy:
-            for number, line in enumerate(output.stdout):
-                copy.write(line)
-                copy.flush()
-                if number >= seen:  # not again after a broken connection
-                    seen = number + 1
-                    if line_seen(line.rstrip()):
-                        output.terminate()
-                        return True
+            try:
+                for number, line in enumerate(output.stdout):
+                    copy.write(line)
+                    copy.flush()
+                    if number >= seen:  # not again after a broken connection
+                        seen = number + 1
+                        if line_seen(line.rstrip()):
+                            return True
+            finally:
+                if output.poll() is None:
+                    output.kill()
         for _ in range(20):  # the job's result comes a moment after its last line
             job = json.loads(run(*KUBECTL, 'get', 'job', name, '-o', 'json'))
             for condition in job['status'].get('conditions', []):
@@ -233,7 +248,7 @@ def tail(log, lines):
 
 # The three things it does
 
-def build(source, package, *, private=None):
+def build(source, package, *, private=None, cancelled=None):
     """Return a registry tag for normal builds or a temporary package and catalog archive for private ones."""
     settings = CONFIG['packages'][package]
     image = build_image(source, package)
@@ -246,9 +261,11 @@ def build(source, package, *, private=None):
     else:
         tag = ''  # no cache lookup, registry login or push in a private job
     name, log = f'build-{RUN}-{package}', LOGS / f'build-{package}.log'
+    if cancelled is not None and cancelled.is_set():
+        raise Failed(f'Cancelled {package}.')
     start(name, 'build', {**settings, 'package': package, 'image': image, 'tag': tag, 'commit': source.commit,
                           'base': source.base, **({'private': True, 'minutes': 60} if private is not None else {})})
-    where = pod(name, package)
+    where = pod(name, package, cancelled)
     run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
         input=source.pack())
 
@@ -263,10 +280,9 @@ def build(source, package, *, private=None):
     if private is not None:
         archive = private / f'{package}.tar'
         with archive.open('xb') as output:
-            status = subprocess.run([*KUBECTL, 'exec', where, '--', 'cat', '/work/private.tar'], stdout=output)
+            private_transfer([*KUBECTL, 'exec', where, '--', 'cat', '/work/private.tar'],
+                             lambda stream: take_private_build(stream, output, package))
         remove(name)
-        if status.returncode or not archive.stat().st_size:
-            raise Failed(f'Could not take the private {package} build.')
         return archive
     jobs.discard(name)  # it still saves its folder for the next build, and removes itself
     return tag
@@ -324,29 +340,159 @@ def private_checks(harness, args, temporary, pool):
         raise Failed('Private builds require a desktop with its own supported native package.')
     source = Source(temporary, args.source, args.commit, args.pr)
     recipes = {d: private_recipes(harness, desktops[d]['checks'], args.recipes, source.identity) for d in packages}
-    builds = {p: pool.submit(build, source, p, private=temporary) for p in set(packages.values())}
-    archives = {p: job.result() for p, job in builds.items()}
+    cancelled = threading.Event()
+    builds = {pool.submit(build, source, p, private=temporary, cancelled=cancelled): p
+              for p in dict.fromkeys(packages.values())}
+    archives = {}
+    try:
+        for job in concurrent.futures.as_completed(builds):
+            archives[builds[job]] = job.result()
+    except Exception:
+        # Deleting a running sibling also ends its blocking kubectl logs/exec.
+        # A job still being created sees the event in pod() and the final cleanup takes it.
+        cancelled.set()
+        for job in builds:
+            job.cancel()
+        siblings = {f'build-{RUN}-{p}' for p in builds.values()}
+        remove(*jobs.intersection(siblings))
+        raise
     return pool.map(lambda d: checks(harness, d, None, recipes[d], packages[d], args.node, args.minutes, args.red,
                                      archive=archives[packages[d]], identity=source.identity), packages)
 
 
-def take_private_results(stream, folder):
-    """A private pod controls its tar stream. Copy only new regular files below an empty directory."""
-    folder.mkdir(mode=0o700)
-    remaining = 4 * 1024**3
-    with tarfile.open(fileobj=stream, mode='r|gz') as archive:
-        for entry in archive:
-            path = pathlib.PurePosixPath(entry.name)
-            if path.is_absolute() or '..' in path.parts or not (entry.isfile() or entry.isdir()):
-                raise Failed('Unsafe file in the desktop results.')
-            remaining -= entry.size
+def private_transfer(command, consume):
+    """Bound both reads and the final wait. Never wait for a rejected writer to finish."""
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as sender:
+        timer = threading.Timer(TRANSFER_SECONDS, sender.kill)
+        timer.start()
+        try:
+            consume(sender.stdout)
+            sender.stdout.close()
+            if sender.wait():
+                raise Failed('Private transfer failed or timed out.')
+        except (EOFError, zlib.error, UnicodeError) as error:
+            raise Failed('Invalid private archive.') from error
+        finally:
+            timer.cancel()
+            if sender.poll() is None:
+                sender.kill()
+
+
+def private_members(stream, *, build):
+    """Yield plain tar members. The caller consumes exactly entry.size bytes before resuming."""
+    # Both senders use GNU tar. Results can have long evidence paths. Reject other extensions
+    # before tarfile can allocate from their sizes or interpret alternate names and sizes.
+    remaining = BUILD_BYTES if build else RESULT_BYTES
+    block = tarfile.BLOCKSIZE
+    long_name = None
+    for number in range(MAX_ENTRIES + 1):
+        if build:
+            remaining -= block
             if remaining < 0:
-                raise Failed('Private desktop results exceed 4 GiB.')
+                raise Failed('Private build exceeds the transfer limit.')
+        header = stream.read(block)
+        if header == bytes(block):
+            # The second end block and any record padding must all be zero.
+            limit = min(remaining, tarfile.RECORDSIZE) if build else tarfile.RECORDSIZE
+            tail = stream.read(limit + 1)
+            if long_name is not None or not block <= len(tail) <= limit or len(tail) % block or any(tail):
+                raise Failed('Invalid end of private archive.')
+            return
+        try:
+            entry = tarfile.TarInfo.frombuf(header, 'utf-8', 'strict')
+        except (tarfile.HeaderError, UnicodeError) as error:
+            raise Failed('Invalid private archive header.') from error
+        if number >= MAX_ENTRIES or entry.size < 0:
+            raise Failed('Invalid size or too many private archive entries.')
+        padding = -entry.size % block
+        remaining -= entry.size + (padding if build else 0)
+        if remaining < 0:
+            raise Failed('Private archive exceeds the transfer limit.')
+        if not build and entry.type == tarfile.GNUTYPE_LONGNAME and long_name is None and entry.size <= 4096:
+            long_name = stream.read(entry.size).removesuffix(b'\0').decode()
+        else:
+            if (entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE)
+                    or (entry.isdir() and entry.size)):
+                raise Failed('Unsafe file in the private archive.')
+            if long_name is not None:
+                entry.name, long_name = long_name, None
+            yield entry
+        stream.read(padding)
+
+
+def take_private_build(stream, output, package):
+    """Read only plain tar headers. Rebuild them so GNU tar never interprets pod-supplied metadata."""
+    directories = {'putgd', 'catalog', 'catalog/large-text', 'catalog/widths', 'catalog/widths-large-text'}
+    required = {'putgd/SHA256SUMS', 'putgd/build-info.json', 'catalog/manifest.json'}
+    version = r'[0-9]+\.[0-9]+\.[0-9]+~dev\+g[0-9a-f]{12}'
+    if CONFIG['packages'][package]['format'] == 'DEB':
+        native = re.compile(rf'putgd/putgd_{version}_amd64\.deb')
+    else:
+        native = re.compile(rf'putgd/putgd-{version}-1\.fc{package.removeprefix("fedora")}\.x86_64\.rpm')
+    seen = set()
+    found = False
+    with tarfile.open(fileobj=output, mode='w|', format=tarfile.USTAR_FORMAT) as archive:
+        for entry in private_members(stream, build=True):
+            name = entry.name
+            parent, _, base = name.rpartition('/')
+            if name in seen:
+                raise Failed('Duplicate entry in the private build.')
+            seen.add(name)
+            if entry.isdir():
+                if name not in directories:
+                    raise Failed('Unexpected directory in the private build.')
+            elif native.fullmatch(name):
+                if found or not entry.size:
+                    raise Failed('Expected one private native package.')
+                found = True
+            elif name in required:
+                if not entry.size:
+                    raise Failed('Empty private build metadata.')
+            elif not (parent in directories and parent != 'putgd'
+                      and (re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*\.(png|json)', base)
+                           or name == 'catalog/tray-native-layout.txt')):
+                raise Failed('Unexpected file in the private build.')
+            clean = tarfile.TarInfo(name)
+            clean.size = entry.size
+            if entry.isdir():
+                clean.type, clean.mode = tarfile.DIRTYPE, 0o755
+            archive.addfile(clean, stream)
+    if not found or not required <= seen:
+        raise Failed('Incomplete private build.')
+
+
+def take_private_results(stream, folder):
+    """Copy only new regular files below an empty directory."""
+    folder.mkdir(mode=0o700)
+    with gzip.GzipFile(fileobj=stream, mode='rb') as data:
+        for entry in private_members(data, build=False):
+            path = pathlib.PurePosixPath(entry.name)
+            if path.is_absolute() or '..' in path.parts or len(path.parts) > 64:
+                raise Failed('Unsafe file in the desktop results.')
             if entry.isfile():
                 target = folder / path
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.extractfile(entry) as src, target.open('xb') as dest:
-                    shutil.copyfileobj(src, dest)
+                with target.open('xb') as dest:
+                    left = entry.size
+                    while left:
+                        chunk = data.read(min(left, 65536))
+                        if not chunk:
+                            raise Failed('Incomplete private results.')
+                        dest.write(chunk)
+                        left -= len(chunk)
+
+
+def private_rows(rows):
+    if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get('recipe'), str) or not row['recipe']
+            or row.get('result') not in ('passed', 'failed', 'couldnt-run')
+            or type(row.get('seconds')) is not int or row['seconds'] < 0
+            or not isinstance(row.get('reason'), str) for row in rows):
+        raise Failed('Malformed private results.')
+    if len({row['recipe'] for row in rows}) != len(rows):
+        raise Failed('Duplicate private recipe results.')
+    return rows
 
 
 def check_private_receipt(folder, settings, results):
@@ -354,16 +500,38 @@ def check_private_receipt(folder, settings, results):
     plans = list((folder / 'runs').glob('*/run.json'))
     if len(plans) != 1:
         raise Failed(f'Expected one private run in {folder}.')
-    plan = json.loads(plans[0].read_bytes())
-    attempts = json.loads(plans[0].with_name('results.json').read_bytes())['results']
+
+    def read(path):
+        try:
+            if path.stat().st_size > 16 * 1024**2:
+                raise Failed(f'Oversized private receipt in {folder}.')
+            value = json.loads(path.read_bytes())
+        except (OSError, ValueError, RecursionError) as error:
+            raise Failed(f'Unreadable private receipt in {folder}.') from error
+        if not isinstance(value, dict):
+            raise Failed(f'Malformed private receipt in {folder}.')
+        return value
+
+    plan = read(plans[0])
+    attempts = private_rows(read(plans[0].with_name('results.json')).get('results'))
+    private_rows(results)
     private = settings['privateSource']
-    if (plan.get('privateSource') != private or plan.get('commit') != private['commit']
+    planned = plan.get('recipes')
+    requested = sorted(settings['recipes'].split(','))
+    fields = ('recipe', 'result', 'seconds', 'reason')
+    if (plan.get('privateSource') != private
+            or any(type(plan['privateSource'][k]) is not type(v) for k, v in private.items())
+            or plan.get('commit') != private['commit']
             or plan.get('tag') != 'private-' + private['commit'] or plan.get('desktop') != settings['profile']
             or plan.get('red') is not False or settings['red']
-            or sorted(row['recipe'] for row in results) != sorted(settings['recipes'].split(','))
-            or [(r['recipe'], r['result']) for r in attempts] != [(r['recipe'], r['result']) for r in results]
-            or any(r.get('source', {}).get('commit') != private['harness']
-                   or r.get('source', {}).get('changed') != [] for r in attempts)):
+            or not isinstance(planned, list)
+            or any(not isinstance(r, dict) or not isinstance(r.get('name'), str) for r in planned)
+            or sorted(r['name'] for r in planned) != requested
+            or sorted(row['recipe'] for row in results) != requested
+            or len(attempts) != len(results)
+            or any(a[k] != r[k] for a, r in zip(attempts, results) for k in fields)
+            or any(not isinstance(r.get('source'), dict) or r['source'].get('commit') != private['harness']
+                   or r['source'].get('changed') != [] for r in attempts)):
         raise Failed(f'Inconsistent private run receipt in {folder}.')
 
 
@@ -380,6 +548,7 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                       title=f'{recipes} on {desktop}, {version}')
     else:
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
+        settings['resultsId'] = secrets.token_hex(16)
         (folder / 'source.json').write_text(json.dumps(settings, indent=2) + '\n')
         values.update(private=True, title=f'Private checks on {desktop}')
     start(name, 'desktop', values)
@@ -393,25 +562,36 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         'mkdir ~/repo && tar -xz -C ~/repo && touch ~/repo-sent',
         input=source.bundle)
     results = []
+    received = False
+    prefix = 'RESULTS ' if archive is None else f"RESULTS {settings['resultsId']} "
 
     def step(line):
-        if match := re.match(r' *\d+/\d+ (\S+) +(\d+)s (.*)', line):
+        nonlocal received
+        if match := re.match(r' *\d+/\d+ (\S+) +(\d+)s (.*)', line.removeprefix('suite: ')):
             say(desktop, f'{match[1]}, {match[2]} s, {match[3] if match[1] != "passed" else match[3].split(":")[0]}'[:400])
-        if line.startswith('RESULTS '):
-            results.extend(json.loads(line[8:]))
+        if line.startswith(prefix):
             # Stream out and unpack before signalling results-taken, so the container stays alive until the stream finishes.
-            with subprocess.Popen([*as_lab, 'tar -cz -C ~/work/map-suite/runs .'],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as sender:
-                if archive is not None:
-                    take_private_results(sender.stdout, folder / 'runs')
-                else:
+            command = [*as_lab, 'tar -cz -C ~/work/map-suite/runs .']
+            if archive is not None:
+                if received:
+                    raise Failed(f'Duplicate private results from {desktop}.')
+                received = True
+                try:
+                    results.extend(private_rows(json.loads(line[len(prefix):])))
+                except (ValueError, RecursionError) as error:
+                    raise Failed(f'Malformed private results from {desktop}.') from error
+                private_transfer(command, lambda stream: take_private_results(stream, folder / 'runs'))
+            else:
+                results.extend(json.loads(line[len(prefix):]))
+                with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as sender:
                     extract = subprocess.run(['tar', '-xz', '-C', folder], stdin=sender.stdout, capture_output=True)
-                sender.stdout.close()
-                sender_err = sender.stderr.read().decode(errors='replace').strip()
-                if sender.wait():
-                    raise Failed(f'copying results from {desktop} failed: {sender_err}')
-                if archive is None and extract.returncode:
-                    raise Failed(f'tar -xz -C {folder} ...: {extract.stderr.decode(errors="replace").strip()}')
+                    sender.stdout.close()
+                    sender_err = sender.stderr.read().decode(errors='replace').strip()
+                    if sender.wait():
+                        raise Failed(f'copying results from {desktop} failed: {sender_err}')
+                    if extract.returncode:
+                        raise Failed(f'tar -xz -C {folder} ...: {extract.stderr.decode(errors="replace").strip()}')
             run(*as_lab, 'touch ~/results-taken')
     passed = follow(name, folder / 'log.txt', step)
     remove(name)

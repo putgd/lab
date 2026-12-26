@@ -86,12 +86,21 @@ subprocess.run([sys.executable, '-c',
                 '.replace("RULES_JSON", repr(json.dumps(rules)))\n'
                 '    subprocess.run(["sh", "-e"], input=script, text=True, check=True)\n',
                 settings['profile']], cwd=REPO, check=True)
-suite = subprocess.run([sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'],
-                        '--package', kind, '--recipes', settings['recipes'], '--parked', '--in-a-row', '99',
-                        *extra, *(['--red'] if settings.get('red') else [])], cwd=REPO, stderr=subprocess.STDOUT)
+command = [sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'],
+           '--package', kind, '--recipes', settings['recipes'], '--parked', '--in-a-row', '99',
+           *extra, *(['--red'] if settings.get('red') else [])]
+if private:
+    # A check can echo arbitrary desktop text. Only this driver can end the run with a RESULTS line.
+    with subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors='replace') as suite:
+        for line in suite.stdout:
+            print('suite: ' + line.rstrip('\n'), flush=True)
+else:
+    suite = subprocess.run(command, cwd=REPO, stderr=subprocess.STDOUT)
 runs = list((SUITE / 'runs').glob('*/results.json'))
 results = json.loads(runs[0].read_text())['results'] if runs else []
 planned = len(json.loads((runs[0].parent / 'run.json').read_text())['recipes']) if runs else 0
-print('RESULTS ' + json.dumps([{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]), flush=True)
+prefix = 'RESULTS ' + (settings['resultsId'] + ' ' if private else '')
+print(prefix + json.dumps([{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]), flush=True)
 wait('Someone to take the results', (HOME / 'results-taken').exists, 300)
 sys.exit(0 if suite.returncode == 0 and results and len(results) == planned and all(r['result'] == 'passed' for r in results) else 1)

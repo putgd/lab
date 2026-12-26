@@ -9,8 +9,14 @@ step() { echo "== $*"; }
 
 src=/work/src # always the same path: compilers and CMake write it into what they make
 last=/cache/$PACKAGE/last
-export CCACHE_DIR=/cache/ccache CCACHE_BASEDIR=$src CCACHE_MAXSIZE=20G
-export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+if [[ $PRIVATE == true ]]; then
+  # A private build starts fresh and throws away its cache with the pod.
+  unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER
+  export CCACHE_DISABLE=1
+else
+  export CCACHE_DIR=/cache/ccache CCACHE_BASEDIR=$src CCACHE_MAXSIZE=20G
+  export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+fi
 git config --global --add safe.directory '*'
 git config --global gc.autoDetach false
 git config --global advice.detachedHead false
@@ -76,7 +82,7 @@ if [[ $OPTIONS == *-DPUTGD_BUNDLE_ORT=ON* ]]; then
 fi
 
 step "Compiling"
-ccache --zero-stats > /dev/null
+[[ $PRIVATE == true ]] || ccache --zero-stats > /dev/null
 fast=()
 # Compress quickly: this package only travels across the lab.
 case $FORMAT in
@@ -88,7 +94,7 @@ cmake --preset release -DPUTGD_OCR=ON -DBUILD_TESTING=OFF -DPUTGD_LAB_FIXTURE=OF
   -DPUTGD_RELEASE_TAG= -DPUTGD_BUNDLE_PROTON=ON -DCMAKE_INSTALL_PREFIX=/usr -DPUTGD_PACKAGE_TARGET="$PACKAGE" \
   "${fast[@]}" $OPTIONS "${extra_cmake[@]}"
 cmake --build --preset release --parallel "$(nproc)"
-ccache --show-stats
+[[ $PRIVATE == true ]] || ccache --show-stats
 
 step "Packaging"
 drop build/release-packages
