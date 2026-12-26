@@ -7,6 +7,14 @@
 set -euo pipefail
 step() { echo "== $*"; }
 
+# Only an explicit request in a private comparison compiler may omit PNGs.
+if [[ -v PUTGD_PRIVATE_INVENTORY ]]; then
+  [[ $PUTGD_PRIVATE_INVENTORY == 1 && $PRIVATE == true && ${COMPILER_SESSION:-} == worktree &&
+     ( ${COMPILER_STAGE:-} == seed || ${COMPILER_STAGE:-} == build ) &&
+     ${PREPARE_SEED:-false} == false && -z $VERIFY && -z $TAG && -z $BASE ]] || exit 2
+  export -n PUTGD_PRIVATE_INVENTORY
+fi
+
 src=/work/src # always the same path: compilers and CMake write it into what they make
 last=/cache/$PACKAGE/last
 if [[ $PRIVATE == true ]]; then
@@ -75,6 +83,10 @@ fi
 
 if [[ ${COMPILER_SESSION:-} == worktree ]]; then
   [[ $(git rev-parse HEAD) == "$COMMIT" && $(git rev-parse HEAD^{tree}) == "$SOURCE_TREE" ]] || exit 2
+  if [[ -v PUTGD_PRIVATE_INVENTORY && ! -f tools/ci/check_catalog_inventory.py ]]; then
+    echo "This snapshot has no private inventory checker" >&2
+    exit 2
+  fi
   # Require the declared size, including headroom above ccache's advisory target.
   [[ $(stat -f -c %T /compiler) == tmpfs ]] || exit 2
   read -r blocks size < <(stat -f -c '%b %S' /compiler)
@@ -173,7 +185,13 @@ if [[ $PRIVATE == true ]]; then
   step "Rendering the private UI catalog"
   # Native test configuration requires both tools, even for an offscreen render.
   parallel_catalog=false
-  if [[ ${COMPILER_SESSION:-} == worktree && ( -n ${COMPILER_SEED:-} || ${PREPARE_SEED:-} == true ) ]]; then
+  if [[ -v PUTGD_PRIVATE_INVENTORY ]]; then
+    if [[ $FORMAT == RPM ]]; then
+      bash tools/ci/install-packages.sh xorg-x11-server-Xvfb libfaketime
+    else
+      bash tools/ci/install-packages.sh xvfb libfaketime
+    fi
+  elif [[ ${COMPILER_SESSION:-} == worktree && ( -n ${COMPILER_SEED:-} || ${PREPARE_SEED:-} == true ) ]]; then
     parallel_catalog=true
     bash tools/ci/install-packages.sh xvfb libfaketime
   elif ! command -v Xvfb >/dev/null || ! command -v xvfb-run >/dev/null; then
@@ -201,17 +219,22 @@ cmake_language(DEFER CALL private_catalog)
 CMAKE
   cmake -S . -B build/release -DBUILD_TESTING=ON -DCMAKE_PROJECT_putgd_INCLUDE="$src/build/catalog.cmake"
   cmake --build --preset release --target putgd-ui-catalog --parallel "$(nproc)"
-  if $parallel_catalog; then
-    python3 tools/ci/check_catalog_render.py --catalog build/release/putgd-ui-catalog \
-      --scheme dark --output /work/catalog --sharded
+  if [[ -v PUTGD_PRIVATE_INVENTORY ]]; then
+    step "Generating the private widget inventory"
+    PUTGD_PRIVATE_INVENTORY="$PUTGD_PRIVATE_INVENTORY" python3 -IB /lab/private-inventory.py
   else
-    QT_QPA_PLATFORM=offscreen PUTGD_CATALOG_THEME=dark build/release/putgd-ui-catalog /work/catalog
-  fi
-  python3 -c 'from pathlib import Path
+    if $parallel_catalog; then
+      python3 tools/ci/check_catalog_render.py --catalog build/release/putgd-ui-catalog \
+        --scheme dark --output /work/catalog --sharded
+    else
+      QT_QPA_PLATFORM=offscreen PUTGD_CATALOG_THEME=dark build/release/putgd-ui-catalog /work/catalog
+    fi
+    python3 -c 'from pathlib import Path
 from tools.ci.check_catalog_render import render_problem
 problem = render_problem(Path("/work/catalog"))
 if problem:
     raise SystemExit(problem)'
+  fi
   mkdir /work/putgd
   (cd build/release-packages && cp SHA256SUMS build-info.json ./*."${FORMAT,,}" /work/putgd/)
   tar -C /work -cf /work/private.tar putgd catalog

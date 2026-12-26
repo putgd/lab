@@ -1170,9 +1170,21 @@ def send_compressed_build(where, data, size, directory):
 
 
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
-           identity=None, session=None, trial=None, delivery=None, comparison=None, compress=False):
+           identity=None, session=None, trial=None, delivery=None, comparison=None, compress=False, inventory=None):
     """Run the independent harness on a published release or a private package and catalog."""
     private = archive is not None or comparison is not None
+    if inventory is not None:
+        import baseline
+        import inventory_proof
+        if (archive is None or not isinstance(session, SessionJobs) or red is not False
+                or any(v is not None for v in (version, comparison, trial, delivery, gpu))
+                or not identity or identity.get('kind') != 'worktree' or identity.get('comparisonTheme') != 'dark'
+                or CONFIG['desktops'][desktop]['package'] != package or ',' in recipes
+                or private_recipes(source, CONFIG['desktops'][desktop]['checks'], recipes, identity) != recipes):
+            raise Failed('Expected a single private inventory comparison.')
+        with archive.open('rb') as data:
+            if baseline.digest(data) != inventory['archiveSha256']:
+                raise Failed('The private inventory archive changed before delivery.')
     if comparison is not None:
         if (any(v is not None for v in (archive, version, trial, delivery, gpu)) or red
                 or (session is not None and not isinstance(session, SessionJobs))
@@ -1211,6 +1223,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                           title=f'{recipes} on {desktop}, {version}')
     else:
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
+        if inventory is not None:
+            settings['inventory'] = inventory_proof.admission(sys.modules[__name__], source, settings, inventory)
         if comparison is not None:
             settings['publishedNightly'] = comparison
             nightly = comparison['build']['version']
@@ -1454,19 +1468,22 @@ def session_container(name, stage, expected):
     raise Failed(f'Compiler container {stage} did not start within fifteen minutes: {reason}')
 
 
-def session_command(source, stage, where):
+def session_command(source, stage, where, *, inventory_only=False):
+    if inventory_only and (stage not in ('seed', 'build') or source.identity['kind'] != 'worktree'):
+        raise Failed('Inventory requires a trusted worktree compiler.')
     return [*KUBECTL, 'exec', where, '-c', stage, '-i', '--', 'env', 'COMPILER_SESSION=worktree',
             f'COMMIT={source.commit}', f'COMMIT_COUNT={source.private_input[0]}', f'SOURCE_TREE={source.tree}',
-            'bash', '/lab/build.sh']
+            *(['PUTGD_PRIVATE_INVENTORY=1'] if inventory_only else []), 'bash', '/lab/build.sh']
 
 
-def session_build(source, package, image, stage, where, directory, *, record=None, compress=False):
+def session_build(source, package, image, stage, where, directory, *, record=None, compress=False, inventory_only=False):
     """Send the source once. Only reads of the completed archive may retry."""
     import baseline
 
     lab = sys.modules[__name__]
     inputs = baseline.recipe(lab, source, package, image)
-    command = session_command(source, stage, where)
+    mode = {'inventory_only': True} if inventory_only else {}
+    command = session_command(source, stage, where, **mode)
     log = LOGS / f'{stage}-{package}.log'
     started = time.monotonic()
     say(stage, f'building {source.commit} in {where}, log {log}')
@@ -1474,19 +1491,25 @@ def session_build(source, package, image, stage, where, directory, *, record=Non
         built = subprocess.run(command, input=source.private_input[1], stdout=output, stderr=subprocess.STDOUT)
     if built.returncode:
         raise Failed(f'Compiler session failed during {stage}. See {log}.')
-    return session_collect(inputs, stage, where, directory, started, record, compress=compress)
+    return session_collect(inputs, stage, where, directory, started, record, compress=compress, **mode)
 
 
-def session_collect(inputs, stage, where, directory, started, record, *, compress=False):
+def session_collect(inputs, stage, where, directory, started, record, *, compress=False, inventory_only=False):
     import baseline
 
     lab = sys.modules[__name__]
     package = inputs['package']
     archive = directory / f'{stage}.tar'
     collect_build(where, archive, package, container=stage, compress=compress)
-    # Reuse the exact archive validator only. No baseline lookup, write or provenance.
+    # Neither validator reads from or adds to the baseline cache.
     try:
-        artifact = baseline.inspect_build(lab, archive, inputs)
+        if inventory_only:
+            from inventory_transport import inspect_inventory
+            if record is None or stage not in ('seed', 'build'):
+                raise Failed('Missing private inventory comparison record.')
+            artifact = inspect_inventory(lab, archive, inputs)
+        else:
+            artifact = baseline.inspect_build(lab, archive, inputs)
     except (ValueError, TypeError, LookupError, RecursionError, OverflowError) as error:
         raise Failed(f'Invalid package or catalog from {stage}.') from error
     if record is not None:

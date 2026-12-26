@@ -43,6 +43,9 @@ def options(argv):
     desktops = {d: c for d, c in lab.CONFIG['desktops'].items()
                 if c.get('checks') and lab.CONFIG['packages'].get(c['package'], {}).get('format') in NATIVE}
     p.add_argument('--source', required=True, type=Path)
+    p.add_argument('--inventory-only', action='store_true',
+                   help='render private candidate controls and text only. Requires --trusted-compiler. '
+                        'Checks requesting reference pictures will stop.')
     p.add_argument('--compress', action='store_true',
                    help='use fast gzip for private package and catalog transfers')
     mode = p.add_mutually_exclusive_group()
@@ -65,6 +68,8 @@ def options(argv):
     p.add_argument('--frame', help='exact shared filename, e.g. 01-folder.png (default last picture of a failed '
                                    'interaction and its counterpart, otherwise first shared action)')
     args = p.parse_args(argv)
+    if args.inventory_only and not args.trusted_compiler:
+        p.error('--inventory-only requires --trusted-compiler')
     if args.overlap_build and not (args.trusted_compiler and args.compiler_seed and args.published_nightly
                                    and args.node == 'lab71'):
         p.error('--overlap-build requires --trusted-compiler --compiler-seed --published-nightly --node lab71')
@@ -250,15 +255,22 @@ class Compiler:
         package = report['package']
         source, stage, image = self.prepare(harness, args, report, work, record)
         archive = lab.session_build(source, package, image, stage, self.pod[0], work, record=record,
-                                    compress=args.compress)
+                                    compress=args.compress, **inventory_mode(args))
         record['packageSeconds'] = round(time.monotonic() - started, 3)
         if stage == 'build' or not args.edit:
             self.jobs.remove(self.name)
         pinned(harness.commit)
         return lab.checks(harness, args.desktop, None, args.recipe, package, args.node, 15, False,
                           identity=dict(source.identity, comparisonTheme=THEME), archive=archive, session=self.jobs,
-                          compress=args.compress)
+                          compress=args.compress, **inventory_delivery(args, record))
 
+
+def inventory_mode(args):
+    return {'inventory_only': True} if getattr(args, 'inventory_only', False) else {}
+
+
+def inventory_delivery(args, record):
+    return {'inventory': record['artifact']} if inventory_mode(args) else {}
 
 
 class Overlap:
@@ -294,7 +306,7 @@ class Overlap:
             if self.compiler.selection[1] != branch:
                 raise lab.Failed('The trusted branch changed while preparing the snapshot.')
             self.inputs = build_recipe(lab, source, report['package'], image)
-            command = lab.session_command(source, self.stage, self.compiler.pod[0])
+            command = lab.session_command(source, self.stage, self.compiler.pod[0], **inventory_mode(args))
             info = self.record['compiler']
             log = logs / info['log']
             info['log'] = str(log.relative_to(root))
@@ -328,7 +340,7 @@ class Overlap:
         pod = self.compiler.pod
         lab.session_container(self.compiler.name, self.stage, pod)
         archive = lab.session_collect(self.inputs, self.stage, pod[0], work, self.started, record,
-                                      compress=args.compress)
+                                      compress=args.compress, **inventory_mode(args))
         # Includes time waiting for the published audit and archive collection.
         record['packageSeconds'] = self.record['secondsToValidatedArchive'] = round(time.monotonic() - self.started, 3)
         self.record['status'] = 'validated'
@@ -337,7 +349,7 @@ class Overlap:
         self.recheck(harness, args, report)
         return lab.checks(harness, args.desktop, None, args.recipe, report['package'], args.node, 15, False,
                           identity=dict(record['snapshot'], comparisonTheme=THEME), archive=archive, session=self.jobs,
-                          compress=args.compress)
+                          compress=args.compress, **inventory_delivery(args, record))
 
     def close(self):
         if self.record['status'] != 'validated':
@@ -454,6 +466,11 @@ def frames(harness, args, report, side, directory, rows):
     pinned(harness.commit)
     receipt = read(out / 'receipt.json')
     terminal = read(out / 'terminal.json')
+    if side == 'after' and inventory_mode(args):
+        import inventory_proof
+        inventory_proof.verify(lab, harness, settings, record['artifact'], plan, receipt, terminal)
+    elif 'inventory' in settings or any('inventorySha256' in r for r in (plan, receipt['environment'], terminal)):
+        raise lab.Failed('Unexpected inventory in a full comparison.')
     read(out / 'coverage.json')
     # Use the pinned driver's terminal audit, including scan and receipt digests.
     try:
@@ -674,6 +691,8 @@ def compare(args, root, compiler=None, *, baselines=None):
     if args.published_nightly:
         report['publishedTag'] = 'v' + args.published_nightly
         lab.say('baseline', f"{report['publishedTag']} {base}, {distance} first-parent commits behind origin/nightly {tip}")
+    if inventory_mode(args):
+        report['candidateCatalog'] = 'private-inventory-v1'
     if args.compress:
         report['privateTransfer'] = 'gzip-1'
     manifest = root / 'manifest.json'

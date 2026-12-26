@@ -15,6 +15,9 @@
 {{- if .Values.test }}
 apiVersion: v1
 kind: ConfigMap
+{{- if .Values.settings.inventory }}
+immutable: true
+{{- end }}
 metadata:
   name: {{ .Release.Name }}
   {{- with .Values.sessionOwner }}
