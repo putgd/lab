@@ -178,7 +178,7 @@ def audit(putgd, item, name, cells=None, work=None):
     return None
 
 
-def check(lab, putgd, source, version, row, deadline, cells=None):
+def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None):
     desktop, package, names = row
     result = dict(desktop=desktop, package=package, planned=len(names), passed=0, failed=[], unverified=names)
     minutes = min(MINUTES, int((deadline - time.monotonic()) / 60))
@@ -186,7 +186,8 @@ def check(lab, putgd, source, version, row, deadline, cells=None):
         return dict(result, batch_error='budget.exhausted')
     try:
         recipes = ','.join(names)
-        replies = lab.checks(source, desktop, version, recipes, package, '', minutes)
+        options = {} if delivery is None else {'delivery': delivery}
+        replies = lab.checks(source, desktop, version, recipes, package, '', minutes, **options)
     except Exception as error:
         return dict(result, batch_error='worker.' + error_code(error))
 
@@ -266,11 +267,13 @@ def run(lab, putgd, args, root, deadline):
         try:
             # Keep the auditor's original receipt hashes in memory only, separate from the report.
             proofs = [{} if args.scheduled else None for _ in rows]
+            deliveries = [map_publish.Delivery(names) if args.scheduled else None for _, _, names in rows]
             # lab.say includes text from the worker on failure. Only print counts below.
             with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
                     concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
-                results = list(pool.map(lambda row, cells: check(lab, putgd, source, version, row, deadline - 600, cells),
-                                        rows, proofs))
+                results = list(pool.map(lambda row, cells, delivery:
+                                        check(lab, putgd, source, version, row, deadline - 600, cells, delivery),
+                                        rows, proofs, deliveries))
             report['rows'] = results
             report['stage'] = 'export' if args.scheduled else 'trial'
             save(root, report)
@@ -280,8 +283,11 @@ def run(lab, putgd, args, root, deadline):
             if args.scheduled:
                 import map_publish
                 try:
-                    verified = map_publish.publish(lab.LOGS)
-                except Exception:
+                    verified = map_publish.publish(lab.LOGS, deliveries, source)
+                except Exception as error:
+                    if isinstance(error, map_publish.ProvenanceError):
+                        report['export_error'] = 'provenance'
+                        save(root, report)
                     save(root, report, '-last-failure')
                     raise
                 # An optional gallery must never affect the map queue or its verdict.

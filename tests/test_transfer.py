@@ -11,7 +11,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 loader = SourceFileLoader('lab', str(Path(__file__).resolve().parents[1] / 'lab'))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
@@ -106,10 +106,55 @@ class Published(unittest.TestCase):
             step(line)
         return self.row['result'] == 'passed'
 
-    def collect(self, actions, *, recipes='example.*', gpu=None):
+    def collect(self, actions, *, recipes='example.*', gpu=None, delivery=None):
         (self.root / 'actions').write_text(actions)
         self.trace.unlink(missing_ok=True)
-        return lab.checks(self.harness, 'mint', '1.2.3-nightly', recipes, 'ubuntu24.04', '', 60, gpu=gpu)
+        return lab.checks(self.harness, 'mint', '1.2.3-nightly', recipes, 'ubuntu24.04', '', 60,
+                          gpu=gpu, delivery=delivery)
+
+    def test_delivery_uses_the_original_dispatch_and_verified_archive(self):
+        delivery = Mock(announced=False, requested=('example.capture',))
+        self.run.side_effect = lambda *a, **kw: setattr(self.harness, 'commit', 'b' * 40)
+        result, = self.collect('ok', recipes='example.capture', delivery=delivery)
+        self.assertIs(delivery.announced, True)
+        self.assertEqual(delivery.archive_sha256, self.reply['sha256'])
+        delivery.bind.assert_called_once_with(Path(result['folder']) / 'one', 'a' * 40, b'harness')
+
+    def test_wrong_worker_commit_leaves_an_incomplete_delivery(self):
+        delivery = Mock(announced=False, requested=('example.capture',))
+        self.attempt['source']['commit'] = 'b' * 40
+        self.prepare()
+        with self.assertRaises(lab.Failed):
+            self.collect('ok', recipes='example.capture', delivery=delivery)
+        self.assertIs(delivery.announced, True)
+        delivery.bind.assert_not_called()
+        self.assertEqual(self.acks(), [])
+
+    def test_self_consistent_worker_cannot_replace_or_shorten_a_scheduled_dispatch(self):
+        for request, sent in [('example.other', 'example.other'),
+                              ('example.capture,example.other', 'example.capture,example.other'),
+                              ('example.other', 'example.capture')]:
+            delivery = Mock(announced=False, requested=tuple(request.split(',')))
+            with self.subTest(request=request, sent=sent), self.assertRaisesRegex(lab.Failed, 'scheduled recipes'):
+                self.collect('ok', recipes=sent, delivery=delivery)
+            self.assertIs(delivery.announced, True)
+            delivery.bind.assert_not_called()
+            self.assertEqual(self.acks(), [])
+            self.assertFalse(list(self.logs.rglob('run.json')))
+
+    def test_scheduled_dispatch_accepts_registry_order_and_blocked_attempts(self):
+        delivery = Mock(announced=False, requested=('example.other', 'example.capture'))
+        self.row['result'] = self.attempt['result'] = 'couldnt-run'
+        self.plan['recipes'].append(dict(name='example.other'))
+        (self.run_dir / 'run.json').write_text(json.dumps(self.plan))
+        attempts = [self.attempt, dict(self.attempt, recipe='example.other', result='passed')]
+        (self.run_dir / 'results.json').write_text(json.dumps(dict(results=attempts)))
+        self.payload(self.export())
+        self.reply['results'].append(dict(self.row, recipe='example.other', result='passed'))
+        rows = self.collect('ok', recipes=','.join(delivery.requested), delivery=delivery)
+        self.assertEqual([r['result'] for r in rows], ['couldnt-run', 'passed'])
+        delivery.bind.assert_called_once()
+        self.assertEqual(len(self.acks()), 1)
 
     def acks(self):
         return [call for call in self.run.call_args_list if call.args[-1] == 'touch ~/results-taken']

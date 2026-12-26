@@ -170,7 +170,7 @@ class Samples(unittest.TestCase):
         runner.plan.return_value = [self.recipe]
         os.environ.update(NIGHTLY='/results/matrix', NIGHTLY_LIVE='no', NIGHTLY_PUBLISH='no')
 
-        def worker(*_):
+        def worker(*_, delivery):
             cell = self.fixture(runner.lab.LOGS)
             return [dict(recipe=self.recipe, result='passed', folder=str(Path(cell['receipt']).parents[3]))]
 
