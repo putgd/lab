@@ -239,6 +239,49 @@ class Pictures(unittest.TestCase):
         self.assertNotIn('frame', report)
         self.assertFalse((root / 'before.png').exists())
 
+    def test_early_failure_without_a_missed_observation_is_not_the_last_step(self):
+        self.saved_copy()
+        self.steps['commit'] = []
+        for mode in ('before-first', 'between-steps', 'no-observations'):
+            with self.subTest(mode=mode):
+                if mode == 'between-steps':
+                    self.steps['commit'] = [dict(step='f' * 64, result='shown', path=None)]
+                if mode == 'no-observations':
+                    self.steps = {'commit': [], 'worktree': []}
+                root, report = self.compare(1)
+                self.assertNotIn('frame', report)
+                self.assertFalse((root / 'before.png').exists())
+
+    def test_no_final_frame_cannot_pair_a_previous_picture_with_a_later_observation(self):
+        self.saved_copy()
+        self.steps['worktree'].append(dict(step='b' * 64, result='shown', path=None))
+        self.labels['commit'] = self.labels['commit'][:-1]
+        root, report = self.compare(1)
+        self.assertNotIn('frame', report)
+        self.assertFalse((root / 'after.png').exists())
+
+    def test_prefer_both_assertion_pictures_to_later_teardown(self):
+        self.saved_copy()
+        self.steps['commit'][0]['path'] = f'frames/{RECIPE}/07-shown-7.png'
+        _, report = self.compare(1)
+        self.assertEqual(report['frame'], dict(before='07-shown-7.png', after='08-shown-8.png'))
+
+    def test_matching_filename_cannot_override_different_assertions(self):
+        self.baseline_result = 'failed'
+        for name in ('01-folder.png', '02-after.png'):
+            with self.subTest(name=name):
+                path = f'frames/{RECIPE}/{name}' if name == '01-folder.png' else None
+                self.steps['commit'] = [dict(step='a' * 64, result='missed', path=path)]
+                self.steps['worktree'] = [dict(step='b' * 64, result='shown', path=path)]
+                root, report = self.compare(1, '--frame', name)
+                self.assertIn('different audited assertions', report['problem'])
+                self.assertNotIn('frame', report)
+                for side in compare.SIDES:
+                    self.assertFalse((root / (side + '.png')).exists())
+                self.steps['worktree'][0]['step'] = 'a' * 64
+                _, report = self.compare(1, '--frame', name)
+                self.assertEqual(report['frame'], name)
+
     def test_explicit_frame_does_not_hide_failure(self):
         self.result = 'failed'
         root, report = self.compare(1, '--frame', '01-folder.png')

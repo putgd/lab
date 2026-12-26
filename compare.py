@@ -218,15 +218,20 @@ class NoMatch(lab.Failed):
 def failure_pair(failed, passed):
     # If the passing recipe continued, its final picture belongs to a later
     # assertion. Use the frame the driver recorded for this assertion instead.
-    earlier = None
+    earlier = captured = None
     if failed.steps and failed.steps[-1]['result'] == 'missed':
         matches = [s for s in passed.steps if s['result'] == 'shown' and s['step'] == failed.steps[-1]['step']]
         if len(matches) != 1:
             raise NoMatch('No unique passing observation for the failed step. Choose an exact --frame.')
-        if matches[0] != passed.steps[-1]:
+        if failed.steps[-1]['path'] and matches[0]['path']:
+            captured = Path(failed.steps[-1]['path']).name
+            earlier = Path(matches[0]['path']).name
+        elif matches[0] != passed.steps[-1]:
             if not matches[0]['path']:
                 raise NoMatch('No picture for the corresponding step. Choose an exact --frame.')
             earlier = Path(matches[0]['path']).name
+    elif failed.steps or passed.steps:
+        raise NoMatch('No audited assertion identifies the failure. Choose an exact --frame.')
 
     # The driver may repeat the same frames under several interaction IDs.
     pairs = set()
@@ -234,19 +239,37 @@ def failure_pair(failed, passed):
         if result != 'failed':
             continue
         _, other = passed.interactions.get(key, (None, []))
+        if not failed.steps and names != other:
+            raise NoMatch('The frame sequences differ. Choose an exact --frame.')
         a = names[-1] if names else None
         b = other[-1] if other else None
+        if captured:
+            a = captured if captured in names else None
         if earlier:
             b = earlier if earlier in other else None
         if not a or not b:
             raise NoMatch('No matching audited picture for the failed interaction. Choose an exact --frame.')
         left, right = failed.pictures[a].moment, passed.pictures[b].moment
+        if not captured and (left[0] != 'after' or any(
+                s['path'] and Path(s['path']).name == a for s in failed.steps[:-1])):
+            raise NoMatch('The failure has no final picture. Choose an exact --frame.')
         if left[1:] != right[1:] or (not earlier and left[0] != right[0]):
             raise NoMatch('The pictures show different steps or windows. Choose an exact --frame.')
         pairs.add((a, b))
     if len(pairs) != 1:
         raise NoMatch('No unique picture pair for the failed interaction. Choose an exact --frame.')
     return pairs.pop()
+
+
+def frame_steps(run, name):
+    # An explicit filename can identify different observations in two builds.
+    # The final screenshot can follow a missed assertion with no picture.
+    direct = [s['step'] for s in run.steps if s['path'] and Path(s['path']).name == name]
+    if direct or not run.steps:
+        return direct
+    if any(names and names[-1] == name for _, names in run.interactions.values()):
+        return [run.steps[-1]['step']]
+    return []
 
 
 def select(report, candidates, requested):
@@ -267,6 +290,8 @@ def select(report, candidates, requested):
         requested = min(actions, key=lambda name: (int(FRAME.fullmatch(name)[1]), name), default=None)
     if requested not in common:
         raise NoMatch('No matching audited action. Use --frame to choose an exact shared filename.')
+    if frame_steps(before, requested) != frame_steps(after, requested):
+        raise NoMatch('The selected frames have different audited assertions.')
     return requested, requested
 
 
