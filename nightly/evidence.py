@@ -50,6 +50,22 @@ def read(path, ref='main'):
     return base64.b64decode(reply['content']).decode()
 
 
+def _append_race(error, base):
+    # Git can reject before sending objects, or lose the ref lock after sending them.
+    if error.returncode != 1:
+        return False
+    for line in error.stdout.decode(errors='replace').splitlines():
+        if not line.startswith('!\t') or ':refs/heads/main\t' not in line:
+            continue
+        status = line.split('\t', 2)[2]
+        if status in ('[rejected] (fetch first)', '[rejected] (non-fast-forward)'):
+            return True
+        if status.startswith('[remote rejected] '):
+            mismatch = rf"cannot lock ref 'refs/heads/main': is at {SHA} but expected {base}\b"
+            return bool(re.search(mismatch, status + '\n' + error.stderr.decode(errors='replace')))
+    return False
+
+
 def push(path, text, images):
     # Fetch the tip and the two directory listings. A checkout would download old recordings.
     folder = path.split('/')[1]
@@ -58,8 +74,8 @@ def push(path, text, images):
     ssh = ('ssh -oBatchMode=yes -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes '
            '-i /publisher/key -oUserKnownHostsFile=' + shlex.quote(str(Path(__file__).with_name('github_known_hosts').resolve())))
     with tempfile.TemporaryDirectory() as tmp:
-        def git(*args, data=None):
-            return subprocess.run(['git', *args], input=data, cwd=tmp, check=True, stdout=subprocess.PIPE,
+        def git(*args, data=None, stderr=None):
+            return subprocess.run(['git', *args], input=data, cwd=tmp, check=True, stdout=subprocess.PIPE, stderr=stderr,
                                   env={'PATH': os.environ['PATH'], 'HOME': tmp, 'GIT_SSH_COMMAND': ssh}).stdout
 
         def tree(entries):
@@ -72,21 +88,36 @@ def push(path, text, images):
         git('remote', 'add', 'origin', 'git@github.com:putgd/put.gd-evidence.git')
         git('config', 'remote.origin.promisor', 'true')
         git('config', 'remote.origin.partialclonefilter', 'tree:0')
-        git('fetch', '-q', '--depth=1', '--filter=tree:0', '--no-tags', 'origin', 'main')
-        base = git('rev-parse', 'FETCH_HEAD').strip().decode()
-        top = git('ls-tree', '-z', base).split(b'\0')[:-1]
-        records = git('ls-tree', '-z', base + ':records').split(b'\0')[:-1]
-        if any(e.endswith(b'\t' + folder.encode()) for e in records):
-            raise ValueError('Existing record directory')
         files = {'README.md': text.encode(), **images}
         record_tree = tree([entry(name, git('hash-object', '-w', '--stdin', data=data).strip(), b'100644 blob')
                             for name, data in files.items()])
-        listing = tree([e + b'\0' for e in records] + [entry(folder, record_tree)])
-        root = tree([e + b'\0' for e in top if not e.endswith(b'\trecords')] + [entry('records', listing)])
-        commit = git('-c', 'user.name=put.gd lab', '-c', 'user.email=lab@users.noreply.github.com',
-                     'commit-tree', root, '-p', base, '-m', 'Record ' + folder).strip().decode()
-        git('push', '-q', 'origin', commit + ':refs/heads/main')
-        return commit
+
+        # A single retry may look back a few commits to prove main advanced.
+        previous = None
+        for depth in (1, 8):
+            git('fetch', '-q', f'--depth={depth}', '--filter=tree:0', '--no-tags', 'origin', 'main')
+            base = git('rev-parse', 'FETCH_HEAD').strip().decode()
+            top = git('ls-tree', '-z', base).split(b'\0')[:-1]
+            records = git('ls-tree', '-z', base + ':records').split(b'\0')[:-1]
+            if any(e.partition(b'\t')[2] == folder.encode() for e in records):
+                raise ValueError('Existing record directory')
+            if previous is not None:
+                old_base, old_records = previous
+                if base == old_base or not old_records.issubset(records):
+                    raise ValueError('Expected an append to evidence history')
+                git('merge-base', '--is-ancestor', old_base, base)
+            listing = tree([e + b'\0' for e in records] + [entry(folder, record_tree)])
+            siblings = [e + b'\0' for e in top if e.partition(b'\t')[2] != b'records']
+            root = tree(siblings + [entry('records', listing)])
+            commit = git('-c', 'user.name=put.gd lab', '-c', 'user.email=lab@users.noreply.github.com',
+                         'commit-tree', root, '-p', base, '-m', 'Record ' + folder).strip().decode()
+            try:
+                git('push', '--porcelain', 'origin', commit + ':refs/heads/main', stderr=subprocess.PIPE)
+                return commit
+            except subprocess.CalledProcessError as error:
+                if previous is not None or not _append_race(error, base):
+                    raise
+                previous = base, set(records)
 
 
 def add(path, text, images=None):

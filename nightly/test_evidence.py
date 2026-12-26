@@ -1,7 +1,9 @@
 """Privacy, retry and retention contracts for scheduled evidence."""
 import datetime
 import json
+import os
 from pathlib import Path
+from subprocess import CalledProcessError, run
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -127,3 +129,116 @@ class Evidence(unittest.TestCase):
                 evidence.canary(self.root, self.version, evidence.render(self.clean(), self.local, self.labels),
                                 datetime.date(2026, 12, 26))
             self.assertIn('person check', add.call_args.args[1])
+
+
+class AppendRace(unittest.TestCase):
+    path = 'records/2026-12-26-new/README.md'
+    other = 'records/2026-12-26-other/README.md'
+    original = 'records/2026-12-25-old/README.md'
+
+    def setUp(self):
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.env = dict(PATH=os.environ['PATH'], HOME=str(self.repo), GIT_CONFIG_NOSYSTEM='1',
+                        GIT_ALLOW_PROTOCOL='file')
+        self.git('init', '-q', '-b', 'writer')
+        self.git('config', 'uploadpack.allowFilter', 'true')
+        self.git('config', 'uploadpack.allowAnySHA1InWant', 'true')
+        self.base = self.write(self.original, 'old')
+        self.git('branch', 'main')
+        self.fetches = self.pushes = 0
+        self.enterContext(patch.object(evidence.subprocess, 'run', self.intercept))
+        self.enterContext(patch.object(evidence, 'api', side_effect=AssertionError('Unexpected API call')))
+
+    def git(self, *args):
+        return run(['git', *args], cwd=self.repo, env=self.env, check=True, capture_output=True).stdout.decode().strip()
+
+    def write(self, path, text):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        self.git('add', path)
+        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Append')
+        return self.git('rev-parse', 'HEAD')
+
+    def intercept(self, cmd, **kwargs):
+        # The only allowed transport is file, even if a future publisher changes the remote.
+        kwargs['env'] = self.env
+        if cmd[1] == 'remote':
+            cmd = [*cmd[:-1], str(self.repo)]
+        if cmd[1] == 'fetch':
+            self.fetches += 1
+        if cmd[1] == 'push':
+            self.pushes += 1
+            self.assertLessEqual(self.pushes, 2)
+            self.assertEqual(cmd[2:-1], ['--porcelain', 'origin'])
+            self.assertRegex(cmd[-1], r'^[a-f0-9]{40}:refs/heads/main$')
+            if self.pushes == 1:
+                self.git('update-ref', 'refs/heads/main', 'writer', self.base)
+            if self.failures:
+                status, message = self.failures.pop(0)
+                output = f'!\t{cmd[-1]}\t{status}\n'.encode() if status else b''
+                raise CalledProcessError(1, cmd, output=output, stderr=message.encode())
+        return run(cmd, **kwargs)
+
+    def test_late_lock_race_preserves_both_records_and_reads_back_new_commit(self):
+        self.write('index.txt', 'unrelated')
+        winner = self.write(self.other, 'other')
+        message = f"remote: error: cannot lock ref 'refs/heads/main': is at {winner} but expected {self.base}"
+        self.failures = [('[remote rejected] (failed to update ref)', message)]
+        image = 'mint-copy_text.webp'
+        blob = self.git('hash-object', self.other)
+        with patch.object(evidence, 'read', side_effect=[None, 'new']) as read, \
+                patch.object(evidence, 'api', return_value=[dict(type='file', name=image, sha=blob)]) as api:
+            url = evidence.add(self.path, 'new', {image: b'other'})
+        head = self.git('rev-parse', 'main')
+        self.assertEqual((self.fetches, self.pushes), (2, 2))
+        self.assertEqual(self.git('rev-parse', 'main^'), winner)
+        folder = self.path.rsplit('/', 1)[0]
+        self.assertEqual(self.git('diff', '--name-only', winner, head).splitlines(), [self.path, folder + '/' + image])
+        self.assertEqual(self.git('show', 'main:' + self.path), 'new')
+        self.assertEqual(self.git('rev-parse', 'main:' + folder + '/' + image), blob)
+        read.assert_called_with(self.path, head)
+        api.assert_called_once_with('/contents/' + folder + '?ref=' + head)
+        self.assertIn('/blob/' + head + '/', url)
+
+    def test_git_rejects_stale_push_and_winner_owns_folder(self):
+        winner = self.write(self.path, 'winner')
+        self.failures = []  # Let the local Git server reject the stale push.
+        with self.assertRaisesRegex(ValueError, 'Existing record directory'):
+            evidence.push(self.path, 'new', {})
+        self.assertEqual((self.fetches, self.pushes), (2, 1))
+        self.assertEqual(self.git('rev-parse', 'main'), winner)
+
+    def test_changed_record_is_not_an_append(self):
+        self.write(self.original, 'changed')
+        self.failures = [('[rejected] (non-fast-forward)', '')]
+        with self.assertRaisesRegex(ValueError, 'Expected an append'):
+            evidence.push(self.path, 'new', {})
+        self.assertEqual((self.fetches, self.pushes), (2, 1))
+
+    def test_second_race_is_final(self):
+        winner = self.write(self.other, 'other')
+        self.failures = [('[rejected] (fetch first)', '')] * 2
+        with self.assertRaises(CalledProcessError):
+            evidence.push(self.path, 'new', {})
+        self.assertEqual((self.fetches, self.pushes), (2, 2))
+        self.assertEqual(self.git('rev-parse', 'main'), winner)
+
+    def test_no_retry_against_unchanged_tip(self):
+        self.failures = [('[rejected] (fetch first)', '')]
+        with self.assertRaisesRegex(ValueError, 'Expected an append'):
+            evidence.push(self.path, 'new', {})
+        self.assertEqual((self.fetches, self.pushes), (2, 1))
+
+    def test_unrelated_failures_are_final_even_if_main_moved(self):
+        for status, message in [('', 'Permission denied'), ('', 'Connection reset'),
+                                ('[remote rejected] (failed to update ref)', 'cannot lock ref'),
+                                ('[remote rejected] (pre-receive hook declined)', '')]:
+            with self.subTest(message=message, status=status):
+                self.fetches = self.pushes = 0
+                self.base = self.git('rev-parse', 'main')
+                self.write('index.txt', status + message)
+                self.failures = [(status, message)]
+                with self.assertRaises(CalledProcessError):
+                    evidence.push(self.path, 'new', {})
+                self.assertEqual((self.fetches, self.pushes), (1, 1))
