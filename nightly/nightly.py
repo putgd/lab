@@ -24,7 +24,7 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader('lab', str(LAB / 'lab'))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
 loader.exec_module(lab)
-import evidence, private, report
+import daily_cut, evidence, private, report
 sys.path.insert(0, os.getcwd())
 from tools.lab import nightly_desktops as putgd  # noqa: E402
 
@@ -83,14 +83,19 @@ def main():
     if os.environ.get('E2E_TIER'):
         import matrix
         return matrix.main(lab, newest, putgd)
-    version = sys.argv[1] if len(sys.argv) > 1 else newest()
+    expected = None
+    if len(sys.argv) == 1 and os.environ.get('REQUIRE_DAILY_CUT') == 'yes':
+        version, expected = daily_cut.desktop_release()
+    else:
+        version = sys.argv[1] if len(sys.argv) > 1 else newest()
     if not re.fullmatch(r'\d+\.\d+\.\d+-nightly', version):
         raise ValueError('Invalid nightly version')
     root = pathlib.Path(os.environ.get('NIGHTLY', lab.LOGS))
     if os.environ.get('NIGHTLY_PUBLISH') == 'yes':
         if len(sys.argv) != 1 or str(root) != '/results/cluster' or os.environ.get('NIGHTLY_LIVE') != 'yes':
             raise ValueError('Only scheduled live results can be published')
-        evidence.scheduled(root, version, lab.CONFIG['nightly'], putgd.LOCAL, putgd.LABELS, run)
+        evidence.scheduled(root, version, lab.CONFIG['nightly'], putgd.LOCAL, putgd.LABELS,
+                           lambda selected, folder: run(selected, folder, expected))
         return
     lab.LOGS = root / version
     if (lab.LOGS / 'results.json').exists():
@@ -100,7 +105,7 @@ def main():
         print(f'{version} is done already: {lab.LOGS}')
         return
     lab.LOGS.mkdir(parents=True, exist_ok=True)
-    result = run(version, lab.LOGS)
+    result = run(version, lab.LOGS, expected)
     (lab.LOGS / 'results.md').write_text(f"{result['release']} · {result['date']}\n\n{putgd.table(result)}")
     temporary = lab.LOGS / 'results.tmp'
     temporary.write_text(json.dumps(result, indent=1))
@@ -109,7 +114,7 @@ def main():
     print((lab.LOGS / 'report.md').read_text())
 
 
-def run(version, folder):
+def run(version, folder, expected=None):
     lab.LOGS = folder
     rows = lab.CONFIG['nightly']
     formats = {package for _, package in rows} | {'catalog'}
@@ -128,6 +133,8 @@ def run(version, folder):
     if len(builds) > 1:
         raise lab.Failed('The receipts disagree about the build')
     result['build'] = next(iter(builds), None)
+    if expected and result['build'] != expected:
+        raise lab.Failed('The receipts do not identify the admitted nightly commit')
     result['providers'] = providers(version, result['build'])
     return result
 

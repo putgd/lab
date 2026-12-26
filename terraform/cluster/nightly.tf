@@ -121,6 +121,13 @@ resource "kubernetes_cron_job_v1" "nightly" {
                   }
                 }
               }
+              dynamic "env" {
+                for_each = var.enable_daily_cut ? [1] : []
+                content {
+                  name  = "REQUIRE_DAILY_CUT"
+                  value = "yes"
+                }
+              }
               resources {
                 requests = { cpu = "200m", memory = "256Mi" }
                 limits   = { memory = "2Gi" }
