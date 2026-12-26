@@ -21,6 +21,9 @@ def observe(settings, root=Path('/')):
         raise ValueError('The delivered installer differs from the draft')
     image = root / 'home/lab/.local/bin/putgd.AppImage'
     if installer['package'] == 'appimage':
+        for program in (root / 'usr/bin/putgd', root / 'usr/bin/putgd-cli'):
+            if program.exists() or program.is_symlink():
+                raise ValueError(f'Unexpected native program: {program}')
         if digest(image) != installer['sha256']:
             raise ValueError('Installed AppImage changed')
         cli = [str(image), '--cli']
@@ -29,7 +32,7 @@ def observe(settings, root=Path('/')):
             if digest(root / name) != expected:
                 raise ValueError(f'Installed {name} differs from the package receipt')
         cli = [str(root / 'usr/bin/putgd-cli')]
-        if image.exists() or shutil.which('putgd-cli') != cli[0]:
+        if image.exists() or image.is_symlink() or shutil.which('putgd-cli') != cli[0]:
             raise ValueError('Unexpected CLI selection')
     response = json.loads(subprocess.check_output([*cli, 'ui.snapshot', '{}'], timeout=60))
     build = response['result']['build']
