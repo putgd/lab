@@ -558,8 +558,11 @@ def compare(args, root, compiler=None, *, baselines=None):
         candidates.append(choices)
         save()
         print(side, record['result'], record.get('problem', ''), flush=True)
-        if side == 'before' and args.published_nightly and record['result'] == 'error':
-            report['problem'] = 'Published baseline unverified. No branch build started.'
+        if side == 'before' and record['result'] == 'error' and (args.published_nightly or compiler is not None):
+            # Return to the session owner for cleanup before another build can
+            # compete with a baseline pod still waiting for collection.
+            report['problem'] = ('Published baseline unverified. No branch build started.' if args.published_nightly
+                                 else 'Private baseline unverified. No branch build started.')
             save()
             return 2
     try:

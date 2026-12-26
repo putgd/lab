@@ -401,6 +401,47 @@ class Pictures(unittest.TestCase):
         self.build.assert_not_called()
         self.decision.assert_not_called()
 
+    def test_failed_private_build_stops_session_before_branch(self):
+        self.check_failed_baseline('build')
+
+    def test_failed_private_desktop_stops_session_before_branch(self):
+        self.check_failed_baseline('desktop')
+
+    def check_failed_baseline(self, chart):
+        compiler = compare.Compiler()
+        self.trusted_main(compiler)
+        branch = self.enterContext(patch.object(compiler, 'check'))
+        self.enterContext(patch.object(lab, 'render', return_value=b'manifest'))
+        original = lab.run
+        deleted = []
+
+        def run(*args, **options):
+            if args[0] != 'kubectl':
+                return original(*args, **options)
+            verb, resource = args[len(lab.KUBECTL):][:2]
+            if verb == 'create':
+                return b''
+            if verb == 'get':
+                return compiler.jobs.owner.encode()
+            self.assertEqual(verb, 'delete')
+            deleted.append(resource)
+
+        def interrupted(*args, session, **kwargs):
+            self.assertIs(session, compiler.jobs)
+            session.start('baseline', chart, {})
+            raise lab.Failed('baseline transfer stopped')
+
+        with patch.object(lab, 'run', run), patch.object(lab, 'private_checks', interrupted):
+            self.assertEqual(compare.main(), 2)
+        root, = self.base.glob('compare-*')
+        report = compare.read(root / 'manifest.json')
+        self.assertEqual(report['before']['problem'], 'baseline transfer stopped')
+        self.assertNotIn('after', report)
+        branch.assert_not_called()
+        self.decision.assert_not_called()
+        self.assertCountEqual(deleted, ['job/baseline', 'configmap/baseline'])
+        self.assertFalse(compiler.jobs.pending)
+
     def test_edit_reuses_private_baseline_outside_both_comparisons(self):
         started = self.fake_builds()
         compiler, _, _, built = self.fake_compiler()
