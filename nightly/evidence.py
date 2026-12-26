@@ -1,6 +1,7 @@
 """Add-only, bounded public evidence. Never upload the working directory or raw receipts."""
 import base64
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import urllib.request
 
 import private
 import report
+import screenshots
 
 REPO = 'https://api.github.com/repos/putgd/put.gd-evidence'
 SHA = r'[a-f0-9]{40}'
@@ -48,7 +50,7 @@ def read(path, ref='main'):
     return base64.b64decode(reply['content']).decode()
 
 
-def push(path, text):
+def push(path, text, images):
     # Fetch the tip and the two directory listings. A checkout would download old recordings.
     folder = path.split('/')[1]
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9.-]+', folder) or path != f'records/{folder}/README.md':
@@ -76,8 +78,9 @@ def push(path, text):
         records = git('ls-tree', '-z', base + ':records').split(b'\0')[:-1]
         if any(e.endswith(b'\t' + folder.encode()) for e in records):
             raise ValueError('Existing record directory')
-        blob = git('hash-object', '-w', '--stdin', data=text.encode()).strip()
-        record_tree = tree([entry('README.md', blob, b'100644 blob')])
+        files = {'README.md': text.encode(), **images}
+        record_tree = tree([entry(name, git('hash-object', '-w', '--stdin', data=data).strip(), b'100644 blob')
+                            for name, data in files.items()])
         listing = tree([e + b'\0' for e in records] + [entry(folder, record_tree)])
         root = tree([e + b'\0' for e in top if not e.endswith(b'\trecords')] + [entry('records', listing)])
         commit = git('-c', 'user.name=put.gd lab', '-c', 'user.email=lab@users.noreply.github.com',
@@ -86,18 +89,30 @@ def push(path, text):
         return commit
 
 
-def add(path, text):
+def add(path, text, images=None):
+    images = images or {}
+    if len(images) > screenshots.COUNT or any(not re.fullmatch(r'[a-z0-9-]+-[a-z_]+\.webp', name)
+                                             or len(data) > screenshots.LIMIT for name, data in images.items()):
+        raise ValueError('Invalid screenshot set')
     if len(text.encode()) > 32768:
         raise ValueError('Evidence exceeds the size limit')
     old = read(path)
     if old is None:
-        commit = push(path, text)
+        commit = push(path, text, images)
     else:
         if old != text:
             raise ValueError('Conflicting evidence already exists')
         commit = api('/commits?per_page=1&path=' + path)[0]['sha']
     if not re.fullmatch(SHA, commit) or read(path, commit) != text:
         raise ValueError('Evidence read-back failed')
+    if images:
+        # Verify the Git blob IDs at this commit in one listing, without downloading the pictures again.
+        entries = api('/contents/' + path.rsplit('/', 1)[0] + '?ref=' + commit)
+        remote = {item['name']: item['sha'] for item in entries if item['type'] == 'file'}
+        for name, data in images.items():
+            blob = b'blob ' + str(len(data)).encode() + b'\0' + data
+            if remote.get(name) != hashlib.sha1(blob).hexdigest():
+                raise ValueError('Screenshot read-back failed')
     return f'https://github.com/putgd/put.gd-evidence/blob/{commit}/{path}'
 
 
@@ -207,9 +222,11 @@ def scheduled(root, version, rows, local, labels, run):
     pending = root / 'pending.json'
 
     def flush():
-        clean = compact(json.loads(pending.read_text()), rows, local)
+        queued = json.loads(pending.read_text())
+        clean = compact(queued, rows, local)
+        gallery, images = screenshots.gallery(clean, queued.get('screenshots', []), labels)
         path = record(clean['release'][1:])
-        url = add(path, render(clean, local, labels))
+        url = add(path, render(clean, local, labels) + gallery, images)
         print(url)
         with tempfile.TemporaryDirectory() as work:
             report.publish(Path(work), clean, local, labels, url)
@@ -227,5 +244,7 @@ def scheduled(root, version, rows, local, labels, run):
         clean = compact(result, rows, local)
         if clean['release'] != 'v' + version:
             raise ValueError('Release mismatch')
+        clean['screenshots'] = screenshots.sample(Path(work), result)
+        print(f"Selected {len(clean['screenshots'])} screenshots for {version}")
         save(pending, clean)
     flush()
