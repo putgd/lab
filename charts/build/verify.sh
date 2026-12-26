@@ -26,14 +26,36 @@ case "$VERIFY" in
     fi
     bash tools/ci/install-packages.sh --no-install-recommends "${packages[@]}" || failed=1
     if $pinned; then
-      # Ubuntu's chromium-browser starts a snap, which needs a login session.
-      tmp=$(mktemp -d /tmp/pg.XXXXXX)
-      if ! curl -fsSL --proto '=https' --retry 3 --max-time 120 -o "$tmp/chrome.deb" \
-          https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb ||
-         ! DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "$tmp/chrome.deb"; then
+      # test_surface_release_checks needs headless Chrome. Ubuntu's Chromium is a snap.
+      # Select only Google's active primary key and its signing subkeys from the
+      # downloaded bundle (https://www.google.com/linuxrepositories/).
+      apt_root=${PUTGD_APT_ROOT:-/etc/apt}
+      key=$apt_root/keyrings/putgd-chrome.asc
+      source_file=$apt_root/sources.list.d/putgd-chrome.sources
+      install_chrome() {
+        mkdir -p "$apt_root/keyrings" || return 1
+        curl -fsSL --proto '=https' --retry 3 --max-time 30 --retry-max-time 90 -o "$key" \
+          https://dl.google.com/linux/linux_signing_key.pub || return 1
+        cat > "$source_file" <<EOF || return 1
+Types: deb
+URIs: https://dl.google.com/linux/chrome/deb/
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: $key EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+EOF
+        PUTGD_PKG_ATTEMPTS=3 PUTGD_PKG_BACKOFF=5 PUTGD_PKG_TIMEOUT=180 PUTGD_PKG_STALL=90 \
+          bash tools/ci/install-packages.sh --no-install-recommends google-chrome-stable
+      }
+      if ! install_chrome; then
         echo "== Failed to install Chrome for surface contracts"
         failed=1
       fi
+      # Chrome's postinstall can add a second source in this disposable image.
+      for file in "$key" "$source_file" "$apt_root"/sources.list.d/google-chrome.{list,sources}; do
+        if [[ -f $file ]]; then rm -- "$file" || failed=1; fi
+      done
+      tmp=$(mktemp -d /tmp/pg.XXXXXX)
       chown putgd-ci:putgd-ci "$tmp"
       pin=$tmp/test-harness
     fi
@@ -59,14 +81,19 @@ case "$VERIFY" in
       check lab python3 -B "$runner" lab --harness "$pin"
       # The recorder fixture copies sleep as putgd-record. Ubuntu's multicall
       # executable rejects that name. Use the standalone GNU binary here only.
-      "${run[@]}" ln -s "$(command -v gnusleep)" "$tmp/sleep" || failed=1
-      check surface env CI=true PATH="$tmp:$PATH" python3 -B "$runner" surface --harness "$pin"
+      if ! gnu_sleep=$(command -v gnusleep) || ! "${run[@]}" mkdir "$tmp/bin" ||
+         ! "${run[@]}" ln -s "$gnu_sleep" "$tmp/bin/sleep"; then
+        echo "== Cannot prepare GNU sleep for recorder contracts"
+        failed=1
+      fi
+      surface_env=(env CI=true PATH="$tmp/bin:$PATH")
+      check surface "${surface_env[@]}" python3 -B "$runner" surface --harness "$pin"
       check provenance env PUTGD_MAP_HARNESS="$pin" python3 -B -m pytest -v -p no:cacheprovider \
         tests/desktop/test_surface_harness.py \
         tests/desktop/test_surface_live_evidence.py::GatePinProvenance \
         tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
         --junitxml=build/contracts/desktop-provenance.xml
-      check desktop env CI=true python3 -B - "$pin" <<'PYTHON'
+      check desktop "${surface_env[@]}" python3 -B - "$pin" <<'PYTHON'
 import json
 from pathlib import Path
 import re
@@ -104,23 +131,49 @@ for suite in sorted(Path('tests/desktop').glob('test_*.py')):
     if process.returncode:
         failed = True
 
-# A successful maintenance-only lab report must never stand in for the pin.
-report = json.loads(Path('build/contracts/lab-contracts.json').read_text())
-ran = {row['command'][-1] for row in report['suites']}
-expected = {s for s in contracts.suites('lab', pin) if s.startswith('tests/desktop/')}
-if not expected or expected - ran:
-    print('Missing pinned lab contracts:', sorted(expected - ran))
-    failed = True
-# The lab JSON has suite exit codes only.
-with Path('build/contracts/lab-contracts.log').open() as log:
-    for line in log:
-        if skip_summary.match(line):
-            print('Skipped lab contracts:', line.rstrip())
-            failed = True
-for name in ('surface-tests', 'desktop-provenance'):
-    cases = ElementTree.parse(f'build/contracts/{name}.xml').findall('.//testcase')
+
+def check_lab(path):
+    # A successful maintenance-only lab report must never stand in for the pin.
+    rows = json.loads(path.read_text())['suites']
+    ran = set()
+    for row in rows:
+        command = row['command']
+        if not isinstance(command, list) or not command or not isinstance(command[-1], str):
+            raise ValueError('Invalid lab suite command')
+        ran.add(command[-1])
+    expected = {s for s in contracts.suites('lab', pin) if s.startswith('tests/desktop/')}
+    if not expected or expected - ran:
+        raise ValueError(f'Missing pinned lab contracts: {sorted(expected - ran)}')
+
+
+def check_log(path):
+    # The lab JSON has suite exit codes only.
+    skipped = []
+    with path.open() as log:
+        empty = True
+        for line in log:
+            if line.strip():
+                empty = False
+            if skip_summary.match(line):
+                skipped.append(line.rstrip())
+        if empty:
+            raise ValueError('Empty lab log')
+    if skipped:
+        raise ValueError('Skipped lab contracts: ' + ', '.join(skipped))
+
+
+def check_junit(path):
+    cases = ElementTree.parse(path).findall('.//testcase')
     if not cases or any(case.find('skipped') is not None for case in cases):
-        print('Empty or skipped contracts in', name)
+        raise ValueError('Empty or skipped contracts')
+
+
+for name, validate in [('lab-contracts.json', check_lab), ('lab-contracts.log', check_log),
+                       ('surface-tests.xml', check_junit), ('desktop-provenance.xml', check_junit)]:
+    try:
+        validate(Path('build/contracts') / name)
+    except (OSError, ValueError, LookupError, TypeError, ElementTree.ParseError) as error:
+        print(f'== Invalid or missing {name}: {error}')
         failed = True
 sys.exit(failed)
 PYTHON

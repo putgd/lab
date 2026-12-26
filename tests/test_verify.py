@@ -28,14 +28,21 @@ if __name__ == '__main__':
     print('call', group, *args)
     output = Path('build/contracts')
     output.mkdir(parents=True, exist_ok=True)
+    failure = os.environ['FAIL']
     if group == 'surface':
         assert os.environ['CI'] == 'true'
-        assert Path(shutil.which('sleep')).resolve().name == 'gnusleep'
-        (output / 'surface-tests.xml').write_text('<testsuite><testcase/></testsuite>')
+        sleep = Path(shutil.which('sleep'))
+        assert sleep == Path(args[-1]).parent / 'bin/sleep' and sleep.resolve().name == 'gnusleep'
+        if failure != 'missing reports':
+            xml = {'corrupt reports': '<testsuite>', 'empty surface': '<testsuite/>',
+                   'skipped surface': '<testsuite><testcase><skipped/></testcase></testsuite>'}
+            (output / 'surface-tests.xml').write_text(xml.get(failure, '<testsuite><testcase/></testsuite>'))
     if group == 'lab' and args:
-        rows = [] if os.environ['FAIL'] == 'omitted' else [dict(command=['tests/desktop/test_removed.py'])]
-        (output / 'lab-contracts.json').write_text(json.dumps(dict(suites=rows)))
-        (output / 'lab-contracts.log').write_text(os.environ['FAIL'])
+        rows = [] if failure == 'omitted' else [dict(command=['tests/desktop/test_removed.py'])]
+        if failure != 'missing reports':
+            report = '{' if failure == 'corrupt reports' else json.dumps(dict(suites=rows))
+            (output / 'lab-contracts.json').write_text(report)
+            (output / 'lab-contracts.log').write_text('' if failure == 'corrupt reports' else failure or 'OK')
     sys.exit(group == os.environ['FAIL'])
 """
 
@@ -64,21 +71,36 @@ class VerifyContracts(unittest.TestCase):
         self.bin.mkdir()
         self.pin = str(self.root / 'tmp/test-harness')
         # Only these real commands can run. All other names are private doubles.
-        for name in ('bash', 'env', 'grep', 'ln'):
+        for name in ('bash', 'cat', 'env', 'grep', 'ln', 'mkdir', 'rm'):
             (self.bin / name).symlink_to(shutil.which(name))
         (self.bin / 'python3').symlink_to(sys.executable)
         self.command('chown', 'exit 0')
         self.command('gnusleep', 'exit 1')
         self.command('mktemp', 'echo "$PWD/tmp"')
-        self.command('curl', 'echo "download $*"; [[ $FAIL != chrome ]]')
-        self.command('apt-get', 'echo "install $*"')
+        self.apt = self.root / 'apt'
+        (self.apt / 'sources.list.d').mkdir(parents=True)
+        self.command('curl', """
+echo "download $*"
+while [[ $# -gt 0 && $1 != -o ]]; do shift; done
+echo key > "$2"
+[[ $FAIL != chrome ]]
+""")
         self.command('runuser', """
 [[ $1 == -u && $2 == putgd-ci && $3 == -- ]] || exit 2
 export USER=$2
 shift 3
 exec "$@"
 """)
-        self.write('tools/ci/install-packages.sh', 'echo "packages $*"')
+        self.write('tools/ci/install-packages.sh', """
+echo "packages $*"
+if [[ $2 == google-chrome-stable ]]; then
+    echo "bounds $PUTGD_PKG_ATTEMPTS $PUTGD_PKG_BACKOFF $PUTGD_PKG_TIMEOUT $PUTGD_PKG_STALL"
+    [[ -s $PUTGD_APT_ROOT/keyrings/putgd-chrome.asc ]] || exit 1
+    cat "$PUTGD_APT_ROOT/sources.list.d/putgd-chrome.sources" || exit 1
+    echo added > "$PUTGD_APT_ROOT/sources.list.d/google-chrome.list"
+    [[ $FAIL != chrome-install ]]
+fi
+""")
         self.write('tools/ci/contracts.py', RUNNER)
 
     def write(self, name, text):
@@ -108,16 +130,22 @@ assert 'tests/desktop/test_surface_harness.py' in sys.argv
 assert any(arg.endswith('::GatePinProvenance') for arg in sys.argv)
 assert any('::Machines::test_the_nightlys_whole_code' in arg for arg in sys.argv)
 report, = [s.split('=', 1)[1] for s in sys.argv if s.startswith('--junitxml=')]
-skip = '<skipped/>' if os.environ['FAIL'] == 'skipped' else ''
-Path(report).write_text(f'<testsuite><testcase>{skip}</testcase></testsuite>')
+skip = '<skipped/>' if os.environ['FAIL'] in ('skipped', 'corrupt reports') else ''
+if os.environ['FAIL'] != 'missing reports':
+    Path(report).write_text(f'<testsuite><testcase>{skip}</testcase></testsuite>')
 sys.exit(os.environ['FAIL'] == 'provenance')
 """)
         for name in ('same', 'surface_map', 'surface_harness'):
             self.write(f'tests/desktop/test_{name}.py', 'original')
         for name in ('changed', 'new'):
             self.write(f'tests/desktop/test_{name}.py', f"""
-import os, sys
+import os, shutil, sys
+from pathlib import Path
 assert 'PUTGD_MAP_HARNESS' not in os.environ
+assert os.environ['CI'] == 'true'
+sleep = Path(shutil.which('sleep'))
+assert sleep == Path.cwd() / 'tmp/bin/sleep' and sleep.resolve().name == 'gnusleep'
+assert str(Path.cwd() / 'tmp') not in os.environ['PATH'].split(os.pathsep)
 print('call {name}', flush=True)
 if '{name}' == 'changed':
     print(os.environ['DESKTOP_OUTPUT'])
@@ -127,7 +155,8 @@ sys.exit(os.environ['FAIL'] == '{name}')
     def verify(self, expected, fail='', status=0, desktop_output=''):
         result = subprocess.run(['bash', VERIFY], cwd=self.root, text=True, capture_output=True,
                                 env=dict(PATH=str(self.bin), TARGET='', TEST_NAME='', VERIFY='contracts',
-                                         PUTGD_MAP_HARNESS='stale', FAIL=fail, DESKTOP_OUTPUT=desktop_output))
+                                         PUTGD_APT_ROOT=str(self.apt), PUTGD_MAP_HARNESS='stale',
+                                         FAIL=fail, DESKTOP_OUTPUT=desktop_output))
         log = result.stdout + result.stderr
         self.assertEqual(result.returncode, status, log)
         self.assertEqual([line[5:] for line in result.stdout.splitlines() if line.startswith('call ')], expected, log)
@@ -146,8 +175,28 @@ sys.exit(os.environ['FAIL'] == '{name}')
     def test_staged_groups_and_changed_tests(self):
         self.staged()
         log = self.verify(self.calls(OLD))
-        self.assertIn('google-chrome-stable_current_amd64.deb', log)
+        self.assertIn('--proto =https --retry 3 --max-time 30 --retry-max-time 90', log)
+        self.assertIn('https://dl.google.com/linux/linux_signing_key.pub', log)
+        self.assertNotIn('.deb', log)
+        self.assertIn('packages --no-install-recommends google-chrome-stable', log)
+        self.assertIn('bounds 3 5 180 90', log)
+        self.assertIn('URIs: https://dl.google.com/linux/chrome/deb/', log)
+        self.assertIn(f'Signed-By: {self.apt}/keyrings/putgd-chrome.asc '
+                      'EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796\n', log)
+        self.assertFalse(any(p.is_file() for p in self.apt.rglob('*')))
         self.assertIn('ffmpeg', log)
+
+    def test_chrome_failures_remove_sources_and_never_fall_back_to_a_direct_install(self):
+        self.staged()
+        for failure in ('chrome', 'chrome-install'):
+            with self.subTest(failure=failure):
+                log = self.verify(self.calls(OLD), failure, 1)
+                self.assertIn('Failed to install Chrome', log)
+                self.assertEqual('packages --no-install-recommends google-chrome-stable' in log,
+                                 failure == 'chrome-install')
+                self.assertNotIn('.deb', log)
+                self.assertFalse(any(p.is_file() for p in self.apt.rglob('*')))
+                shutil.rmtree(self.root / 'tmp')
 
     def test_relocated_pin_wins_and_its_failure_never_retries_the_old_helper(self):
         self.staged()
@@ -165,10 +214,20 @@ sys.exit(os.environ['FAIL'] == '{name}')
 
     def test_each_failure_is_visible_and_does_not_stop_later_groups(self):
         self.staged()
-        for failure in ('chrome', 'release', 'lab', 'surface', 'provenance', 'changed', 'omitted',
-                        'skipped', 'OK (skipped=1)', '11 passed, 1 skipped in 0.20s'):
+        for failure in ('release', 'lab', 'surface', 'provenance', 'changed', 'omitted',
+                        'empty surface', 'skipped surface', 'skipped', 'OK (skipped=1)', '11 passed, 1 skipped in 0.20s'):
             with self.subTest(failure=failure):
                 self.verify(self.calls(OLD), failure, 1)
+                shutil.rmtree(self.root / 'tmp')
+
+    def test_bad_reports_are_all_diagnosed_even_when_the_runners_exit_zero(self):
+        self.staged()
+        for failure in ('missing reports', 'corrupt reports'):
+            with self.subTest(failure=failure):
+                log = self.verify(self.calls(OLD), failure, 1)
+                for name in ('lab-contracts.json', 'lab-contracts.log', 'surface-tests.xml', 'desktop-provenance.xml'):
+                    self.assertIn('Invalid or missing ' + name, log)
+                self.assertNotIn('Traceback', log)
                 shutil.rmtree(self.root / 'tmp')
 
     def test_desktop_unittest_skip_on_stderr_fails_even_with_green_provenance(self):
