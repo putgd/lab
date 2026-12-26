@@ -1018,7 +1018,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     """Run the independent harness on a published release or a private package and catalog."""
     private = archive is not None or comparison is not None
     if comparison is not None:
-        if (any(v is not None for v in (archive, version, trial, delivery, gpu, session)) or red
+        if (any(v is not None for v in (archive, version, trial, delivery, gpu)) or red
+                or (session is not None and not isinstance(session, SessionJobs))
                 or identity['kind'] != 'commit' or identity['dirty'] is not False
                 or identity['commit'] != comparison['build']['gitCommit']
                 or identity['tree'] != comparison['build']['gitTree']

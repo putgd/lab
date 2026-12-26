@@ -96,7 +96,7 @@ def revisions(args):
     return tip, base, distance
 
 
-def published_check(harness, args, report, work, record):
+def published_check(harness, args, report, work, record, *, session):
     source = lab.Source(work, args.source, report['baseline'])
     if source.base != report['nightlyTip'] or source.commit != report['baseline']:
         raise lab.Failed('Nightly moved while preparing the comparison.')
@@ -114,7 +114,7 @@ def published_check(harness, args, report, work, record):
     record.update(cache='published-nightly', artifact=pin, packageSeconds=0,
                   origin=dict(tag='v' + args.published_nightly, commit=source.commit))
     return lab.checks(harness, args.desktop, None, args.recipe, package, args.node, 60, False,
-                      identity=identity, comparison=pin)
+                      identity=identity, comparison=pin, session=session)
 
 
 class SessionExpired(BaseException):
@@ -196,11 +196,12 @@ def check(harness, args, report, commit, directory, record, compiler, baselines)
     package = report['package']
     request = argparse.Namespace(source=args.source, commit=commit, pr=None, recipes=args.recipe,
                                  desktop=[args.desktop], package=package, node=args.node, minutes=60, red=False)
+    session = compiler.jobs if compiler is not None else None
     baseline = None
     try:
         with tempfile.TemporaryDirectory(prefix='putgd-lab-') as tmp, ThreadPoolExecutor(1) as pool:
             if commit is not None and args.published_nightly:
-                yield published_check(harness, args, report, Path(tmp), record)
+                yield published_check(harness, args, report, Path(tmp), record, session=session)
                 return
             if commit is None and compiler is not None:
                 yield compiler.check(harness, args, report, Path(tmp), record)
@@ -208,7 +209,7 @@ def check(harness, args, report, commit, directory, record, compiler, baselines)
             if commit is not None:
                 baseline = Baseline(lab, baselines, commit, harness.commit, record, cold=args.cold)
             rows, = lab.private_checks(harness, request, Path(tmp), pool, baseline=baseline, timings=record,
-                                       comparison_theme=THEME, session=compiler.jobs if compiler else None)
+                                       comparison_theme=THEME, session=session)
             yield rows
             # Only retain a build once the installed package and driver evidence have passed inspection.
             if baseline is not None and record['result'] in ('passed', 'failed'):

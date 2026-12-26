@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -58,6 +59,7 @@ class Pictures(unittest.TestCase):
         self.enterContext(patch.object(lab, 'LOGS', self.base / 'logs'))
         self.enterContext(patch.object(lab, 'RUN', 'fixture'))
         self.real_build = lab.build
+        self.real_checks = lab.checks
         self.read_archive = False
         self.build = self.enterContext(patch.object(lab, 'build', return_value=self.base / 'package'))
         self.enterContext(patch.object(lab, 'checks', self.desktop))
@@ -260,7 +262,7 @@ class Pictures(unittest.TestCase):
                 self.assertFalse((root / 'before.png').exists())
         self.build.assert_not_called()
 
-    def fake_compiler(self):
+    def fake_compiler(self, *, collect_stage=None):
         lab.git('symbolic-ref', 'HEAD', 'refs/heads/fix', cwd=self.app)
         lab.git('update-ref', 'refs/heads/fix', self.baseline, cwd=self.app)
         self.read_archive = True
@@ -269,8 +271,11 @@ class Pictures(unittest.TestCase):
         self.enterContext(patch.object(compiler.jobs, 'remove'))
         image = self.enterContext(patch.object(lab, 'build_image', return_value=IMAGE))
         container = self.enterContext(patch.object(lab, 'session_container', return_value=('pod', 'uid')))
+        real_build = lab.session_build
 
         def build(source, package, builder, stage, pod, work, *, record):
+            if stage == collect_stage:
+                return real_build(source, package, builder, stage, pod, work, record=record)
             expected = build_recipe(lab, source, package, builder)['build']
             record['artifact'] = dict(build=expected, packageSha256=hashlib.sha256(b'private fixture').hexdigest())
             archive = work / 'private.tar'
@@ -314,10 +319,10 @@ class Pictures(unittest.TestCase):
         self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree', 'commit', 'commit', 'commit', 'worktree'])
         self.build.assert_not_called()
 
-    def trusted_main(self, compiler):
+    def trusted_main(self, compiler, *extra):
         self.enterContext(patch.object(compare, 'Compiler', return_value=compiler))
-        self.enterContext(patch.object(sys, 'argv', ['compare.py', '--source', str(self.app), '--desktop',
-                                                    'kubuntu', '--recipe', RECIPE, '--trusted-compiler', '--edit']))
+        self.enterContext(patch.object(sys, 'argv', ['compare.py', '--source', str(self.app), '--desktop', 'kubuntu',
+                                                    '--recipe', RECIPE, '--trusted-compiler', '--edit', *extra]))
         self.enterContext(patch.object(compare.os, 'umask'))
         self.enterContext(patch.object(lab, 'jobs', set()))
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
@@ -325,6 +330,76 @@ class Pictures(unittest.TestCase):
         self.previous_alarm = signal.getsignal(signal.SIGALRM)
         self.alarm = self.enterContext(patch.object(signal, 'alarm'))
         self.decision = self.enterContext(patch.object(lab, 'session_decision', return_value='rebuild'))
+
+    def test_interrupt_during_published_create_cleans_both_objects(self):
+        self.check_published_create(signal.SIGINT)
+
+    def test_expiry_during_published_create_preserves_foreign_job(self):
+        self.check_published_create(signal.SIGALRM, foreign='job')
+
+    def test_partial_published_create_preserves_foreign_configmap(self):
+        self.check_published_create(None, foreign='configmap')
+
+    def check_published_create(self, stop, *, foreign=None):
+        compiler = compare.Compiler()
+        flags = self.nightly()
+        self.trusted_main(compiler, *flags)
+        self.enterContext(patch.object(lab, 'checks', self.real_checks))
+        self.enterContext(patch.object(lab, 'start', side_effect=AssertionError('untracked create')))
+        generic = self.enterContext(patch.object(lab, 'remove'))
+        branch = self.enterContext(patch.object(compiler, 'check'))
+        render = self.enterContext(patch.object(lab, 'render', return_value=b'manifest'))
+        original = lab.run
+        objects, inspected, deleted = {}, [], []
+
+        def run(*args, **options):
+            if args[0] != 'kubectl':
+                return original(*args, **options)
+            verb, resource = args[len(lab.KUBECTL):][:2]
+            if verb == 'create':
+                name, chart, values = render.call_args.args
+                self.assertEqual(chart, 'desktop')
+                self.assertTrue(values['private'])
+                settings = values['settings']
+                self.assertEqual(settings['privateSource']['commit'], self.baseline)
+                self.assertEqual(settings['publishedNightly']['packageSha256'], flags[-1])
+                self.assertEqual(values['sessionOwner'], compiler.jobs.owner)
+                for kind in ('job', 'configmap'):
+                    objects[f'{kind}/{name}'] = b'foreign' if kind == foreign else values['sessionOwner'].encode()
+                self.assertEqual(compiler.jobs.pending, set(objects))
+                if stop is not None:
+                    signal.getsignal(stop)(stop, None)
+                raise lab.Failed('already exists')
+            if verb == 'get':
+                self.assertIn('lab.put.gd/session', args[-1])
+                inspected.append(resource)
+                return objects[resource]
+            self.assertEqual(verb, 'delete')
+            deleted.append(resource)
+            del objects[resource]
+
+        with patch.object(lab, 'run', run):
+            if stop == signal.SIGINT:
+                with self.assertRaises(SystemExit) as interrupted:
+                    compare.main()
+                self.assertEqual(interrupted.exception.code, 130)
+            elif stop == signal.SIGALRM:
+                with self.assertRaisesRegex(compare.SessionExpired, 'expired'):
+                    compare.main()
+            else:
+                self.assertEqual(compare.main(), 2)
+        render.assert_called_once()
+        name = render.call_args.args[0]
+        self.assertCountEqual(inspected, [f'job/{name}', f'configmap/{name}'])
+        self.assertCountEqual(deleted, [f'{kind}/{name}' for kind in ('job', 'configmap') if kind != foreign])
+        self.assertEqual(objects, {f'{foreign}/{name}': b'foreign'} if foreign else {})
+        self.assertFalse(compiler.jobs.pending)
+        self.assertFalse(any(c.args for c in generic.call_args_list))
+        root, = self.base.glob('compare-*')
+        self.assertNotIn('after', compare.read(root / 'manifest.json'))
+        branch.assert_not_called()
+        self.build.assert_not_called()
+        self.decision.assert_not_called()
 
     def test_edit_reuses_private_baseline_outside_both_comparisons(self):
         started = self.fake_builds()
@@ -343,6 +418,41 @@ class Pictures(unittest.TestCase):
         self.assertEqual([c.args[3] for c in built.call_args_list], ['seed', 'build'])
         self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree'] * 2)
         self.assertIs(signal.getsignal(signal.SIGALRM), self.previous_alarm)
+
+    def test_expiry_collecting_seed_metadata_stops_before_edit(self):
+        self.check_archive_expiry('seed')
+
+    def test_expiry_collecting_edit_chunk_stops_before_desktop(self):
+        self.check_archive_expiry('build')
+
+    def check_archive_expiry(self, stage):
+        compiler, _, _, _ = self.fake_compiler(collect_stage=stage)
+        self.trusted_main(compiler, *self.nightly())
+        original = subprocess.run
+        submissions = []
+
+        def submit(command, **options):
+            if command[0] != 'kubectl':
+                return original(command, **options)
+            self.assertIn('/lab/build.sh', command)  # no collection acknowledgement
+            submissions.append(command[command.index('-c') + 1])
+            return subprocess.CompletedProcess(command, 0)
+
+        def transfer(command, consume, **options):
+            self.assertEqual(command[command.index('-c') + 1], stage)
+            if stage == 'build' and 'sh' in command:
+                return build_reply(command, consume, b'fixture')
+            self.assertIn('sh' if stage == 'seed' else 'dd', command)
+            signal.getsignal(signal.SIGALRM)(signal.SIGALRM, None)
+
+        with patch.object(subprocess, 'run', submit), patch.object(lab, 'private_transfer', transfer), \
+                self.assertRaisesRegex(compare.SessionExpired, 'expired'):
+            compare.main()
+        self.assertEqual(submissions, [stage])
+        expected = ['commit'] if stage == 'seed' else ['commit', 'worktree', 'commit']
+        self.assertEqual([c[2] for c in self.calls], expected)
+        self.assertEqual(self.decision.call_count, int(stage == 'build'))
+        compiler.jobs.remove.assert_called_once_with()
 
     def test_expiry_in_baseline_helper_aborts_before_compiler_and_cleans_session(self):
         self.check_expiry(masked=False)
