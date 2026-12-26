@@ -632,7 +632,7 @@ class ResultStream(io.RawIOBase):
                     self.digest.update(memoryview(buffer)[:count])
                     return count
                 try:
-                    if self.sender.wait(timeout=self.remaining()) == 0 and self.offset == self.size:
+                    if self.offset == self.size and self.sender.wait(timeout=self.remaining()) == 0:
                         if self.digest.hexdigest() != self.checksum:
                             raise Failed('Desktop results checksum mismatch.')
                         self.verified = True

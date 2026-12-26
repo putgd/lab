@@ -32,6 +32,12 @@ if step == 'noisy':
     sys.stderr.buffer.write(b'x' * 1024**2)
 if step == 'hang':
     time.sleep(20)
+if step == 'short-hang':
+    import os
+    sys.stdout.buffer.write(data[:13])
+    sys.stdout.buffer.flush()
+    os.close(1)
+    time.sleep(20)
 if step.isdigit():
     sys.stdout.buffer.write(data[:int(step)])
     sys.exit(1 if offset else 0)
@@ -129,6 +135,30 @@ class Published(unittest.TestCase):
             self.collect('hang wait ok')
         self.assertEqual(self.trace.read_text().split(), ['0', '0', str(self.reply['size'])])
         self.assertLess(time.monotonic() - start, 5)
+
+    def test_short_eof_reconnects_without_waiting_for_sender_exit(self):
+        start = time.monotonic()
+        with patch.object(lab, 'EXPORT_IDLE', 10):
+            self.collect('short-hang ok')
+        self.assertEqual(self.trace.read_text().split(), ['0', '13'])
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_unfinished_public_suite_keeps_its_error_without_announcing_a_transfer(self):
+        # Exercise the guest after the suite exits, without booting a desktop.
+        source = (lab.LAB / 'tests/checks.py').read_text()
+        finish = source[source.index('runs = list('):]
+        for results in (None, [], [self.attempt]):
+            with self.subTest(results=results):
+                self.plan['recipes'] = [dict(name=self.row['recipe']), dict(name='example.other')]
+                self.prepare()
+                result = self.run_dir / 'results.json'
+                if results is None:
+                    result.unlink()
+                else:
+                    result.write_text(json.dumps(dict(results=results)))
+                with self.assertRaises(SystemExit) as error:
+                    exec(finish, dict(SUITE=self.root, private=False, json=json, sys=sys))
+                self.assertEqual(error.exception.code, 1)
 
     def test_retry_ack_without_repeating_the_export(self):
         self.run.side_effect = [None, lab.Failed('disconnected'), subprocess.TimeoutExpired('touch', 20), None]

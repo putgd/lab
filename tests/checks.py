@@ -135,6 +135,9 @@ results = json.loads(runs[0].read_text())['results'] if runs else []
 planned = len(json.loads((runs[0].parent / 'run.json').read_text())['recipes']) if runs else 0
 reply = [{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]
 if not private:
+    # Leave the original error at the end of the log. An unfinished suite has no archive to collect.
+    if not results or len(results) != planned:
+        sys.exit(1)
     reply = dict(export(SUITE / 'runs'), results=reply)
 print('RESULTS ' + settings['resultsId'] + ' ' + json.dumps(reply), flush=True)
 wait('Someone to take the results', (HOME / 'results-taken').exists, settings.get('collectionSeconds', 300))
