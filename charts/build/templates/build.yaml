@@ -11,6 +11,14 @@
 {{- fail "compiler sessions require private worktree snapshots and a pinned native image" }}
 {{- end }}
 {{- end }}
+{{- $restore := .Values.compilerSeed }}
+{{- if or (not (kindIs "bool" .Values.prepareSeed)) (not (kindIs "string" $restore))
+          (and $restore (or .Values.prepareSeed (not (regexMatch "^[a-f0-9]{64}$" $restore)))) }}
+{{- fail "invalid compiler seed options" }}
+{{- end }}
+{{- if and (or .Values.prepareSeed $restore) (or (not $session) (ne .Values.package "ubuntu26.04") (ne .Values.format "DEB")) }}
+{{- fail "only the Ubuntu 26.04 compiler can prepare the development seed" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -22,6 +30,12 @@ metadata:
 immutable: true
 {{- end }}
 data:
+  {{- if .Values.prepareSeed }}
+  install-seed.sh: {{ .Files.Get "install-seed.sh" | toJson }}
+  {{- end }}
+  {{- if $restore }}
+  restore-seed.sh: {{ .Files.Get "restore-seed.sh" | toJson }}
+  {{- end }}
   space.sh: {{ .Files.Get "space.sh" | required "Missing space.sh" | toJson }}
   verify.sh: {{ .Files.Get "verify.sh" | toJson }}
   stress-tests.txt: {{ .Files.Get "stress-tests.txt" | required "Missing stress-tests.txt" | toJson }}
@@ -44,6 +58,9 @@ spec:
     metadata:
       labels: { lab.put.gd/run: build }
     spec:
+      {{- if or .Values.prepareSeed $restore }}
+      nodeSelector: { kubernetes.io/hostname: lab66 }
+      {{- end }}
       topologySpreadConstraints: # two builds at once go to two machines
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
@@ -69,12 +86,43 @@ spec:
             - { name: script, mountPath: /lab, readOnly: true }
             - { name: work, mountPath: /work, readOnly: true }
             - { name: cache, mountPath: /cache, readOnly: true }
+      {{- if $restore }}
+        - name: restore
+          image: {{ .Values.image }}
+          command: [bash, /lab/restore-seed.sh]
+          terminationMessagePolicy: FallbackToLogsOnError
+          env:
+            - { name: EXPECTED, value: {{ $restore | quote }} }
+            - { name: IMAGE, value: {{ .Values.image | quote }} }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: script, mountPath: /lab, readOnly: true }
+            - { name: dev, mountPath: /dev-cache, subPath: dev, readOnly: true }
+            - { name: dependencies, mountPath: /dependencies }
+            - { name: compiler, mountPath: /compiler }
+      {{- end }}
       {{- /* A session builds once in an init container and once in a fresh main container. */}}
       {{- range $stage := ternary (list "seed" "build") (list "build") $session }}
       {{- with $ }}
       {{- if eq $stage "build" }}
       containers:
       {{- end }}
+      {{- if and .Values.prepareSeed (eq $stage "build") }}
+        - name: install
+          image: {{ .Values.image }}
+          command: [bash, /lab/install-seed.sh]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: script, mountPath: /lab, readOnly: true }
+            - { name: work, mountPath: /input, readOnly: true }
+            - { name: dev, mountPath: /dev-cache, subPath: dev }
+      {{- else }}
         - name: {{ $stage }}
           image: {{ required "image" .Values.image }}
           {{- if $session }}
@@ -84,6 +132,9 @@ spec:
           command: [bash, /lab/build.sh]
           {{- end }}
           env:
+            {{- if $restore }}
+            - { name: COMPILER_SEED, value: {{ $restore | quote }} }
+            {{- end }}
             - { name: VERIFY, value: {{ .Values.verify | quote }} }
             - { name: TARGET, value: {{ .Values.target | quote }} }
             - { name: TEST_NAME, value: {{ .Values.testName | quote }} }
@@ -105,6 +156,9 @@ spec:
               {{- end }}
           volumeMounts:
             - { name: script, mountPath: /lab }
+            {{- if $restore }}
+            - { name: dependencies, mountPath: /dependencies, readOnly: true }
+            {{- end }}
             {{- if $session }}
             - { name: {{ ternary "work" "cache" (eq $stage "seed") }}, mountPath: /work }
             - { name: compiler, mountPath: /compiler }
@@ -118,7 +172,14 @@ spec:
             {{- end }}
       {{- end }}
       {{- end }}
+      {{- end }}
       volumes:
+        {{- if $restore }}
+        - { name: dependencies, emptyDir: { sizeLimit: 5Gi } }
+        {{- end }}
+        {{- if or .Values.prepareSeed $restore }}
+        - { name: dev, hostPath: { path: /var/lib/lab/build-cache, type: Directory } }
+        {{- end }}
         - { name: script, configMap: { name: {{ .Release.Name }} } }
         - { name: work, emptyDir: {} }
         {{- if .Values.private }}

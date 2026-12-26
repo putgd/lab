@@ -16,3 +16,5 @@ sourceKind: ""
 verify: ""
 target: ""
 testName: ""
+prepareSeed: false
+compilerSeed: ""

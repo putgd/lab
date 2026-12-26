@@ -95,6 +95,20 @@ drop() { for folder in "$@"; do [ ! -e "$folder" ] || find "$folder" -delete; do
 
 mkdir -p build
 sdk=$(python3 tools/ci/sdk_cache.py key) # the AWS SDK's pinned version and every package in this image
+if [[ ${COMPILER_SESSION:-} == worktree && -n ${COMPILER_SEED:-} ]]; then
+  step "Checking dependencies from $(cat /dependencies/revision)"
+  if [[ $(cat /dependencies/build/.lab-sdk) == "$sdk" ]]; then
+    cp -a --reflink=auto /dependencies/build/sdk build/
+    remember sdk "$sdk"
+    step "Reused the AWS SDK"
+    if [[ $(cat /dependencies/build/.lab-proton) == "$(git rev-parse HEAD:tools/proton)" ]]; then
+      mkdir -p build/dependencies
+      cp -a --reflink=auto /dependencies/build/dependencies/proton-runtime build/dependencies/
+      remember proton "$(git rev-parse HEAD:tools/proton)"
+      step "Reused the Proton helper"
+    fi
+  fi
+fi
 if ! made sdk "$sdk"; then
   step "Building the AWS SDK"
   drop build/release build/sdk build/aws build/dependencies/aws-sdk-cpp
@@ -150,13 +164,31 @@ python3 tools/releases/native.py --build build/release --format "$FORMAT" --outp
 if [[ $PRIVATE == true ]]; then
   # Same checkout and build identity. Only the renderer needs the extra test targets.
   step "Rendering the private UI catalog"
-  # Test configuration looks for Xvfb even though the catalog runs offscreen.
-  if [[ $FORMAT == RPM ]]; then
-    bash tools/ci/install-packages.sh xorg-x11-server-Xvfb
-  else
-    bash tools/ci/install-packages.sh xvfb
+  # Native test configuration requires both tools, even for an offscreen render.
+  if ! command -v Xvfb >/dev/null || ! command -v xvfb-run >/dev/null; then
+    if [[ $FORMAT == RPM ]]; then
+      bash tools/ci/install-packages.sh xorg-x11-server-Xvfb
+    else
+      bash tools/ci/install-packages.sh xvfb
+    fi
   fi
-  cmake -S . -B build/release -DBUILD_TESTING=ON -DCMAKE_CXX_FLAGS_RELEASE="-O0 -DNDEBUG"
+
+  # Changing Release flags or adding the test define to every library makes
+  # Ninja rebuild the package's objects. Only the review timer needs a hook
+  # for the catalog. Keep TextJob's class layout consistent with the package.
+  cat > build/catalog.cmake <<'CMAKE'
+function(private_catalog)
+  get_target_property(definitions putgd_build_options INTERFACE_COMPILE_DEFINITIONS)
+  if("PUTGD_TESTING_HOOKS=1" IN_LIST definitions)
+    list(REMOVE_ITEM definitions PUTGD_TESTING_HOOKS=1)
+    set_property(TARGET putgd_build_options PROPERTY INTERFACE_COMPILE_DEFINITIONS "${definitions}")
+    set_property(SOURCE src/record/ReviewWindow.cpp APPEND PROPERTY COMPILE_DEFINITIONS PUTGD_TESTING_HOOKS=1)
+  endif()
+  set_property(SOURCE tests/gui/ui_catalog.cpp src/record/ReviewWindow.cpp APPEND PROPERTY COMPILE_OPTIONS -O0 -g0)
+endfunction()
+cmake_language(DEFER CALL private_catalog)
+CMAKE
+  cmake -S . -B build/release -DBUILD_TESTING=ON -DCMAKE_PROJECT_putgd_INCLUDE="$src/build/catalog.cmake"
   cmake --build --preset release --target putgd-ui-catalog --parallel "$(nproc)"
   QT_QPA_PLATFORM=offscreen PUTGD_CATALOG_THEME=dark build/release/putgd-ui-catalog /work/catalog
   python3 -c 'from pathlib import Path
@@ -170,6 +202,13 @@ if problem:
   if [[ ${COMPILER_SESSION:-} == worktree ]]; then
     ccache --show-stats
     cd /work
+    if [[ ${PREPARE_SEED:-} == true ]]; then
+      step "Saving compiler and dependency inputs"
+      printf "%s\n" "$IMAGE" > /work/image
+      printf "%s\n" "$COMMIT" > /work/revision
+      tar -cf /work/seed.tar -C /work image revision -C / compiler -C "$src" build/.lab-sdk build/sdk build/.lab-proton build/dependencies/proton-runtime
+      sha256sum /work/seed.tar
+    fi
     drop "$src" "$CCACHE_TEMPDIR"
     exit 0
   fi
