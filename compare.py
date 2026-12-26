@@ -43,6 +43,8 @@ def options(argv):
     desktops = {d: c for d, c in lab.CONFIG['desktops'].items()
                 if c.get('checks') and lab.CONFIG['packages'].get(c['package'], {}).get('format') in NATIVE}
     p.add_argument('--source', required=True, type=Path)
+    p.add_argument('--compress', action='store_true',
+                   help='use fast gzip for private package and catalog transfers')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--cold', action='store_true', help='rebuild both snapshots without either cache')
     mode.add_argument('--published-nightly', metavar='VERSION',
@@ -247,13 +249,15 @@ class Compiler:
         started = time.monotonic()
         package = report['package']
         source, stage, image = self.prepare(harness, args, report, work, record)
-        archive = lab.session_build(source, package, image, stage, self.pod[0], work, record=record)
+        archive = lab.session_build(source, package, image, stage, self.pod[0], work, record=record,
+                                    compress=args.compress)
         record['packageSeconds'] = round(time.monotonic() - started, 3)
         if stage == 'build' or not args.edit:
             self.jobs.remove(self.name)
         pinned(harness.commit)
         return lab.checks(harness, args.desktop, None, args.recipe, package, args.node, 15, False,
-                          identity=dict(source.identity, comparisonTheme=THEME), archive=archive, session=self.jobs)
+                          identity=dict(source.identity, comparisonTheme=THEME), archive=archive, session=self.jobs,
+                          compress=args.compress)
 
 
 
@@ -323,7 +327,8 @@ class Overlap:
         self.jobs.require_active()
         pod = self.compiler.pod
         lab.session_container(self.compiler.name, self.stage, pod)
-        archive = lab.session_collect(self.inputs, self.stage, pod[0], work, self.started, record)
+        archive = lab.session_collect(self.inputs, self.stage, pod[0], work, self.started, record,
+                                      compress=args.compress)
         # Includes time waiting for the published audit and archive collection.
         record['packageSeconds'] = self.record['secondsToValidatedArchive'] = round(time.monotonic() - self.started, 3)
         self.record['status'] = 'validated'
@@ -331,7 +336,8 @@ class Overlap:
             self.jobs.remove(self.compiler.name)
         self.recheck(harness, args, report)
         return lab.checks(harness, args.desktop, None, args.recipe, report['package'], args.node, 15, False,
-                          identity=dict(record['snapshot'], comparisonTheme=THEME), archive=archive, session=self.jobs)
+                          identity=dict(record['snapshot'], comparisonTheme=THEME), archive=archive, session=self.jobs,
+                          compress=args.compress)
 
     def close(self):
         if self.record['status'] != 'validated':
@@ -366,7 +372,7 @@ def check(harness, args, report, commit, directory, record, compiler, baselines)
             if commit is not None:
                 baseline = Baseline(lab, baselines, commit, harness.commit, record, cold=args.cold)
             rows, = lab.private_checks(harness, request, Path(tmp), pool, baseline=baseline, timings=record,
-                                       comparison_theme=THEME, session=session)
+                                       comparison_theme=THEME, session=session, compress=args.compress)
             yield rows
             # Only retain a build once the installed package and driver evidence have passed inspection.
             if baseline is not None and record['result'] in ('passed', 'failed'):
@@ -668,6 +674,8 @@ def compare(args, root, compiler=None, *, baselines=None):
     if args.published_nightly:
         report['publishedTag'] = 'v' + args.published_nightly
         lab.say('baseline', f"{report['publishedTag']} {base}, {distance} first-parent commits behind origin/nightly {tip}")
+    if args.compress:
+        report['privateTransfer'] = 'gzip-1'
     manifest = root / 'manifest.json'
 
     def save():
