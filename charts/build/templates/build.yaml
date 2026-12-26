@@ -33,6 +33,9 @@ data:
   {{- if .Values.prepareSeed }}
   install-seed.sh: {{ .Files.Get "install-seed.sh" | toJson }}
   {{- end }}
+  {{- if and $session (not .Values.prepareSeed) }}
+  private-inventory.py: {{ .Files.Get "private-inventory.py" | required "Missing private-inventory.py" | toJson }}
+  {{- end }}
   {{- if $restore }}
   restore-seed.sh: {{ .Files.Get "restore-seed.sh" | toJson }}
   {{- end }}
@@ -132,6 +135,9 @@ spec:
           command: [bash, /lab/build.sh]
           {{- end }}
           env:
+            {{- if and $session (not .Values.prepareSeed) }}
+            - { name: COMPILER_STAGE, value: {{ $stage | quote }} }
+            {{- end }}
             {{- if $restore }}
             - { name: COMPILER_SEED, value: {{ $restore | quote }} }
             {{- end }}

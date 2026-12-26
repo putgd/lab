@@ -107,6 +107,12 @@ Gio.Settings.sync()"""], check=True)
 
 wait("The harness", (HOME / 'repo-sent').exists, 120)
 private = settings.get('privateSource')
+if 'inventory' in settings:
+    if (not private or private.get('kind') != 'worktree' or private.get('comparisonTheme') != 'dark'
+            or settings['red'] is not False or ',' in settings['recipes']
+            or set(settings) != {'privateSource', 'inventory', 'red', 'recipes', 'resultsId', 'profile'}
+            or not re.fullmatch('[a-f0-9]{64}', settings['inventory']['sha256'])):
+        sys.exit('Invalid private comparison inventory')
 if 'updates' in settings:
     if (private or settings['profile'] != 'kubuntu-kde-wayland' or settings['red'] is not False
             or settings['recipes'] not in ('appimage_update.zsync', 'appimage_update.whole')
@@ -138,6 +144,8 @@ if private:
     tag = 'private-' + private['commit']
     kind = next(ext for ext in ('deb', 'rpm') if list(pathlib.Path('/putgd').glob('*.' + ext)))
     extra = ['--private-source', json.dumps(private)]
+    if 'inventory' in settings:
+        extra += ['--private-inventory', settings['inventory']['sha256']]
 else:
     package = next(path for path in pathlib.Path('/putgd').iterdir() if path.name.startswith('putgd'))
     tag = 'v' + re.match(r'putgd-([\d.]+(-nightly)?)-', package.name)[1]
@@ -145,7 +153,8 @@ else:
                 if package.name.endswith(end))
 (SUITE / 'builds' / tag).mkdir(parents=True)
 (SUITE / 'runs').mkdir()
-(SUITE / 'builds' / tag / 'catalog').symlink_to('/catalog')
+if 'inventory' not in settings:
+    (SUITE / 'builds' / tag / 'catalog').symlink_to('/catalog')
 # The first program that plays a video makes GStreamer look through all its plugins, which can take longer than a check waits.
 subprocess.run([sys.executable, '-c', "import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None)"])
 if '-gnome-' in settings['profile']:
