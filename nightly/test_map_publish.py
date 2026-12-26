@@ -55,14 +55,14 @@ class Publish(unittest.TestCase):
 
     profiles = {'kubuntu': 'kubuntu-kde-wayland', 'debian': 'debian-kde-wayland', 'mint': 'mint-cinnamon-x11'}
 
-    def scheduled(self, dispatch_desktop, *, missing=False, **changes):
+    def scheduled(self, dispatch_desktop, *, missing=False, work='work', **changes):
         profile = self.profiles[dispatch_desktop]
         config = dict(desktops={dispatch_desktop: dict(checks=profile)})
         item = map_publish.dispatch(config, dispatch_desktop, 'appimage', ['review.trim'], 'v26.1222.9030-nightly')
         item.announced = True
         if not missing:
             changes.setdefault('desktop', profile)
-            run = self.run_folder(f'work/{dispatch_desktop}-appimage-abcd/one', **changes)
+            run = self.run_folder(f'{work}/{dispatch_desktop}-appimage-abcd/one', **changes)
             item.archive_sha256 = 'e' * 64
             item.bind(run.resolve(), self.pin, self.harness.bundle)
             if changes.get('result', 'passed') == 'passed':
@@ -110,6 +110,109 @@ class Publish(unittest.TestCase):
                         with self.assertRaises(map_publish.ProvenanceError):
                             map_publish.validate(Path(root).resolve(), item)
 
+    @staticmethod
+    def mark_inventory(path, keys, marker):
+        doc = node = json.loads(path.read_bytes())
+        for key in keys:
+            node = node[key]
+        node['inventorySha256'] = marker
+        path.write_text(json.dumps(doc))
+        if path.name in ('receipt.json', 'coverage.json') and path.with_name('terminal.json').exists():
+            # Keep the file digest valid without copying the marker to the terminal.
+            terminal = path.with_name('terminal.json')
+            proof = json.loads(terminal.read_bytes())
+            proof['files'][path.name] = collect.digest(path)
+            terminal.write_text(json.dumps(proof))
+
+    def test_inventory_marker_is_rejected_before_export(self):
+        # Include blockers. They need no public row, so reconciliation alone
+        # cannot detect that the exporter silently dropped one.
+        cases = [
+            ('run.json', (), 'couldnt-run'),
+            ('run.json', ('recipes', 0), 'passed'),
+            ('results.json', (), 'couldnt-run'),
+            ('results.json', ('results', 0), 'failed'),
+            ('results.json', ('results', 0), 'couldnt-run'),
+            ('results.json', ('results', 0, 'source'), 'passed'),
+            ('result.json', (), 'couldnt-run'),
+            ('recipes/review.trim/result.json', (), 'passed'),
+            ('recipes/review.trim/terminal.json', (), 'couldnt-run'),
+            ('recipes/review.trim/terminal.json', ('files',), 'passed'),
+            ('recipes/review.trim/receipt.json', (), 'failed'),
+            ('recipes/review.trim/receipt.json', ('environment',), 'passed'),
+            ('recipes/review.trim/receipt.json', ('interactions', 0), 'couldnt-run'),
+            ('recipes/review.trim/coverage.json', (), 'failed'),
+            ('recipes/review.trim/coverage.json', ('entries', 0), 'passed'),
+            ('coverage.json', ('checks', 0), 'passed'),
+            ('recipes/review.trim-coverage.json', ('entries', 0), 'couldnt-run'),
+            ('recipes/review.trim.abcdef/receipt.json', (), 'couldnt-run'),
+            ('review.trim-red/result.json', (), 'failed'),
+        ]
+        for file, keys, result in cases:
+            for marker in (None, 'd' * 64):
+                with (self.subTest(file=file, keys=keys, result=result, marker=marker),
+                      tempfile.TemporaryDirectory(dir=self.fixture.base) as root):
+                    work = Path(root).resolve()
+                    code = {'passed': 0, 'failed': 1, 'couldnt-run': 2}[result]
+                    run = self.run_folder(work / 'mint-appimage-abcd/run', desktop=self.profiles['mint'],
+                                          result=result, exit_code=code)
+                    path = run / file
+                    if not path.exists():
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(json.dumps({keys[0]: [{}]} if keys else {}))
+                    self.mark_inventory(path, keys, marker)
+                    if file == 'recipes/review.trim/receipt.json' and result == 'couldnt-run':
+                        path.with_name('terminal.json').unlink()
+                    self.assert_inventory_refused(run)
+
+    def test_inventory_marker_precedes_deliberate_failure_filtering(self):
+        run = self.run_folder('work/mint-appimage-abcd/run', desktop=self.profiles['mint'],
+                              red=True, breaks=[dict(recipe='review.trim', inventorySha256=None)])
+        self.assert_inventory_refused(run)
+
+    def test_matching_inventory_proof_is_still_private(self):
+        run = self.run_folder('work/mint-appimage-abcd/run', desktop=self.profiles['mint'])
+        out = run / 'recipes/review.trim'
+        self.mark_inventory(out / 'receipt.json', ('environment',), 'd' * 64)
+        self.mark_inventory(out / 'terminal.json', (), 'd' * 64)
+        collect.require_terminal(out)
+        self.assert_inventory_refused(run)
+
+    def assert_inventory_refused(self, run):
+        # Bind after mutation so the dispatch hashes match the marked files.
+        work = run.parent.parent
+        bad = self.scheduled('mint', missing=True)
+        bad.archive_sha256 = 'e' * 64
+        bad.bind(run.resolve(), self.pin, self.harness.bundle)
+        good = self.scheduled('debian', work=work)
+        self.remote.reset_mock()
+        with patch.object(map_publish, 'export_batch', wraps=map_publish.export_batch) as export:
+            replay = [self.delivery(good.run), self.delivery(run)]
+            with self.assertRaisesRegex(map_publish.ProvenanceError, '^Private inventory in map receipt$'):
+                map_publish.stage(work, replay, self.queue)
+            export.assert_not_called()
+            map_publish.publish(work, [bad, good], self.harness)
+            export.assert_called_once()
+            self.assertEqual(export.call_args.args[0], [good])
+        self.assertEqual([bad.rejection, good.rejection], ['receipt', None])
+        doc = self.sent()
+        self.assertEqual([(r['desktop'], r['result']) for r in doc['checks']], [(self.profiles['debian'], 'passed')])
+        self.assertFalse(doc.get('unexplained'))
+
+    def test_unmarked_blocker_without_driver_files_keeps_its_sibling(self):
+        run = self.run_folder('work/mint-appimage-abcd/run', desktop=self.profiles['mint'],
+                              result='couldnt-run', exit_code=2)
+        out = run / 'recipes/review.trim'
+        (out / 'terminal.json').unlink()
+        (out / 'receipt.json').unlink()
+        blocked = self.scheduled('mint', missing=True)
+        blocked.archive_sha256 = 'e' * 64
+        blocked.bind(run.resolve(), self.pin, self.harness.bundle)
+        good = self.scheduled('debian')
+        map_publish.publish(run.parent.parent, [blocked, good], self.harness)
+        self.assertEqual([blocked.rejection, good.rejection], [None, None])
+        self.assertEqual([r['desktop'] for r in self.sent()['checks']], [self.profiles['debian']])
+
     def append_attempt(self, run, name, result, **changes):
         desktop = json.loads((run / 'run.json').read_bytes())['desktop']
         other = self.run_folder(name, desktop=desktop, result=result, **changes)
@@ -123,7 +226,9 @@ class Publish(unittest.TestCase):
             path.write_text(json.dumps(doc))
         collect.mark_terminal(out, int(result == 'failed'))
         attempt, = json.loads((other / 'results.json').read_bytes())['results']
-        attempt.update(recipe=name, evidence=name, code=api.recipe_version(name))
+        # Keep the fixture commit's code blob. All recipes in this lane share review.py.
+        self.assertEqual(name.partition('.')[0], attempt['recipe'].partition('.')[0])
+        attempt.update(recipe=name, evidence=name)
         for file, field, row in [('run.json', 'recipes', dict(name=name)), ('results.json', 'results', attempt)]:
             path = run / file
             doc = json.loads(path.read_bytes())
@@ -148,8 +253,11 @@ class Publish(unittest.TestCase):
         collect.mark_terminal(out, 0)
         # The real exporter accepts both passes. Only the matrix sees the interruption.
         control = self.fixture.record([mint])
-        self.assertCountEqual([r['recipe'] for r in control['checks']], [trim, play])
-        self.assertFalse(nightly_desktops.verdict(out, trim)['green'])
+        self.assertCountEqual([(r['recipe'], r['result']) for r in control['checks']],
+                              [(trim, 'passed'), (play, 'passed')])
+        self.assertEqual([r['recipe'] for r in control['unexplained']], [speed])
+        verdict = nightly_desktops.verdict(out, trim)
+        self.assertEqual((verdict['status'], verdict['terminal']['exit_code']), ('not_run', 0))
 
         args = SimpleNamespace(scheduled=True, tier='weekly', tag='v26.1222.9030-nightly',
                                seed='123', desktop=None, recipe=[])
@@ -188,6 +296,7 @@ class Publish(unittest.TestCase):
         rows = {row['desktop']: row for row in report['rows']}
         row = rows['mint']
         self.assertEqual((row['passed'], row['unverified'], row['failed']), (1, [trim], [speed]))
+        self.assertEqual(row['diagnosis'][trim], 'audit.other')
         self.assertNotIn('delivery_error', row)
         self.assertEqual(rows['debian']['passed'], 1)
         self.assertEqual(rows['kubuntu']['failed'], [trim])
@@ -242,8 +351,17 @@ class Publish(unittest.TestCase):
         good = self.scheduled('debian')
         held = self.scheduled('kubuntu', result='failed')
         self.remote.side_effect = ConnectionError()
-        with self.assertRaises(map_publish.TransportError):
+        with (patch.object(map_publish, 'reconcile', wraps=map_publish.reconcile) as reconcile,
+              self.assertRaises(map_publish.TransportError)):
             map_publish.publish(self.fixture.base / 'work', [bad, good, held], self.harness)
+        # The exporter admitted Mint. Its pass reached reconciliation without
+        # the expected failure, so rejecting the whole run earlier cannot pass.
+        items, found = reconcile.call_args_list[0].args
+        self.assertIn(bad, items)
+        self.assertEqual(bad.expected[name]['result'], 'failed')
+        self.assertEqual([(r['recipe'], r['result']) for group in found.values() for r in group
+                          if r['desktop'] == desktop], [('review.trim', 'passed')])
+        self.assertEqual([r['desktop'] for r in found.unexplained], [self.profiles['kubuntu']])
         self.assertEqual([bad.rejection, good.rejection, held.rejection], ['evidence', None, None])
         doc = self.sent()
         self.assertEqual([r['desktop'] for r in doc['checks']], [self.profiles['debian']])
