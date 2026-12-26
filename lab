@@ -21,6 +21,7 @@ compiled, installed or tested on this computer.
 """
 import argparse
 import concurrent.futures
+from contextlib import contextmanager
 import datetime
 import functools
 import gzip
@@ -65,6 +66,7 @@ EXPORT_SECONDS = 20 * 60  # a 100 MiB batch can take over five minutes on a busy
 EXPORT_IDLE = 60
 ACK_SECONDS = 20
 ACK_TRIES = 3
+SESSION_INPUT_SECONDS = 600
 
 
 class Failed(Exception):
@@ -239,11 +241,17 @@ def build_image(source, package, *, pin=False):
 
 # Jobs
 
-def start(name, chart, values):
+def render(name, chart, values):
     files = LOGS / f'{name}.values.json'
-    files.write_text(json.dumps(values))
-    manifest = run('helm', 'template', name, str(LAB / 'charts' / chart), '--values', str(files))
-    files.unlink()
+    try:
+        files.write_text(json.dumps(values))
+        return run('helm', 'template', name, str(LAB / 'charts' / chart), '--values', str(files))
+    finally:
+        files.unlink(missing_ok=True)
+
+
+def start(name, chart, values):
+    manifest = render(name, chart, values)
     # Only cancel private jobs whose creation we saw succeed.
     if not values.get('private'):
         jobs.add(name)
@@ -854,7 +862,8 @@ def acknowledge(as_lab):
             time.sleep(1)
 
 
-def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None, identity=None):
+def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
+           identity=None, session=None):
     """Run the independent harness on a published release or a private package and catalog."""
     config, name = CONFIG['desktops'][desktop], f'checks-{RUN}-{secrets.token_hex(2)}'
     folder = LOGS / f'{desktop}-{package}-{secrets.token_hex(2)}'
@@ -874,7 +883,10 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
         (folder / 'source.json').write_text(json.dumps(settings, indent=2) + '\n')
         values.update(private=True, title=f'Private checks on {desktop}')
-    start(name, 'desktop', values)
+    if session is None:
+        start(name, 'desktop', values)
+    else:
+        session.start(name, 'desktop', values)
     where = pod(name, desktop)
     if gpu is not None:
         worker = run(*KUBECTL, 'get', 'pod', where, '-o', 'jsonpath={.spec.nodeName}').decode()
@@ -939,7 +951,10 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
             remove(name)
     else:
         passed = follow(name, folder / 'log.txt', step)
-        remove(name)
+        if session is None:
+            remove(name)
+        else:
+            session.remove(name)
         # A private suite can send an empty RESULTS line before it has a run to attest.
         if gpu is not None and (passed or results):
             if not results:
@@ -956,14 +971,249 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     return results
 
 
+@contextmanager
+def defer_session_stop():
+    # Session creation and final cleanup run on the main thread with bounded kubectl calls.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+class SessionJobs:
+    """Track both objects of each create even if kubectl never reports success."""
+
+    def __init__(self):
+        self.owner = secrets.token_hex(16)
+        self.pending = set()
+
+    def start(self, name, chart, values):
+        manifest = render(name, chart, dict(values, sessionOwner=self.owner))
+        self.pending.update((f'job/{name}', f'configmap/{name}'))
+        # Let create finish before reconciling its result, even on terminal interrupt.
+        with defer_session_stop():
+            try:
+                run(*KUBECTL, 'create', '-f', '-', input=manifest, timeout=30, start_new_session=True)
+            except subprocess.TimeoutExpired as error:
+                raise Failed(f'Timed out creating {name}.') from error
+
+    def remove(self, name=None):
+        # Named reads only. A partial create may have collided with someone else's object.
+        targets = {r for r in self.pending if name is None or r.split('/')[1] == name}
+        for attempt in range(2):
+            for resource in sorted(targets, reverse=True):
+                try:
+                    owner = run(*KUBECTL, 'get', resource, '--ignore-not-found',
+                                '-o', 'go-template={{with .metadata.annotations}}{{index . "lab.put.gd/session"}}{{end}}',
+                                timeout=5, start_new_session=True)
+                    if owner.strip() == self.owner.encode():
+                        run(*KUBECTL, 'delete', resource, '--ignore-not-found', '--wait=false',
+                            timeout=5, start_new_session=True)
+                except (Failed, OSError, subprocess.TimeoutExpired):
+                    continue
+                self.pending.remove(resource)
+                targets.remove(resource)
+            if not targets:
+                return
+            if not attempt:
+                time.sleep(1)
+        raise Failed('Could not confirm session cleanup for ' + ', '.join(sorted(targets)) + '.')
+
+
+def session_decision():
+    """Read a short, newline-terminated command under one deadline, including on pipes."""
+    fd = sys.stdin.fileno()
+    deadline = time.monotonic() + SESSION_INPUT_SECONDS
+    blocking = os.get_blocking(fd)
+    try:
+        os.set_blocking(fd, False)
+        line = bytearray()
+        while len(line) < 64:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                raise Failed('No complete session command within ten minutes.')
+            try:
+                byte = os.read(fd, 1)
+            except BlockingIOError:
+                continue
+            if time.monotonic() >= deadline:
+                raise Failed('No complete session command within ten minutes.')
+            if not byte:
+                break
+            if byte == b'\n':
+                command = line.strip()
+                if command in (b'stop', b'rebuild'):
+                    return command.decode('ascii')
+                break
+            line.extend(byte)
+    finally:
+        os.set_blocking(fd, blocking)
+    raise Failed('No second snapshot authorized. The session is incomplete.')
+
+
+def session_container(name, stage, expected):
+    """Stay on the original Pod, even if the Job controller replaces it."""
+    deadline = time.monotonic() + 900
+    reason = 'no Pod reported'
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            reply = run(*KUBECTL, 'get', 'pods', '-l', f'job-name={name}', '-o', 'json', timeout=remaining)
+        except subprocess.TimeoutExpired:
+            reason = f'Pod status query timed out, last status: {reason}'
+            break
+        items = json.loads(reply)['items']
+        if len(items) > 1 or (expected and not items):
+            raise Failed('Lost the compiler session Pod.')
+        if items:
+            meta, status = items[0]['metadata'], items[0]['status']
+            pod_id = meta['name'], meta['uid']
+            if meta.get('deletionTimestamp') or (expected and pod_id != expected):
+                raise Failed('Compiler session Pod changed.')
+            expected = pod_id
+            containers = status.get('initContainerStatuses', []) + status.get('containerStatuses', [])
+            for item in containers:
+                end = item['state'].get('terminated')
+                if end and (end['exitCode'] or item['name'] == stage):
+                    raise Failed(end.get('message') or f"Compiler container {item['name']} stopped.")
+            if status['phase'] in ('Succeeded', 'Failed'):
+                raise Failed('Compiler session ended early.')
+            if any(c['name'] == stage and 'running' in c['state'] for c in containers):
+                return pod_id
+            blocked = next((c for c in status.get('conditions', [])
+                            if c['type'] == 'PodScheduled' and c['status'] == 'False'), None)
+            waiting = next((c['state']['waiting'] for c in containers if 'waiting' in c['state']), {})
+            detail = blocked or waiting
+            reason = f"{detail.get('reason') or status['phase']} {detail.get('message', '')}".strip()[:400]
+        time.sleep(1)
+    raise Failed(f'Compiler container {stage} did not start within fifteen minutes: {reason}')
+
+
+def session_build(source, package, image, stage, where, directory):
+    """No retry on a lost exec stream. Each container gets exactly one private source pack."""
+    import baseline
+
+    lab = sys.modules[__name__]
+    inputs = baseline.recipe(lab, source, package, image)
+    count, pack = source.private_input
+    command = [*KUBECTL, 'exec', where, '-c', stage]
+    log = LOGS / f'{stage}-{package}.log'
+    started = time.monotonic()
+    say(stage, f'building {source.commit} in {where}, log {log}')
+    with log.open('xb') as output:
+        built = subprocess.run([*command, '-i', '--', 'env', 'COMPILER_SESSION=worktree',
+                                f'COMMIT={source.commit}', f'COMMIT_COUNT={count}', f'SOURCE_TREE={source.tree}',
+                                'bash', '/lab/build.sh'], input=pack, stdout=output, stderr=subprocess.STDOUT)
+    if built.returncode:
+        raise Failed(f'Compiler session failed during {stage}. See {log}.')
+    archive = directory / f'{stage}.tar'
+    with archive.open('xb') as output:
+        private_transfer([*command, '--', 'cat', '/work/private.tar'],
+                         lambda stream: take_private_build(stream, output, package))
+    # Reuse the exact archive validator only. No baseline lookup, write or provenance.
+    try:
+        baseline.inspect_build(lab, archive, inputs)
+    except (ValueError, TypeError, LookupError, RecursionError, OverflowError) as error:
+        raise Failed(f'Invalid package or catalog from {stage}.') from error
+    say(stage, f'validated {source.commit} after {time.monotonic() - started:.1f} s')
+    run(*command, '--', 'touch', '/work/collected')
+    return archive
+
+
+def trusted_session(args, directory):
+    """One trusted worktree, two snapshots, one bounded compiler Job. Never used by compare.py."""
+    def expire(*_):
+        raise Failed('The 75-minute compiler session expired.')
+
+    desktop = CONFIG['desktops'][args.desktop]
+    package = desktop['package']
+    settings = CONFIG['packages'][package]
+    name = 'session-' + secrets.token_hex(12)
+    session = SessionJobs()
+    pod_id = None
+    passed = True
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(4500)
+    try:
+        harness = Harness()
+        for stage in ('seed', 'build'):
+            work = directory / stage
+            work.mkdir(mode=0o700)
+            source = Source(work, args.source)
+            branch = git('symbolic-ref', 'HEAD', cwd=source.root)
+            if (source.identity['kind'] != 'worktree' or source.commit == source.base
+                    or not branch.startswith('refs/heads/') or branch in ('refs/heads/main', 'refs/heads/nightly')):
+                raise Failed('Use a trusted development branch distinct from the baseline.')
+            if (git('rev-parse', 'HEAD', cwd=harness.root) != harness.commit
+                    or git('status', '--porcelain', '--untracked-files=all', cwd=harness.root)):
+                raise Failed('Keep the same clean harness throughout the session.')
+            recipe = private_recipes(harness, desktop['checks'], args.recipe, source.identity)
+            say(stage, f'{len(source.private_input[1])} bytes of private source')
+            image = build_image(source, package, pin=True)
+            if not re.search(r'@sha256:[0-9a-f]{64}$', image):
+                raise Failed('Compiler sessions require a pinned build image.')
+            selection = source.root, branch, source.identity['head'], source.base, image
+            if stage == 'seed':
+                initial = selection
+                say('session', f'{name} using {image}')
+                session.start(name, 'build', dict(settings, package=package, image=image, private=True,
+                                                  compilerSession=True, sourceKind='worktree'))
+            elif initial != selection:
+                raise Failed('The worktree, branch head, baseline or build image changed.')
+            pod_id = session_container(name, stage, pod_id)
+            archive = session_build(source, package, image, stage, pod_id[0], work)
+            if stage == 'build':
+                session.remove(name)
+            rows = checks(harness, args.desktop, None, recipe, package, '', 15,
+                          archive=archive, identity=source.identity, session=session)
+            if len(rows) != 1 or rows[0]['result'] not in ('passed', 'failed'):
+                raise Failed('Expected a completed private recipe.')
+            folder = pathlib.Path(rows[0]['folder'])
+            check_private_receipt(folder, read_receipt(folder / 'source.json'), rows)
+            passed &= rows[0]['result'] == 'passed'
+            if stage == 'seed':
+                say('session', 'Review all edits and new files. Type rebuild within ten minutes to trust and send '
+                               'the next snapshot, or stop to end here.')
+                decision = session_decision()
+                if decision == 'stop':
+                    say('session', 'Ended after one build.')
+                    break
+        return 0 if passed else 1
+    finally:
+        with defer_session_stop():
+            signal.alarm(0)
+            unwinding = sys.exc_info()[0] is not None
+            try:
+                if session.pending:
+                    session.remove()
+            except Failed as error:
+                if not unwinding:
+                    raise
+                print(error, file=sys.stderr)
+            finally:
+                signal.signal(signal.SIGALRM, previous)
+
+
 def stopped(*_):
     remove(*list(jobs))
     os._exit(130)
 
 
+def stop_session(*_):
+    # Unwind the temporary directory and Job cleanup before exiting.
+    raise SystemExit(130)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks|verify')
+    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks|verify|trusted-session')
+    session = commands.add_parser('trusted-session', allow_abbrev=False,
+                                  help='trust a local branch and its build steps for two private checks with Pod-local ccache')
+    session.add_argument('--source', type=pathlib.Path, required=True)
+    session.add_argument('--desktop', required=True, choices=[
+        d for d, c in CONFIG['desktops'].items()
+        if c.get('checks') and CONFIG['packages'].get(c['package'], {}).get('format') in ('DEB', 'RPM')])
+    session.add_argument('recipe', help='one exact local recipe ID')
     verification = commands.add_parser('verify', help='run tests from the app checkout inside a private build pod')
     verification.add_argument('suite', choices=['unit', 'sanitizers', 'contracts'])
     verification.add_argument('--commit', help='full local app commit SHA instead of current files')
@@ -991,6 +1241,9 @@ def main():
     checking.add_argument('--gpu', choices=GPU_NODES, help='require this GPU vendor on each desktop')
     checking.add_argument('--minutes', type=int, default=60, help='how long they may take (60)')
     arguments = parser.parse_args()
+    if arguments.command == 'trusted-session' and (
+            arguments.recipe == 'auto' or not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*', arguments.recipe)):
+        parser.error('trusted-session requires one exact local recipe ID')
     if arguments.command == 'verify' and (arguments.target or arguments.test):
         if arguments.suite == 'contracts' or not all(re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}', field)
                                                      for field in (arguments.target, arguments.test)):
@@ -1007,11 +1260,13 @@ def main():
         if not arguments.source and (arguments.commit is not None or arguments.pr is not None):
             parser.error('--commit and --pr require --source PATH')
     for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(stop, stopped)
+        signal.signal(stop, stop_session if arguments.command == 'trusted-session' else stopped)
     LOGS.mkdir(parents=True, mode=0o700)
 
     with tempfile.TemporaryDirectory(prefix='putgd-lab-') as temporary, \
             concurrent.futures.ThreadPoolExecutor(32) as pool:
+        if arguments.command == 'trusted-session':
+            return trusted_session(arguments, pathlib.Path(temporary))
         if arguments.command == 'verify':
             return verify(Source(pathlib.Path(temporary), commit=arguments.commit), arguments)
         if arguments.command == 'build':
