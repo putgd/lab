@@ -137,7 +137,9 @@ else
 fi
 ```
 
-If the manifest lists a pair, inspect both pictures in a trusted private viewer. Match the issue's expected change, not just the file hashes. A matched pair does not turn a failing baseline into a pass. Exit 1 means at least one side failed or was blocked, with or without matching pictures. Exit 2 means a setup or integrity error, or two successful checks without a matching pair. The per-side logs and receipts stay under the comparison directory. Never substitute another frame to hide a failure.
+If the manifest lists a pair, open both pictures in a trusted private viewer and look for the expected change. If you need OCR, run it in a private lab pod. Never run OCR on the workstation. File hashes alone cannot verify the visible change.
+
+A matched pair does not turn a failing baseline into a pass. Exit 1 means at least one side failed or was blocked, with or without matching pictures. Exit 2 means a setup or integrity error, or two successful checks without a matching pair. The per-side logs and receipts stay under the comparison directory. Never substitute another frame to hide a failure.
 
 ## Inspect the result
 
