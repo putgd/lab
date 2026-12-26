@@ -220,9 +220,9 @@ class Pictures(unittest.TestCase):
         self.assertNotIn('stored', cold['before'])
         self.assertIn('artifact', cold['before'])
 
-    def nightly(self):
+    def nightly(self, count=1):
         source = lab.Source(self.base, self.app, self.baseline)
-        dev = compare.git_build(lab, source, 1)
+        dev = compare.git_build(lab, source, count)
         version = dev['baseVersion'] + '-nightly'
         lab.git('tag', 'v' + version, self.baseline, cwd=self.app)
         self.published_change = lambda run: None
@@ -235,6 +235,7 @@ class Pictures(unittest.TestCase):
         _, report = self.compare(0, *flags)
         self.assertEqual((report['baseline'], report['nightlyTip'], report['firstParentBehind']),
                          (self.baseline, tip, 1))
+        self.assertEqual((report['branchBase'], report['branchBaseFirstParentBehind']), (tip, 1))
         self.assertEqual(report['before']['artifact']['packageSha256'], flags[-1])
         self.assertEqual(report['before']['publishedProof']['catalogManifestSha256'], 'b' * 64)
         self.assertEqual(report['before']['packageSeconds'], 0)
@@ -243,9 +244,80 @@ class Pictures(unittest.TestCase):
         _, ordinary = self.compare(0)
         self.assertEqual(ordinary['baseline'], tip)
         self.assertNotIn('publishedTag', ordinary)
+        self.assertNotIn('branchBase', ordinary)
         lab.git('tag', 'v26.1226.9000-nightly', tip, cwd=self.app)
         with self.assertRaisesRegex(lab.Failed, 'nearest'):
             self.compare(0, *flags)
+
+    def node(self, name, *parents):
+        links = [arg for parent in parents for arg in ('-p', parent)]
+        return lab.git('commit-tree', 'HEAD^{tree}', *links, '-m', name, cwd=self.app)
+
+    def test_distance_uses_snapshot_head_even_if_checkout_moves_before_and_after_build(self):
+        flags = self.nightly()
+        fork = self.node('fork', self.baseline)
+        tip = self.node('tip', fork)
+        branch = self.node('fix', fork)
+        lab.git('update-ref', 'refs/remotes/origin/nightly', tip, cwd=self.app)
+        self.published_change = lambda run: lab.git('update-ref', 'HEAD', branch, cwd=self.app)
+        self.change = lambda out: lab.git('update-ref', 'HEAD', tip, cwd=self.app)
+        _, report = self.compare(0, *flags)
+        self.assertEqual(report['after']['source']['head'], branch)
+        self.assertEqual((report['nightlyTip'], report['firstParentBehind']), (tip, 2))
+        self.assertEqual((report['branchBase'], report['branchBaseFirstParentBehind']), (fork, 1))
+        self.assertIn(f'v{flags[1]}, 1 first-parent commit behind branch base {fork}', sys.stdout.getvalue())
+
+    def test_matching_receipts_cannot_substitute_a_different_snapshot_head(self):
+        flags = self.nightly()
+        other = self.node('other', self.baseline)
+
+        def change(out):
+            run = out.parent.parent
+            for path in (run.parent.parent / 'source.json', run / 'run.json'):
+                data = compare.read(path)
+                data['privateSource']['head'] = other
+                write(path, data)
+
+        self.change = change
+        _, report = self.compare(2, *flags)
+        self.assertIn('snapshot mismatch', report['after']['problem'])
+        self.assertEqual(report['branchBase'], self.baseline)
+        self.assertEqual(report['branchBaseFirstParentBehind'], 0)
+
+    def test_branch_build_failure_still_reports_the_selected_fork(self):
+        flags = self.nightly()
+        fork = self.node('fork', self.baseline)
+        lab.git('update-ref', 'HEAD', fork, cwd=self.app)
+        lab.git('update-ref', 'refs/remotes/origin/nightly', self.node('tip', fork), cwd=self.app)
+        self.build.side_effect = lab.Failed('transfer failed')
+        _, report = self.compare(2, *flags)
+        self.assertIn('transfer failed', report['after']['problem'])
+        self.assertEqual((report['branchBase'], report['branchBaseFirstParentBehind']), (fork, 1))
+
+    def test_nightly_newer_than_fork_is_ahead(self):
+        fork = self.baseline
+        self.baseline = self.node('published', fork)
+        lab.git('update-ref', 'refs/remotes/origin/nightly', self.baseline, cwd=self.app)
+        _, report = self.compare(0, *self.nightly(2))
+        self.assertEqual(report['branchBase'], fork)
+        self.assertIsNone(report['branchBaseFirstParentBehind'])
+        self.assertEqual(report['branchBaseFirstParentAhead'], 1)
+        self.assertIn(f'ahead of branch base {fork}', sys.stdout.getvalue())
+
+    def test_no_invented_distance_for_side_history_multiple_bases_or_shallow_tip(self):
+        flags = self.nightly()
+        left, right = self.node('left', self.baseline), self.node('right', self.baseline)
+        tip = self.node('merge', left, right)
+        lab.git('update-ref', 'refs/remotes/origin/nightly', tip, cwd=self.app)
+        for head, problem in [(right, 'outside'), (self.node('other merge', right, left), 'multiple'),
+                              (left, 'incomplete')]:
+            with self.subTest(problem=problem):
+                lab.git('update-ref', 'HEAD', head, cwd=self.app)
+                if problem == 'incomplete':
+                    (self.app / '.git/shallow').write_text(right + '\n')
+                _, report = self.compare(0, *flags)
+                self.assertIsNone(report['branchBaseFirstParentBehind'])
+                self.assertIn(problem, report['branchBaseProblem'])
 
     def test_nightly_mismatch_never_falls_back_or_runs_branch(self):
         flags = self.nightly()

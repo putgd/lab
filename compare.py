@@ -8,6 +8,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
@@ -77,10 +78,12 @@ def pinned(commit):
         raise lab.Failed('Keep the test-harness checkout clean and at the same commit.')
 
 
-def revisions(args):
-    def git(*command):
-        return lab.git(*command, cwd=args.source, env=dict(os.environ, GIT_NO_REPLACE_OBJECTS='1'))
+def history(args):
+    return partial(lab.git, cwd=args.source, env=dict(os.environ, GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1'))
 
+
+def revisions(args):
+    git = history(args)
     tip = git('rev-parse', '--verify', 'refs/remotes/origin/nightly^{commit}')
     if not args.published_nightly:
         return tip, tip, 0
@@ -94,6 +97,45 @@ def revisions(args):
     if git('rev-parse', '--verify', f'{tip}~{distance}') != base:
         raise lab.Failed('Published tag is not on the first-parent history.')
     return tip, base, distance
+
+
+def branch_distance(args, report):
+    """Compare the published tag with the fork of the tested head, even if HEAD has since moved."""
+    git = history(args)
+    head, tip = report['after']['snapshot']['head'], report['nightlyTip']
+    tag = report['publishedTag']
+    report.update(branchBase=None, branchBaseFirstParentBehind=None)
+
+    def unavailable(reason):
+        report['branchBaseProblem'] = reason
+        lab.say('before', f'{tag}, distance to branch base unavailable ({reason})')
+
+    try:
+        shallow = Path(git('rev-parse', '--path-format=absolute', '--git-path', 'shallow'))
+        if shallow.exists():
+            roots = git('rev-list', '--max-parents=0', head, tip).splitlines()
+            if set(roots).intersection(shallow.read_text().splitlines()):
+                return unavailable('incomplete history')
+        bases = git('merge-base', '--all', head, tip).splitlines()
+        if len(bases) != 1:
+            return unavailable('multiple merge bases')
+        fork, = bases
+        offset = int(git('rev-list', '--first-parent', '--count', fork + '..' + tip))
+        on_chain = git('rev-parse', '--verify', f'{tip}~{offset}') == fork
+    except (lab.Failed, OSError):
+        return unavailable('cannot establish common history')
+    report['branchBase'] = fork
+    if not on_chain:
+        return unavailable(f'{fork} is outside the first-parent history of origin/nightly')
+    gap = report['firstParentBehind'] - offset
+    if gap < 0:
+        report['branchBaseFirstParentAhead'] = -gap
+        direction = 'ahead of'
+    else:
+        report['branchBaseFirstParentBehind'] = gap
+        direction = 'behind'
+    unit = 'commit' if abs(gap) == 1 else 'commits'
+    lab.say('before', f'{tag}, {abs(gap)} first-parent {unit} {direction} branch base {fork}')
 
 
 def published_check(harness, args, report, work, record, *, session):
@@ -268,7 +310,8 @@ def frames(harness, args, report, side, directory, rows):
         if (plan.get('sha256') != artifact['packageSha256'] or plan.get('mode') != 'container'
                 or plan.get('host') != 'container' or source['tree'] != artifact['build']['gitTree']):
             raise lab.Failed('Comparison package or host mismatch.')
-        if 'compiler' in record:
+    if side == 'after' or record.get('cache') == 'published-nightly':
+        if side == 'after':
             expected = record['snapshot']
         else:
             expected = dict(kind='commit', head=report['baseline'], commit=report['baseline'],
@@ -552,6 +595,10 @@ def compare(args, root, compiler=None, *, baselines=None):
             else:
                 record['problem'] = f'Could not start or collect the check ({type(error).__name__}).'
             choices = Run({}, {}, [])
+        # A failed build or transfer can still have a known local snapshot.
+        # Never infer the fork from an unverified desktop response.
+        if args.published_nightly and side == 'after' and 'snapshot' in record:
+            branch_distance(args, report)
         if compiler is not None:
             compiler.jobs.require_active()
         record['elapsedSeconds'] = round(time.monotonic() - started, 3)

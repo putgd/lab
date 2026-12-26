@@ -475,6 +475,8 @@ def private_checks(harness, args, temporary, pool, *, baseline=None, timings=Non
     if not packages or any(p not in CONFIG['packages'] or (args.package and p != args.package) for p in packages.values()):
         raise Failed('Private builds require a desktop with its own supported native package.')
     source = Source(temporary, args.source, args.commit, args.pr)
+    if comparison_theme is not None and timings is not None and args.commit is None:
+        timings['snapshot'] = source.identity
     recipes = {d: private_recipes(harness, desktops[d]['checks'], args.recipes, source.identity) for d in packages}
     # Prepare once before the package jobs run concurrently.
     say('source', f'{len(source.private_input[1])} bytes per package')
