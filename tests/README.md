@@ -29,21 +29,23 @@ checks before exiting, prints one `ok` or `FAIL` line for each, and exits 1 if a
 A test script runs as the logged-in user when put.gd is ready. Exit code 0 is a pass. It should do what a user does,
 or use `putgd-cli`, so that it works for a package and for an AppImage.
 
-## put.gd's own desktop checks
+## Desktop checks on a published build
 
-put.gd's repository has some hundreds of checks that use the app as a person would, in `tools/lab/map_suite`. `lab
-checks` runs them on a published version, with the tools from your checkout:
+Run `lab checks` in a clean [test-harness](https://github.com/putgd/test-harness) checkout.
+The controller sends the committed driver files and the matching source manifest to each
+fresh desktop. Uncommitted changes are excluded.
 
 ```sh
-~/work/lab/lab checks 26.1224.11720-nightly 'outcomes.*'                    # what the nightly check runs, on every desktop
-~/work/lab/lab checks 26.1224.11720-nightly 'scroll.*' --desktop kubuntu --package appimage
+cd ~/work/test-harness
+~/work/lab/lab checks 26.1225.11794-nightly settings_folders.config_file --desktop kubuntu
+~/work/lab/lab checks 26.1225.11794-nightly scroll.hotkey_and_drag --desktop kubuntu --package appimage
 ```
 
-Put the version into the registry first: `images/putgd.sh VERSION FORMAT` for its packages and `images/putgd.sh VERSION
-catalog` for its reference pictures. The checks of one desktop run one after another, each desktop by itself. Only the
-desktops with `checks` in [lab.json](../lab.json) can run them: it names their profile in put.gd's repository. Every
-result, log and picture ends up in `~/.cache/putgd-lab`. A check that says `couldnt-run` found something wrong with the
-desktop and not with put.gd.
+Stage the release packages and matching catalog in the registry with `images/putgd.sh VERSION FORMAT catalog`.
+Use a desktop with a checks profile in [lab.json](../lab.json). Tests run in sequence on each desktop.
+The results, logs and pictures in `~/.cache/putgd-lab` are private. A `couldnt-run` outcome means the
+driver could not judge the behavior. A deliberate `--red` trial must miss the intended assertion.
+Neither provides passing evidence.
 
 [checks.py](checks.py) is the part that runs on the desktop.
 

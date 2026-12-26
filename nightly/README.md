@@ -2,7 +2,8 @@
 
 At 12:30 UTC the [controller](../terraform/cluster/nightly.tf) selects the newest published nightly and updates
 [the desktop report](https://github.com/putgd/put.gd-desktop/issues/1003). It reads lab code from main and
-put.gd's driver from nightly. These branches run with access to the controller's credentials. Use only trusted code.
+the [standalone harness](https://github.com/putgd/test-harness) at [this commit](harness.rev).
+Only pin reviewed code. The driver runs inside a controller with publishing access.
 
 - Each of the eight [configured desktops](../lab.json) runs 15 local checks, including uploads to a disposable
   server. Failed or unverified local checks get one retry on a fresh desktop. The report names retried desktops.
@@ -19,6 +20,36 @@ three signed-in drives on Wednesdays. The controller records failures between re
 [evidence repository](https://github.com/putgd/put.gd-evidence/tree/main/records) and fails the job.
 This replaces the separate Debian Imgur probe and the old Proton refresh. It does not open or close
 canary issues. Keep all six old d69 timers off. Only the cluster uses the active drive session.
+
+## Automated results on map.put.gd
+
+The [matrix controller](matrix.py) runs independently of the desktop report. It rotates through
+30 local checks per profile daily at 18:30 UTC and 32 per profile on Sundays at 00:30 UTC.
+It uses the configured package for each profile with the nightly overrides, including AppImage
+on NixOS and Omarchy. It starts at most six desktops at once. Live destinations are disabled.
+
+The [schedules](../terraform/cluster/matrix.tf) share a lock in the runs namespace. If a controller
+is killed, check for active scheduled and manual work before retiring a stale
+`e2e-matrix-controller` ConfigMap. The controller reserves the existing nightly window.
+A missing receipt, failed assertion or timeout keeps the job from reporting a complete pass.
+
+Private summaries under `/results/matrix` record the selected build, harness, seed, failures
+and unverified recipes. The controller verifies local receipts and frames, then queues only
+sanitized map records under `pending-map`. It retries a pending publication before the next
+rotation. A successful push must pass read-back verification before the queue entry is removed.
+The map's redraw workflow reads these records separately from the nightly screenshot report.
+
+To reproduce a selected batch privately, use siblings named lab and test-harness. Check out the
+recorded harness commit first. Supply the version with its leading v, the desktop key, tier and seed
+from the summary. An optional `--recipe` selects one member of the plan.
+
+```sh
+cd ~/work/test-harness
+python3 -B ../lab/nightly/matrix.py v26.1225.11794-nightly --desktop mint --tier pr --seed 2
+```
+
+This command orchestrates a cluster trial. It keeps a summary, discards temporary desktop files
+and never publishes. Use the [direct checks command](../tests/README.md) to inspect private receipts.
 
 ## Find a nightly result
 
@@ -73,7 +104,7 @@ previous key. Never use the package signing keys for evidence.
 
 ## Run a private trial
 
-Use [lab checks](../tests/README.md) for a working copy. To repeat a published version on the cluster, first
+Use [lab checks](../tests/README.md) from a committed harness checkout. To repeat a published version on the cluster, first
 check that no nightly is running. Avoid the scheduled window. A manual job can overlap a scheduled one.
 Use the version without the leading `v`. The following job cannot publish the report or launch private desktops.
 
