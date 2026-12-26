@@ -42,6 +42,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 import zlib
 
 LAB = pathlib.Path(__file__).resolve().parent
@@ -867,8 +868,15 @@ def acknowledge(as_lab):
 
 
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
-           identity=None, session=None):
+           identity=None, session=None, trial=None):
     """Run the independent harness on a published release or a private package and catalog."""
+    if trial is not None:
+        import appimage_trial as pair
+        if (desktop != 'kubuntu' or package != 'appimage' or version != pair.OLD['build']['version']
+                or recipes not in pair.TRIALS or red or any(v is not None for v in (gpu, archive, identity, session))):
+            raise Failed('Expected one isolated, published AppImage update trial.')
+    elif any(name.startswith('appimage_update.') for name in recipes.split(',')):
+        raise Failed('Use appimage-trial with verified offline inputs.')
     config, name = CONFIG['desktops'][desktop], f'checks-{RUN}-{secrets.token_hex(2)}'
     folder = LOGS / f'{desktop}-{package}-{secrets.token_hex(2)}'
     folder.mkdir(mode=0o700)
@@ -881,8 +889,12 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     if archive is None:
         # Leave time for log delivery and acknowledgement. The pod's --minutes limit still applies.
         settings['collectionSeconds'] = EXPORT_SECONDS + ACK_TRIES * ACK_SECONDS + 60
-        values.update(putgd=f'putgd:{version}-{package}', catalog=f'putgd:{version}-catalog',
-                      title=f'{recipes} on {desktop}, {version}')
+        if trial is not None:
+            settings.update(pair.profile())
+            values.update(private=True, title=f'Private {recipes} on {desktop}')
+        else:
+            values.update(putgd=f'putgd:{version}-{package}', catalog=f'putgd:{version}-catalog',
+                          title=f'{recipes} on {desktop}, {version}')
     else:
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
         (folder / 'source.json').write_text(json.dumps(settings, indent=2) + '\n')
@@ -892,6 +904,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     else:
         session.start(name, 'desktop', values)
     where = pod(name, desktop)
+    if trial is not None:
+        pair.transfer(trial, run, [*KUBECTL, 'exec', '-i', where, '--'])
     if gpu is not None:
         worker = run(*KUBECTL, 'get', 'pod', where, '-o', 'jsonpath={.spec.nodeName}').decode()
         if worker not in values['gpuNodes']:
@@ -948,7 +962,18 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                     if gpu is not None:
                         check_gpu_receipt(published.parent, gpu, where)
                         check_graphics(published, gpu, settings['profile'], results)
-                    published.rename(folder / published.name)
+                    if trial is not None:
+                        # Keep both successful and failed trials out of recursive map discovery.
+                        if any((published / key).exists() for key in ('private-plan.json', 'private-trial.json')):
+                            raise Failed('Desktop supplied controller-owned trial files.')
+                        (published / 'run.json').rename(published / 'private-plan.json')
+                    saved = published.rename(folder / published.name)
+                    if trial is not None:
+                        pair.attest(saved, recipes, results)
+                        if passed:
+                            (saved / 'private-trial.json').write_bytes(pair.canonical(dict(
+                                recipe=recipes, harness=source.commit, baseline=pair.OLD, target=pair.NEW,
+                                catalogZipSha256=pair.CATALOG, inputsSha256=trial[1], **pair.profile())))
                 elif passed:
                     raise Failed(f'No results from {desktop}.')
         finally:
@@ -1210,7 +1235,11 @@ def stop_session(*_):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks|verify|trusted-session')
+    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks|verify|trusted-session|appimage-trial')
+    trial = commands.add_parser('appimage-trial', allow_abbrev=False,
+                                help='one private Kubuntu Settings trial with the signed 11792 and 11794 releases')
+    trial.add_argument('recipe', choices=('appimage_update.zsync', 'appimage_update.whole'))
+    trial.add_argument('inputs', type=pathlib.Path, help='absolute path to the offline releases and ui-catalog.zip')
     session = commands.add_parser('trusted-session', allow_abbrev=False,
                                   help='trust a local branch and its build steps for two private checks with Pod-local ccache')
     session.add_argument('--source', type=pathlib.Path, required=True)
@@ -1264,13 +1293,25 @@ def main():
         if not arguments.source and (arguments.commit is not None or arguments.pr is not None):
             parser.error('--commit and --pr require --source PATH')
     for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(stop, stop_session if arguments.command == 'trusted-session' else stopped)
+        signal.signal(stop, stop_session if arguments.command in ('trusted-session', 'appimage-trial') else stopped)
     LOGS.mkdir(parents=True, mode=0o700)
 
     with tempfile.TemporaryDirectory(prefix='putgd-lab-') as temporary, \
             concurrent.futures.ThreadPoolExecutor(32) as pool:
         if arguments.command == 'trusted-session':
             return trusted_session(arguments, pathlib.Path(temporary))
+        if arguments.command == 'appimage-trial':
+            import appimage_trial as pair
+            harness = Harness()
+            try:
+                pair.check_harness(harness)
+                payload = pair.prepare(arguments.inputs, pathlib.Path(temporary))
+                rows = checks(harness, 'kubuntu', pair.OLD['build']['version'], arguments.recipe,
+                              'appimage', '', 75, trial=payload)
+            except (KeyError, TypeError, AttributeError, IndexError, subprocess.SubprocessError,
+                    zipfile.BadZipFile, zlib.error) as error:
+                raise Failed(f'Private trial rejected ({type(error).__name__}).') from error
+            return 0 if len(rows) == 1 and rows[0]['result'] == 'passed' else 1
         if arguments.command == 'verify':
             return verify(Source(pathlib.Path(temporary), commit=arguments.commit), arguments)
         if arguments.command == 'build':
