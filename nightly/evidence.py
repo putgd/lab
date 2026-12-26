@@ -94,25 +94,30 @@ def add(path, text, images=None):
     if len(images) > screenshots.COUNT or any(not re.fullmatch(r'[a-z0-9-]+-[a-z_]+\.webp', name)
                                              or len(data) > screenshots.LIMIT for name, data in images.items()):
         raise ValueError('Invalid screenshot set')
+    return publish_record(path, text, images)
+
+
+def publish_record(path, text, attachments):
+    # Read back every validated attachment by its blob ID at the published commit.
     if len(text.encode()) > 32768:
         raise ValueError('Evidence exceeds the size limit')
     old = read(path)
     if old is None:
-        commit = push(path, text, images)
+        commit = push(path, text, attachments)
     else:
         if old != text:
             raise ValueError('Conflicting evidence already exists')
         commit = api('/commits?per_page=1&path=' + path)[0]['sha']
     if not re.fullmatch(SHA, commit) or read(path, commit) != text:
         raise ValueError('Evidence read-back failed')
-    if images:
+    if attachments:
         # Verify the Git blob IDs at this commit in one listing, without downloading the pictures again.
         entries = api('/contents/' + path.rsplit('/', 1)[0] + '?ref=' + commit)
         remote = {item['name']: item['sha'] for item in entries if item['type'] == 'file'}
-        for name, data in images.items():
+        for name, data in attachments.items():
             blob = b'blob ' + str(len(data)).encode() + b'\0' + data
             if remote.get(name) != hashlib.sha1(blob).hexdigest():
-                raise ValueError('Screenshot read-back failed')
+                raise ValueError('Attachment read-back failed')
     return f'https://github.com/putgd/put.gd-evidence/blob/{commit}/{path}'
 
 
