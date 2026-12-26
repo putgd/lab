@@ -3,7 +3,7 @@
 set -euo pipefail
 export LC_ALL=C.UTF-8 LANG=C.UTF-8
 if [[ -n $TARGET || -n $TEST_NAME ]]; then
-  [[ $VERIFY != contracts && $TARGET =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}$ &&
+  [[ ( $VERIFY == unit || $VERIFY == sanitizers ) && $TARGET =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}$ &&
      $TEST_NAME =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}$ ]] || exit 2
 fi
 case "$VERIFY" in
@@ -184,7 +184,7 @@ PYTHON
     check proton python3 "$runner" proton
     check evidence python3 "$runner" evidence
     exit "$failed" ;;
-  unit) preset=dev; scale=3 ;;
+  unit|stress) preset=dev; scale=3 ;;
   sanitizers) preset=clang-asan; scale=5 ;;
   *) exit 2 ;;
 esac
@@ -209,28 +209,68 @@ cmake --preset "$preset" -DPUTGD_TEST_TIMEOUT_SCALE="$scale" \
   -DPUTGD_AWS_SOURCE_DIR="$PWD/build/sdk/share/putgd-ci/aws-sdk-source-licenses" "${options[@]}"
 targets=()
 tests=()
+expected=()
 if [[ -n $TEST_NAME ]]; then
   targets=(--target "$TARGET")
   tests=(-R "^$TEST_NAME$")
+  expected=("$TEST_NAME")
+elif [[ $VERIFY == stress ]]; then
+  expected=(capture_process_integration capture_control_integration session_client_integration
+            ui_control_integration local_ipc_contract config_reload_integration
+            page_history_integration storage_contract_integration ui_endpoints_integration)
+  pattern=$(IFS='|'; echo "${expected[*]}")
+  tests=(--repeat until-fail:10 -R "^($pattern)$")
 fi
 echo "== Building $preset ${TARGET:-all}"
 cmake --build --preset "$preset" --parallel 8 "${targets[@]}"
 tmp=$(mktemp -d /tmp/pgci.XXXXXX)
 python3 tools/ci/ctest_preflight.py --build "build/$preset" --tmp "$tmp" --user putgd-ci
 chown -R putgd-ci:putgd-ci "build/$preset" "$tmp"
-echo "== Running CTest $preset ${TEST_NAME:-preset selection}"
-runuser -u putgd-ci -- env TMPDIR="$tmp" PUTGD_TEST_TIME_SCALE="$scale" "${runtime[@]}" \
-  ctest --preset "$preset" --parallel 4 --no-tests=error --output-junit "$tmp/report.xml" --resource-spec-file "$PWD/tools/ci/ctest-resources.json" "${tests[@]}"
+run=(runuser -u putgd-ci -- env TMPDIR="$tmp" PUTGD_TEST_TIME_SCALE="$scale" "${runtime[@]}"
+     ctest --preset "$preset" --parallel 4 --no-tests=error --output-junit "$tmp/report.xml"
+     --resource-spec-file "$PWD/tools/ci/ctest-resources.json" "${tests[@]}")
+if [[ $VERIFY == stress ]]; then
+  echo "== Running CTest $preset under CPU load: ${tests[*]}"
+  load=()
+  stop_load() {
+    local pid
+    for pid in "${load[@]}"; do
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    done
+  }
+  trap stop_load EXIT
+  for _ in {1..6}; do
+    (ulimit -t 3600; exec yes >/dev/null) &
+    load+=("$!")
+  done
+  "${run[@]}" &
+  runner=$!
+  trap 'kill "$runner" 2>/dev/null || true; exit 1' HUP INT TERM
+  wait "$runner"
+  trap - HUP INT TERM
+  # A worker that exited early invalidates the run.
+  for pid in "${load[@]}"; do kill -0 "$pid"; done
+  stop_load
+  trap - EXIT
+else
+  echo "== Running CTest $preset ${TEST_NAME:-preset selection}"
+  "${run[@]}"
+fi
 
-# A focused test can return CTest's skip code even when the command succeeds.
-python3 - "$tmp/report.xml" "$TEST_NAME" <<'PYTHON'
+# CTest can succeed even when requested tests were skipped or missing.
+python3 - "$tmp/report.xml" "${expected[@]}" <<'PYTHON'
 import sys
 from xml.etree import ElementTree
 cases = ElementTree.parse(sys.argv[1]).findall('.//testcase')
-if sys.argv[2] and [case.get('name') for case in cases] != [sys.argv[2]]:
-    raise SystemExit('CTest did not run precisely the requested test')
-ran = sum(case.find('skipped') is None and case.get('status') not in ('notrun', 'disabled') for case in cases)
+expected = sys.argv[2:]
+names = [case.get('name', '') for case in cases]
+if expected and sorted(names) != sorted(expected):
+    raise SystemExit(f'Expected CTest names {expected}, got {names}')
+ran = sum(case.find('skipped') is None and case.get('status') not in ('notrun', 'disabled', 'skipped') for case in cases)
 print(f'== {ran} tests ran, {len(cases) - ran} skipped')
+if expected and ran != len(expected):
+    raise SystemExit('CTest skipped a requested test')
 if not ran:
     raise SystemExit('No test ran')
 PYTHON

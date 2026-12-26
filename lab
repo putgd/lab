@@ -10,6 +10,7 @@ compiled, installed or tested on this computer.
   lab test --putgd TAG        test a package that is already in the lab registry
   lab build                   only build the package
   lab verify unit --target test_settings --test settings_contract
+  lab verify stress           repeat nine integration tests ten times under CPU load
   lab verify sanitizers       run the Clang ASan and UBSan contract preset
   lab verify contracts        run all four Python contract groups
   lab checks --source ../put.gd auto --desktop kubuntu
@@ -1428,7 +1429,7 @@ def main():
         if c.get('checks') and CONFIG['packages'].get(c['package'], {}).get('format') in ('DEB', 'RPM')])
     session.add_argument('recipe', help='one exact local recipe ID')
     verification = commands.add_parser('verify', help='run tests from the app checkout inside a private build pod')
-    verification.add_argument('suite', choices=['unit', 'sanitizers', 'contracts'])
+    verification.add_argument('suite', choices=['unit', 'stress', 'sanitizers', 'contracts'])
     verification.add_argument('--commit', help='full local app commit SHA instead of current files')
     verification.add_argument('--target', default='', help='build only this CMake test target, with --test')
     verification.add_argument('--test', default='', help='one exact CTest name, with --target')
@@ -1458,8 +1459,8 @@ def main():
             arguments.recipe == 'auto' or not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]*', arguments.recipe)):
         parser.error('trusted-session requires one exact local recipe ID')
     if arguments.command == 'verify' and (arguments.target or arguments.test):
-        if arguments.suite == 'contracts' or not all(re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}', field)
-                                                     for field in (arguments.target, arguments.test)):
+        if arguments.suite not in ('unit', 'sanitizers') or not all(
+                re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}', field) for field in (arguments.target, arguments.test)):
             parser.error('supply both a CMake target and an exact CTest name for unit or sanitizers')
     if arguments.command == 'checks':
         if arguments.red and arguments.gpu is not None:

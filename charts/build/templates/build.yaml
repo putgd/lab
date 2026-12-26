@@ -100,7 +100,7 @@ spec:
             limits:
               memory: 20Gi
               {{- if .Values.private }}
-              cpu: "10"
+              cpu: {{ ternary "6" "10" (eq .Values.verify "stress") | quote }}
               {{- end }}
           volumeMounts:
             - { name: script, mountPath: /lab }
