@@ -9,3 +9,4 @@ repository: https://github.com/putgd/put.gd-desktop.git
 registry: registry.registry.svc:5000
 crane: gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1
 minutes: 40     # how long a build may take
+private: false  # transfer the package and catalog directly, without the registry

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the pinned test-harness on an isolated desktop. `lab checks` starts this.
 
-lab sends put.gd's tools as /home/lab/repo and takes the folder of results at the end. The last line has them in short.
+lab sends the committed harness as /home/lab/repo and takes the folder of results at the end. The last line has them in short.
 """
 import json
 import os
@@ -52,11 +52,18 @@ Gio.Settings.sync()"""], check=True)
                     'for x in 900, 960: screen.pointer(x, 540); time.sleep(0.2)'], cwd=REPO, check=True)
 
 
-wait("put.gd's tools", (HOME / 'repo-sent').exists, 120)
-package = next(path for path in pathlib.Path('/putgd').iterdir() if path.name.startswith('putgd'))
-tag = 'v' + re.match(r'putgd-([\d.]+(-nightly)?)-', package.name)[1]
-kind = next(kind for end, kind in (('.deb', 'deb'), ('.rpm', 'rpm'), ('.pkg.tar.zst', 'arch'), ('.AppImage', 'appimage'))
-            if package.name.endswith(end))
+wait("The harness", (HOME / 'repo-sent').exists, 120)
+private = settings.get('privateSource')
+extra = []
+if private:
+    tag = 'private-' + private['commit']
+    kind = next(ext for ext in ('deb', 'rpm') if list(pathlib.Path('/putgd').glob('*.' + ext)))
+    extra = ['--private-source', json.dumps(private)]
+else:
+    package = next(path for path in pathlib.Path('/putgd').iterdir() if path.name.startswith('putgd'))
+    tag = 'v' + re.match(r'putgd-([\d.]+(-nightly)?)-', package.name)[1]
+    kind = next(kind for end, kind in (('.deb', 'deb'), ('.rpm', 'rpm'), ('.pkg.tar.zst', 'arch'), ('.AppImage', 'appimage'))
+                if package.name.endswith(end))
 (SUITE / 'builds' / tag).mkdir(parents=True)
 (SUITE / 'runs').mkdir()
 (SUITE / 'builds' / tag / 'catalog').symlink_to('/catalog')
@@ -82,11 +89,21 @@ subprocess.run([sys.executable, '-c',
                 '.replace("RULES_JSON", repr(json.dumps(rules)))\n'
                 '    subprocess.run(["sh", "-e"], input=script, text=True, check=True)\n',
                 settings['profile']], cwd=REPO, check=True)
-subprocess.run([sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'], '--package', kind,
-                '--recipes', settings['recipes'], '--parked', '--in-a-row', '99', *(['--red'] if settings.get('red') else [])], cwd=REPO, stderr=subprocess.STDOUT)
+command = [sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'],
+           '--package', kind, '--recipes', settings['recipes'], '--parked', '--in-a-row', '99',
+           *extra, *(['--red'] if settings.get('red') else [])]
+if private:
+    # A check can echo arbitrary desktop text. Only this driver can end the run with a RESULTS line.
+    with subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors='replace') as suite:
+        for line in suite.stdout:
+            print('suite: ' + line.rstrip('\n'), flush=True)
+else:
+    suite = subprocess.run(command, cwd=REPO, stderr=subprocess.STDOUT)
 runs = list((SUITE / 'runs').glob('*/results.json'))
 results = json.loads(runs[0].read_text())['results'] if runs else []
 planned = len(json.loads((runs[0].parent / 'run.json').read_text())['recipes']) if runs else 0
-print('RESULTS ' + json.dumps([{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]), flush=True)
+prefix = 'RESULTS ' + (settings['resultsId'] + ' ' if private else '')
+print(prefix + json.dumps([{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]), flush=True)
 wait('Someone to take the results', (HOME / 'results-taken').exists, 300)
-sys.exit(0 if results and len(results) == planned and all(r['result'] == 'passed' for r in results) else 1)
+sys.exit(0 if suite.returncode == 0 and results and len(results) == planned and all(r['result'] == 'passed' for r in results) else 1)

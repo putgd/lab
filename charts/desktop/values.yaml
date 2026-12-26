@@ -7,3 +7,4 @@ settings: {}    # what the test script finds in /lab-test/settings.json
 node: ""        # the machine to run on; empty for any worker
 minutes: 15     # how long a test may take
 registry: localhost:30500
+private: false  # transfer the package and catalog directly, without the registry

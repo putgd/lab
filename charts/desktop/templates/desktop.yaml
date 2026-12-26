@@ -75,6 +75,16 @@ spec:
       containers:
         - name: desktop
           image: {{ .Values.registry }}/{{ required "image" .Values.image }}
+          {{- if .Values.private }}
+          # The controller streams the package and catalog before lab-init installs the package.
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until [ -f /private/ready ]; do sleep 1; done
+              mv /private/putgd /putgd
+              mv /private/catalog /catalog
+              exec /usr/local/sbin/lab-init
+          {{- end }}
           ports: [{ name: vnc, containerPort: 5900 }]
           resources:
             requests: { cpu: "1", memory: 2Gi, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }

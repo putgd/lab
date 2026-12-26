@@ -1,0 +1,342 @@
+"""Offline contracts for lab checks --source. Run with python3 -B -m unittest discover -s tests."""
+import argparse
+import concurrent.futures
+import gzip
+from importlib.machinery import SourceFileLoader
+import importlib.util
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+loader = SourceFileLoader('lab', str(Path(__file__).resolve().parents[1] / 'lab'))
+lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
+loader.exec_module(lab)
+
+
+class Private(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.desktop = self.root / 'desktop'
+        self.desktop.mkdir()
+        self.git('init', '-q')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@localhost')
+        for name in ('tools/releases/native.py', 'tools/ci/ci_images.py'):
+            path = self.desktop / name
+            path.parent.mkdir(parents=True)
+            path.write_text('raise AssertionError("never import the desktop")')
+        self.inputs = self.desktop / 'tools/ci/images/profiles.json'
+        self.inputs.parent.mkdir()
+        self.inputs.write_text(json.dumps(dict(common=['tools/ci/ci_images.py'],
+                                              profiles={'native-example': dict(base='fixture')})))
+        (self.desktop / '.gitignore').write_text('ignored\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'one')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.git('update-ref', 'refs/remotes/origin/nightly', self.head)
+        self.work = self.root / 'work'
+        self.work.mkdir()
+
+    def git(self, *args):
+        return lab.git(*args, cwd=self.desktop)
+
+    def test_snapshot_includes_new_and_staged_but_not_ignored_files(self):
+        (self.desktop / 'ignored').touch()
+        (self.desktop / 'staged').touch()
+        self.git('add', 'staged')
+        (self.desktop / 'new').write_text('changed')
+        index = self.desktop / '.git/index'
+        before = index.read_bytes()
+        snap = lab.Source(self.work, self.desktop)
+        self.assertEqual(index.read_bytes(), before)
+        self.assertTrue(snap.identity['dirty'])
+        self.assertEqual(snap.identity['head'], self.head)
+        self.assertNotEqual(snap.commit, self.head)
+        self.assertEqual(snap.blob('new'), b'changed')
+        self.assertEqual(snap.blob('staged'), b'')
+        with self.assertRaises(lab.Failed):
+            snap.blob('ignored')
+        with self.assertRaises(lab.Failed):
+            self.git('cat-file', '-e', snap.commit)
+        self.assertTrue(snap.pack().startswith(b'PACK'))
+
+    def test_commit_ignores_working_files_and_distinguishes_same_tree(self):
+        self.git('commit', '-qm', 'two', '--allow-empty')
+        self.inputs.write_text('not JSON')
+        snap = lab.Source(self.work, self.desktop, self.head)
+        self.assertFalse(snap.identity['dirty'])
+        self.assertEqual(snap.identity['commit'], self.head)
+        self.assertNotEqual(snap.commit, self.git('rev-parse', 'HEAD'))
+        self.assertEqual(snap.tree, self.git('rev-parse', 'HEAD^{tree}'))
+        self.assertEqual(len(list(lab.image_tags(snap, 'example'))), 5)
+        with self.assertRaises(lab.Failed):
+            lab.Source(self.work, self.desktop, '--upload-pack')
+
+    def test_pr_fetch_uses_temporary_objects_and_exact_head(self):
+        self.git('update-ref', 'refs/pull/42/head', self.head)
+        self.git('commit', '-qm', 'later', '--allow-empty')
+        original = lab.git
+
+        def local(*args, **kwargs):
+            if args[0] == 'fetch':
+                self.assertEqual(args[2:], ('https://github.com/putgd/put.gd-desktop.git', 'refs/pull/42/head'))
+                args = (*args[:2], str(self.desktop), args[3])
+            return original(*args, **kwargs)
+        with patch.object(lab, 'git', local):
+            snap = lab.Source(self.work, self.desktop, pr=42)
+        self.assertEqual((snap.identity['pr'], snap.commit), (42, self.head))
+        self.assertFalse((self.desktop / '.git/FETCH_HEAD').exists())
+        self.assertTrue(snap.pack().startswith(b'PACK'))
+
+    def test_cli_builds_once_for_shared_package_and_propagates_failures(self):
+        harness = object()
+        args = ['lab', 'checks', '--source', str(self.desktop), '--commit', self.head,
+                'auto', '--desktop', 'ubuntu', '--desktop', 'kubuntu']
+        with patch.object(sys, 'argv', args), patch.object(lab, 'LOGS', self.root / 'logs'), \
+                patch.object(lab.signal, 'signal'), patch.object(lab, 'Harness', return_value=harness), \
+                patch.object(lab, 'private_recipes', return_value='example.check'), \
+                patch.object(lab, 'build', return_value='archive') as build, \
+                patch.object(lab, 'checks', side_effect=[[dict(result='passed')], [dict(result='failed')]]) as check:
+            self.assertEqual(lab.main(), 1)
+        build.assert_called_once()
+        self.assertIsNotNone(build.call_args.kwargs['private'])
+        self.assertEqual(check.call_count, 2)
+        for call in check.call_args_list:
+            self.assertIs(call.args[0], harness)
+            self.assertIsNone(call.args[2])
+            self.assertEqual(call.kwargs['identity']['commit'], self.head)
+            self.assertEqual(call.kwargs['archive'], 'archive')
+
+    def test_planner_exclusions_are_enforced_for_auto_and_explicit_selection(self):
+        args = argparse.Namespace(root=self.root)
+        inventory = dict(plan=['one'], recipes=[dict(id='one', category='local'), dict(id='two', category='gated')])
+        with patch.object(lab, 'run', return_value=json.dumps(inventory)) as run:
+            source = dict(kind='pr', commit=self.head)
+            self.assertEqual(lab.private_recipes(args, 'profile', 'auto', source), 'one')
+            self.assertIn('pr', run.call_args.args)
+            for name in ('*', 'one,two', 'one,one'):
+                with self.assertRaises(lab.Failed):
+                    lab.private_recipes(args, 'profile', name, source)
+
+    def test_rejects_links_and_traversal_in_private_results(self):
+        for i, (name, kind) in enumerate([('../outside', tarfile.REGTYPE), ('run/link', tarfile.SYMTYPE)]):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w:gz') as archive:
+                member = tarfile.TarInfo(name)
+                member.type = kind
+                archive.addfile(member)
+            stream.seek(0)
+            with self.assertRaises(lab.Failed):
+                lab.take_private_results(stream, self.work / str(i))
+
+    @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
+    def test_rendered_private_jobs_have_no_creds_or_host_cache(self):
+        for chart in ('build', 'desktop'):
+            def render(private):
+                return subprocess.check_output(['helm', 'template', 'trial', lab.LAB / 'charts' / chart, '--set',
+                                                f'image=example,test=driver,private={private}'], text=True).split('kind: Job')[-1]
+            job = render('true')
+            self.assertIn('automountServiceAccountToken: false', job)
+            self.assertNotRegex(job, 'secret:|secretName:|hostPath:|mountPath: /login|/crane')
+            self.assertIn('/private/ready' if chart == 'desktop' else 'name: PRIVATE, value: "true"', job)
+            ordinary = render('false')
+            self.assertNotIn('/private/ready', ordinary)
+            if chart == 'build':
+                self.assertIn('secretName: package-push', ordinary)
+
+    def test_receipt_binds_exact_recipes_harness_and_app(self):
+        private = dict(commit=self.head, harness='b' * 40, dirty=False)
+        settings = dict(privateSource=private, profile='desktop', recipes='some.check', red=False)
+        plan = dict(privateSource=private, commit=self.head, tag='private-' + self.head, desktop='desktop',
+                    recipes=[dict(name='some.check')], red=False)
+        result = dict(recipe='some.check', result='passed', reason='ok', seconds=1,
+                      source=dict(commit=private['harness'], changed=[]))
+        run = self.work / 'runs/one'
+        run.mkdir(parents=True)
+        (run / 'run.json').write_text(json.dumps(plan))
+        (run / 'results.json').write_text(json.dumps(dict(results=[result])))
+        lab.check_private_receipt(self.work, settings, [result])
+        for difference in [dict(recipes='a,b'), dict(privateSource=dict(private, commit='c' * 40)), dict(red=True)]:
+            with self.assertRaises(lab.Failed):
+                lab.check_private_receipt(self.work, settings | difference, [result])
+        for invalid in (None, [], dict(plan, recipes=[None]), dict(plan, privateSource=dict(private, dirty=0))):
+            (run / 'run.json').write_text(json.dumps(invalid))
+            with self.assertRaises(lab.Failed):
+                lab.check_private_receipt(self.work, settings, [result])
+        (run / 'run.json').write_text(json.dumps(plan))
+        for invalid in (None, [], {}, dict(results={}), dict(results=[None]),
+                        dict(results=[dict(result, source=[])]), dict(results=[dict(result, recipe=3)]),
+                        dict(results=[dict(result, seconds=2)])):
+            (run / 'results.json').write_text(json.dumps(invalid))
+            with self.assertRaises(lab.Failed):
+                lab.check_private_receipt(self.work, settings, [result])
+        result['source']['changed'] = ['changed.py']
+        (run / 'results.json').write_text(json.dumps(dict(results=[result])))
+        with self.assertRaises(lab.Failed):
+            lab.check_private_receipt(self.work, settings, [result])
+
+
+class Transfers(unittest.TestCase):
+    deb = 'putgd/putgd_26.1225.123~dev+g012345abcdef_amd64.deb'
+    rpm = 'putgd/putgd-26.1225.123~dev+g012345abcdef-1.fc44.x86_64.rpm'
+    contents = ['putgd/', 'putgd/SHA256SUMS', 'putgd/build-info.json', 'catalog/', 'catalog/manifest.json',
+                'catalog/tray-native-layout.txt', 'catalog/01-home.controls.json', 'catalog/large-text/',
+                'catalog/large-text/01-home.png', 'catalog/widths/', 'catalog/widths/widths-captures.json',
+                'catalog/widths-large-text/', 'catalog/widths-large-text/page.png']
+
+    def stream(self, names, compressed=False):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode='w:gz' if compressed else 'w', format=tarfile.GNU_FORMAT) as archive:
+            for name in names:
+                if isinstance(name, tarfile.TarInfo):
+                    archive.addfile(name)
+                    continue
+                entry = tarfile.TarInfo(name)
+                entry.uid, entry.mode = 123, 0o4777
+                if name.endswith('/'):
+                    entry.type = tarfile.DIRTYPE
+                else:
+                    entry.size = 3
+                archive.addfile(entry, io.BytesIO(b'abc'))
+        data.seek(0)
+        return data
+
+    def test_native_packages_and_catalog_are_repacked_without_pod_metadata(self):
+        for package, file in [('ubuntu26.04', self.deb), ('fedora44', self.rpm)]:
+            output = io.BytesIO()
+            lab.take_private_build(self.stream([file, *self.contents]), output, package)
+            output.seek(0)
+            with tarfile.open(fileobj=output, mode='r:') as archive:
+                self.assertEqual(archive.extractfile(file).read(), b'abc')
+                self.assertEqual(archive.getmember(file).mode, 0o644)
+                self.assertEqual(archive.getmember(file).uid, 0)
+                self.assertEqual(archive.getmember('catalog').mode, 0o755)
+                self.assertEqual(len(archive.getnames()), len(self.contents) + 1)
+
+    def test_rejects_unexpected_missing_duplicate_compressed_and_unsafe_build_files(self):
+        files = [self.deb, *self.contents]
+        invalid = [files[1:], [self.rpm, *self.contents]]
+        for required in ('putgd/SHA256SUMS', 'putgd/build-info.json', 'catalog/manifest.json'):
+            invalid.append([n for n in files if n != required])
+        for extra in ('outside', '/catalog/b.png', 'catalog/../bad.png', 'catalog/other/', 'catalog/evil.sh',
+                      'putgd/install', 'putgd/other.deb', self.deb.replace('123', '456'), 'catalog/manifest.json'):
+            invalid.append([*files, extra])
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE, tarfile.CHRTYPE, tarfile.GNUTYPE_SPARSE):
+            entry = tarfile.TarInfo('catalog/extra.png')
+            entry.type = kind
+            invalid.append([*files, entry])
+        for names in invalid:
+            with self.subTest(names=names), self.assertRaises(lab.Failed):
+                lab.take_private_build(self.stream(names), io.BytesIO(), 'ubuntu26.04')
+        raw = self.stream(files).getvalue()
+        for data in (gzip.compress(raw), raw[:1024], raw + b'extra'):
+            with self.assertRaises(lab.Failed):
+                lab.take_private_build(io.BytesIO(data), io.BytesIO(), 'ubuntu26.04')
+        with patch.object(lab, 'BUILD_BYTES', 1024), self.assertRaises(lab.Failed):
+            lab.take_private_build(self.stream(files), io.BytesIO(), 'ubuntu26.04')
+
+    def test_results_bound_entries_sizes_and_retain_long_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            file = 'run/' + 'a' * 120
+            lab.take_private_results(self.stream(['./', file], True), root / 'one')
+            self.assertEqual((root / 'one' / file).read_bytes(), b'abc')
+            with patch.object(lab, 'MAX_ENTRIES', 1), self.assertRaises(lab.Failed):
+                lab.take_private_results(self.stream(['./', 'run/'], True), root / 'two')
+            with patch.object(lab, 'RESULT_BYTES', 5), self.assertRaises(lab.Failed):
+                lab.take_private_results(self.stream(['a', 'b'], True), root / 'three')
+            entry = tarfile.TarInfo('negative')
+            entry.size = -1
+            data = entry.tobuf(tarfile.GNU_FORMAT) + bytes(1024)
+            with self.assertRaises(lab.Failed):
+                lab.take_private_results(io.BytesIO(gzip.compress(data)), root / 'four')
+            with self.assertRaises(lab.Failed):
+                lab.take_private_build(io.BytesIO(data), io.BytesIO(), 'ubuntu26.04')
+
+    def test_sender_is_killed_on_rejection_and_timeout(self):
+        command = [sys.executable, '-c', 'import time; print("x", flush=True); time.sleep(8)']
+
+        def reject(stream):
+            self.assertEqual(stream.readline(), b'x\n')
+            raise lab.Failed('rejected')
+
+        start = time.monotonic()
+        with self.assertRaisesRegex(lab.Failed, 'rejected'):
+            lab.private_transfer(command, reject)
+        with patch.object(lab, 'TRANSFER_SECONDS', 0.2), self.assertRaises(lab.Failed):
+            lab.private_transfer(command, lambda stream: stream.read())
+        self.assertLess(time.monotonic() - start, 4)
+
+    def test_private_messages_are_scoped_validated_and_taken_once(self):
+        row = dict(recipe='one', result='passed', seconds=1, reason='ok')
+        with tempfile.TemporaryDirectory() as folder, patch.object(lab, 'LOGS', Path(folder)), \
+                patch.object(lab, 'start') as start, patch.object(lab, 'pod'), patch.object(lab, 'run') as run, \
+                patch.object(lab, 'private_transfer') as take, patch.object(lab, 'follow') as follow:
+            package = Path(folder) / 'private.tar'
+            package.touch()
+            source = argparse.Namespace(commit='a' * 40, bundle=b'')
+
+            def logs(name, log, step):
+                prefix = 'RESULTS ' + start.call_args.args[2]['settings']['resultsId'] + ' '
+                step('RESULTS []')
+                step('suite: ' + prefix + '[]')
+                take.assert_not_called()
+                step(prefix + message)
+                step(prefix + message)
+                self.fail('accepted duplicate results')
+
+            follow.side_effect = logs
+            for message in ('{', '{}', '[null]', '[{}]', json.dumps([row, row]), json.dumps([dict(row, seconds=True)]),
+                            json.dumps([dict(row, result=[])]), json.dumps([dict(row, recipe={})]),
+                            '[]', json.dumps([row])):
+                take.reset_mock()
+                run.reset_mock()
+                with self.subTest(message=message), self.assertRaises(lab.Failed):
+                    lab.checks(source, 'ubuntu', None, 'one', 'ubuntu26.04', '', 30, archive=package, identity={})
+                expected = int(message in ('[]', json.dumps([row])))
+                self.assertEqual(take.call_count, expected)
+                self.assertEqual(sum(c.args[-1] == 'touch ~/results-taken' for c in run.call_args_list), expected)
+
+    def test_cancel_only_siblings_when_second_build_fails(self):
+        args = argparse.Namespace(desktop=['ubuntu', 'mint'], package=None, source='.', commit=None, pr=None,
+                                  recipes='auto')
+        waiting = threading.Event()
+        active = {'unrelated'}
+        cancelled = []
+
+        def build(source, package, *, private, cancelled):
+            if package == 'ubuntu24.04':
+                self.assertTrue(waiting.wait(3))
+                raise lab.Failed('broken')
+            active.add(f'build-{lab.RUN}-{package}')
+            waiting.set()
+            if not cancelled.wait(3):
+                raise AssertionError('waited for first build')
+
+        def remove(*names):
+            cancelled.extend(names)
+
+        with concurrent.futures.ThreadPoolExecutor(2) as pool, patch.object(lab, 'Source'), \
+                patch.object(lab, 'private_recipes'), patch.object(lab, 'build', build), \
+                patch.object(lab, 'jobs', active), patch.object(lab, 'remove', remove), \
+                self.assertRaisesRegex(lab.Failed, 'broken'):
+            lab.private_checks(object(), args, None, pool)
+        self.assertEqual(set(cancelled), active - {'unrelated'})
+        self.assertEqual(len(cancelled), 1)
+
+    def test_ccache_launchers_are_only_enabled_for_public_builds(self):
+        script = (lab.LAB / 'charts/build/build.sh').read_text().split('git config', 1)[0]
+        for private, expected in [('true', '1::'), ('false', ':ccache:ccache')]:
+            output = subprocess.check_output(['bash', '-c', script + '''
+echo "${CCACHE_DISABLE-}:${CMAKE_C_COMPILER_LAUNCHER-}:${CMAKE_CXX_COMPILER_LAUNCHER-}"
+'''], env={'PRIVATE': private, 'PACKAGE': 'example'}, text=True)
+            self.assertEqual(output.strip(), expected)
