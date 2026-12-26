@@ -4,7 +4,7 @@
     nightly/nightly.py [VERSION]        in a put.gd checkout, for example with 26.1224.11720-nightly
 
 What doesn't pass gets a second try on a fresh desktop. put.gd's own nightly_desktops.py reads the receipts and makes the
-table. Results, receipts and pictures are kept in $NIGHTLY/VERSION, and a version that is there already isn't run again.
+table. Scheduled runs keep a public summary. Private trials keep their own results in $NIGHTLY/VERSION.
 """
 import concurrent.futures
 import importlib.machinery
@@ -25,7 +25,7 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader('lab', str(LAB / 'lab'))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
 loader.exec_module(lab)
-import private, report
+import evidence, private, report
 sys.path.insert(0, os.getcwd())
 from tools.lab import nightly_desktops as putgd  # noqa: E402
 
@@ -84,7 +84,13 @@ def main():
     version = sys.argv[1] if len(sys.argv) > 1 else newest()
     if not re.fullmatch(r'\d+\.\d+\.\d+-nightly', version):
         raise ValueError('Invalid nightly version')
-    lab.LOGS = pathlib.Path(os.environ.get('NIGHTLY', lab.LOGS)) / version
+    root = pathlib.Path(os.environ.get('NIGHTLY', lab.LOGS))
+    if os.environ.get('NIGHTLY_PUBLISH') == 'yes':
+        if len(sys.argv) != 1 or str(root) != '/results/cluster' or os.environ.get('NIGHTLY_LIVE') != 'yes':
+            raise ValueError('Only scheduled live results can be published')
+        evidence.scheduled(root, version, lab.CONFIG['nightly'], putgd.LOCAL, putgd.LABELS, run)
+        return
+    lab.LOGS = root / version
     if (lab.LOGS / 'results.json').exists():
         previous = json.loads((lab.LOGS / 'results.json').read_text())
         if 'providers' in previous:
@@ -92,6 +98,17 @@ def main():
         print(f'{version} is done already: {lab.LOGS}')
         return
     lab.LOGS.mkdir(parents=True, exist_ok=True)
+    result = run(version, lab.LOGS)
+    (lab.LOGS / 'results.md').write_text(f"{result['release']} · {result['date']}\n\n{putgd.table(result)}")
+    temporary = lab.LOGS / 'results.tmp'
+    temporary.write_text(json.dumps(result, indent=1))
+    temporary.replace(lab.LOGS / 'results.json')
+    report.publish(lab.LOGS, result, putgd.LOCAL, putgd.LABELS)
+    print((lab.LOGS / 'report.md').read_text())
+
+
+def run(version, folder):
+    lab.LOGS = folder
     rows = lab.CONFIG['nightly']
     formats = {package for _, package in rows} | {'catalog'}
     missing = [f for f in formats if not lab.has_image(f"http://{lab.CONFIG['registry']}/v2/putgd/manifests/{version}-{f}")]
@@ -110,12 +127,7 @@ def main():
         raise lab.Failed('The receipts disagree about the build')
     result['build'] = next(iter(builds), None)
     result['providers'] = providers(version, result['build'])
-    (lab.LOGS / 'results.md').write_text(f"{result['release']} · {result['date']}\n\n{putgd.table(result)}")
-    temporary = lab.LOGS / 'results.tmp'
-    temporary.write_text(json.dumps(result, indent=1))
-    temporary.replace(lab.LOGS / 'results.json')
-    report.publish(lab.LOGS, result, putgd.LOCAL, putgd.LABELS)
-    print((lab.LOGS / 'report.md').read_text())
+    return result
 
 
 if __name__ == '__main__':

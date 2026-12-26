@@ -65,7 +65,35 @@ resource "kubernetes_cron_job_v1" "nightly" {
               fs_group        = 1000
               seccomp_profile { type = "RuntimeDefault" }
             }
+            init_container {
+              name    = "fetch-evidence-key"
+              image   = "localhost:${local.registry_port}/session-store:54c6874a2124"
+              command = ["python3", "-B", "/runner/fetch_key.py"]
+              security_context {
+                allow_privilege_escalation = false
+                capabilities { drop = ["ALL"] }
+              }
+              volume_mount {
+                name       = "reader"
+                mount_path = "/reader"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "fetch"
+                mount_path = "/runner"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "publisher"
+                mount_path = "/publisher"
+              }
+            }
             container {
+              volume_mount {
+                name       = "publisher"
+                mount_path = "/publisher"
+                read_only  = true
+              }
               name  = "nightly"
               image = "localhost:${local.registry_port}/nightly:${var.nightly_version}"
               env {
@@ -115,6 +143,24 @@ resource "kubernetes_cron_job_v1" "nightly" {
               volume_mount {
                 name       = "results"
                 mount_path = "/results"
+              }
+            }
+            volume {
+              name = "reader"
+              secret {
+                secret_name  = "evidence-access"
+                default_mode = "0440"
+              }
+            }
+            volume {
+              name = "fetch"
+              config_map { name = kubernetes_config_map_v1.evidence.metadata[0].name }
+            }
+            volume {
+              name = "publisher"
+              empty_dir {
+                medium     = "Memory"
+                size_limit = "1Mi"
               }
             }
             volume {
