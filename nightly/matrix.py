@@ -8,6 +8,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import datetime
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,50 @@ MINUTES = 60
 # Leave time for startup and teardown inside the CronJob deadlines.
 BUDGET = {'nightly': 270, 'weekly': 570}
 LOCK = 'e2e-matrix-controller'
+
+# Hints only. The suite's reason, the auditor's assertion and the lab's log
+# tail can all contain desktop text. Never return a match or an input field.
+REASONS = (
+    ('cleanup', ('cleanup',)),
+    ('build', ('not the published build', 'clean build was not verified')),
+    ('receipt', ('without a receipt', 'receipt missing or invalid', 'no assertion receipt')),
+    ('evidence', ('before its evidence was checked', 'no evidence')),
+    ('shell', ('shell crashed', 'graphics chip was reset')),
+    ('input', ('obscured', 'no focused window', 'input target')),
+    ('window', ('window', 'compositor witness')),
+    ('control', ('accessibility', 'at-spi', 'control', 'selector')),
+    ('dependency', ('not installed', 'there is no browser', 'command not found')),
+    ('resource', ('too little', 'no space left', 'out of memory', 'host was busy')),
+    ('timeout', ('deadline exceeded', 'timed out', 'timeout', 'exceeded its')),
+    ('driver', ('driver error', 'the runner failed')),
+    ('expectation', ('expected:',)),
+)
+
+
+def reason_code(reason):
+    sample = reason[:512].lower() if isinstance(reason, str) else ''
+    return next((code for code, markers in REASONS if any(m in sample for m in markers)), 'other')
+
+
+def error_code(error):
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        return 'timeout'
+    if isinstance(error, OSError):
+        return 'io'
+    if isinstance(error, subprocess.SubprocessError):
+        return 'subprocess'
+    # lab.Failed wraps startup and transfer failures in a single message.
+    message = error.args[0] if error.args else None
+    if isinstance(message, str):
+        if message.startswith(('copying results from ', 'tar -xz ')):
+            return 'transfer'
+        if ' does not start: ' in message[:128]:
+            return 'startup'
+        if message.startswith('kubectl '):
+            return 'kubectl'
+        if message.startswith('helm '):
+            return 'helm'
+    return 'error'
 
 
 def rotation(now, tier):
@@ -100,34 +145,71 @@ def sync(lab, version, rows):
             raise RuntimeError('Missing package after sync')
 
 
+def audit(putgd, item, name):
+    receipts = list(islice(Path(item['folder']).glob(f'*/recipes/{name}'), 2))
+    if len(receipts) != 1:
+        return 'audit.multiple' if receipts else 'audit.missing'
+    verdict = putgd.verdict(receipts[0], name)
+    if verdict['green'] is not True:
+        return 'audit.' + reason_code(verdict.get('assertion'))
+    return None
+
+
 def check(lab, putgd, source, version, row, deadline):
     desktop, package, names = row
     result = dict(desktop=desktop, package=package, planned=len(names), passed=0, failed=[], unverified=names)
     minutes = min(MINUTES, int((deadline - time.monotonic()) / 60))
     if minutes < 5:
-        return result
+        return dict(result, batch_error='budget.exhausted')
     try:
-        replies = lab.checks(source, desktop, version, ','.join(names), package, '', minutes)
-        by_name = {item['recipe']: item for item in replies}
-        if len(by_name) != len(replies) or not by_name.keys() <= set(names):
-            return result
-        unverified = []
-        for name in names:
-            item = by_name.get(name, {})
-            if item.get('result') == 'failed':
-                result['failed'].append(name)
-            elif item.get('result') == 'passed':
-                receipts = list(Path(item['folder']).glob(f'*/recipes/{name}'))
-                if len(receipts) == 1 and putgd.verdict(receipts[0], name)['green']:
-                    result['passed'] += 1
-                else:
-                    unverified.append(name)
-            else:
-                unverified.append(name)
-        result['unverified'] = unverified
-    except Exception:
-        # Worker and audit exceptions may contain raw output. Keep the other desks running.
-        result.update(passed=0, failed=[], unverified=names)
+        recipes = ','.join(names)
+        replies = lab.checks(source, desktop, version, recipes, package, '', minutes)
+    except Exception as error:
+        return dict(result, batch_error='worker.' + error_code(error))
+
+    # lab.checks appends one synthetic reply for the entire request if the
+    # desktop ended early. As with duplicate or foreign IDs, trust no passes.
+    if not isinstance(replies, list) or len(replies) > len(names) + 1:
+        return dict(result, batch_error='reply.invalid')
+    by_name = {}
+    for item in replies:
+        if not isinstance(item, dict):
+            return dict(result, batch_error='reply.invalid')
+        name = item.get('recipe')
+        if len(names) > 1 and name == recipes and item.get('result') == 'couldnt-run':
+            return dict(result, batch_error='couldnt-run.' + reason_code(item.get('reason')))
+        if name not in names or name in by_name:
+            return dict(result, batch_error='reply.invalid')
+        by_name[name] = item
+
+    passed, failed, unverified, diagnosis = 0, [], [], {}
+    for name in names:
+        item = by_name.get(name, {})
+        status = item.get('result')
+        if status == 'passed':
+            try:
+                code = audit(putgd, item, name)
+            except Exception as error:
+                return dict(result, batch_error='audit.' + error_code(error))
+            if code is None:
+                passed += 1
+                continue
+        elif status == 'failed':
+            code = 'failed.' + reason_code(item.get('reason'))
+        elif status == 'couldnt-run':
+            code = 'couldnt-run.' + reason_code(item.get('reason'))
+        else:
+            code = 'reply.invalid' if item else 'reply.missing'
+        (failed if status == 'failed' else unverified).append(name)
+        # Only repeat bounded IDs from the plan. The original lists stay complete.
+        if len(diagnosis) < BATCH and len(name) <= 128:
+            diagnosis[name] = code
+    result.update(passed=passed, failed=failed, unverified=unverified)
+    if diagnosis:
+        result['diagnosis'] = diagnosis
+    omitted = len(failed) + len(unverified) - len(diagnosis)
+    if omitted:
+        result['diagnosis_omitted'] = omitted
     return result
 
 
@@ -135,7 +217,10 @@ def save(root, report, suffix=''):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = root / (report['tier'] + suffix + '.json')
     temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(report, indent=1) + '\n')
+    temporary.unlink(missing_ok=True)
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+        json.dump(report, stream, indent=1)
+        stream.write('\n')
     temporary.replace(path)
 
 
@@ -157,7 +242,7 @@ def run(lab, putgd, args, root, deadline):
         previous, lab.LOGS = lab.LOGS, Path(tmp)
         try:
             # lab.say includes text from the worker on failure. Only print counts below.
-            with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), \
+            with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
                     concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
                 results = list(pool.map(lambda row: check(lab, putgd, source, version, row, deadline - 600), rows))
             report['rows'] = results
@@ -227,11 +312,11 @@ def main(lab, newest, putgd, argv=None):
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM):
             handlers[sig] = signal.signal(sig, stop)
         signal.alarm(seconds)
-        print(f'{args.tag} {args.tier} seed {args.seed}, private summary in {root}', flush=True)
+        print(f'{args.tag} {args.tier} seed {args.seed}', flush=True)
         if not run(lab, putgd, args, root, time.monotonic() + seconds):
             raise SystemExit(1)
     except Exception as error:
-        raise SystemExit(f'Matrix stopped ({type(error).__name__})') from None
+        raise SystemExit(f'Matrix stopped ({error_code(error)})') from None
     finally:
         try:
             cleanup()

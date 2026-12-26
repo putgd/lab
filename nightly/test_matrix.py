@@ -24,6 +24,7 @@ class Matrix(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {}, clear=True))
         self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.errors = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.enterContext(patch.object(matrix, 'STATE', self.root / 'state'))
         self.newest = Mock(return_value=self.version)
         self.putgd = SimpleNamespace(TAG=re.compile(r'v\d{2}\.\d{3,4}\.\d+-nightly'),
@@ -44,6 +45,7 @@ class Matrix(unittest.TestCase):
 
     def worker(self, source, desktop, version, recipes, package, node, minutes):
         print('private-output')
+        print('private-output', file=sys.stderr)
         folder = self.lab.LOGS / desktop
         for recipe in recipes.split(','):
             (folder / 'run' / 'recipes' / recipe).mkdir(parents=True)
@@ -104,13 +106,16 @@ class Matrix(unittest.TestCase):
 
     def test_partial_run_still_exports_once_and_retains_only_summary(self):
         args = self.scheduled()
+        self.plan.return_value.append('editor.save')
 
         def worker(*params):
             if params[1] == 'nixos':
                 raise RuntimeError('private-output')
             result = self.worker(*params)
-            result[0]['result'] = 'failed'
-            return result[:1]
+            result[0].update(result='failed', reason='Expected: private-output /home/fixture/key')
+            result[1].update(result='couldnt-run', reason='no compositor window for private-output',
+                             code='passed', screenshot='/home/fixture/frame.png')
+            return result[:2]
 
         self.lab.checks.side_effect = worker
         self.publish.side_effect = lambda path: self.assertTrue((path / 'mint' / 'run').is_dir())
@@ -118,11 +123,88 @@ class Matrix(unittest.TestCase):
         self.publish.assert_called_once()
         self.assertFalse(self.publish.call_args.args[0].exists())
         raw = (matrix.STATE / 'weekly.json').read_text()
-        self.assertNotIn('private-output', raw + self.output.getvalue())
+        self.assertEqual({p.name for p in matrix.STATE.iterdir()}, {'weekly.json', 'weekly-last-failure.json'})
+        for path in matrix.STATE.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.read_text(), raw)
+        for private in ('private-output', '/home', '.png', str(self.publish.call_args.args[0])):
+            self.assertNotIn(private, raw + self.output.getvalue() + self.errors.getvalue())
         mint, nixos = json.loads(raw)['rows']
         self.assertEqual(mint['failed'], ['editor.undo'])
-        self.assertEqual(mint['unverified'], ['editor.redo'])
+        self.assertEqual(mint['unverified'], ['editor.redo', 'editor.save'])
+        self.assertEqual(mint['diagnosis'], {'editor.undo': 'failed.expectation', 'editor.redo': 'couldnt-run.window',
+                                            'editor.save': 'reply.missing'})
         self.assertEqual(nixos['unverified'], self.plan.return_value)
+        self.assertEqual(nixos['batch_error'], 'worker.error')
+        self.assertFalse(nixos['failed'])
+
+    def check(self, names):
+        row = ('mint', 'ubuntu24.04', names)
+        return matrix.check(self.lab, self.putgd, None, self.version, row, time.monotonic() + 600)
+
+    def test_malformed_or_aborted_batch_invalidates_all_passes(self):
+        names = self.plan.return_value
+        passed = dict(recipe=names[0], result='passed', folder='/private-output')
+        aborted = dict(recipe=','.join(names), result='couldnt-run', reason='deadline exceeded: private-output')
+        for replies, code in (([passed, passed], 'reply.invalid'),
+                              ([passed, dict(recipe='private-output')], 'reply.invalid'),
+                              ([passed, None], 'reply.invalid'),
+                              ([passed, aborted], 'couldnt-run.timeout')):
+            self.lab.checks.side_effect = lambda *_: replies
+            result = self.check(names)
+            self.assertEqual(result['batch_error'], code)
+            self.assertEqual(result['unverified'], names)
+            self.assertEqual(result['passed'], 0)
+            self.assertNotIn('private-output', json.dumps(result))
+        self.putgd.verdict.assert_not_called()
+
+    def test_only_one_receipt_and_a_boolean_green_pass(self):
+        names = ['editor.' + name for name in ('missing', 'multiple', 'invalid', 'malformed', 'good')]
+        folder = self.lab.LOGS
+        for run, selected in [('one', names[1:]), ('two', names[1:2])]:
+            for name in selected:
+                (folder / run / 'recipes' / name).mkdir(parents=True)
+        self.lab.checks.side_effect = lambda *_: [dict(recipe=n, folder=str(folder), result='passed') for n in names]
+        self.putgd.verdict.side_effect = [
+            dict(green=False, assertion='installed clean build was not verified: private-output'),
+            dict(green='private-output', assertion={'note': 'private-output'}), dict(green=True)]
+        result = self.check(names)
+        self.assertEqual(result['passed'], 1)
+        self.assertEqual(result['unverified'], names[:-1])
+        self.assertEqual(result['diagnosis'], dict(zip(names, ['audit.missing', 'audit.multiple',
+                                                              'audit.build', 'audit.other'])))
+        self.assertNotIn('private-output', json.dumps(result))
+
+    def test_infrastructure_errors_keep_the_batch_unverified(self):
+        names = self.plan.return_value
+        self.putgd.verdict.side_effect = [dict(green=True), OSError('private-output')]
+        result = self.check(names)
+        self.assertEqual(result['batch_error'], 'audit.io')
+        self.assertEqual(result['passed'], 0)
+        self.assertEqual(result['unverified'], names)
+        self.assertNotIn('private-output', json.dumps(result))
+        for error, code in [(TimeoutError('private-output'), 'worker.timeout'),
+                            (RuntimeError('copying results from mint failed: private-output'), 'worker.transfer'),
+                            (RuntimeError('mint does not start: private-output'), 'worker.startup')]:
+            self.lab.checks.side_effect = error
+            result = self.check(names)
+            self.assertEqual(result['batch_error'], code)
+            self.assertNotIn('private-output', json.dumps(result))
+
+    def test_bounded_hints_never_override_reply_status(self):
+        names = ['editor.' + 'a' * 122] + [f'editor.{i:0121d}' for i in range(matrix.BATCH - 1)]
+        replies = [dict(recipe=n, result='failed', reason='x' * 512 + 'window private-output') for n in names]
+        replies[-1].update(result='private-output', reason=['private-output'])
+        self.lab.checks.side_effect = lambda *_: replies
+        result = self.check(names)
+        self.assertEqual(result['failed'], names[:-1])
+        self.assertEqual(result['unverified'], names[-1:])
+        self.assertEqual(result['diagnosis_omitted'], 1)
+        self.assertNotIn(names[0], result['diagnosis'])
+        self.assertEqual(result['diagnosis'][names[-1]], 'reply.invalid')
+        self.assertEqual(result['diagnosis'][names[1]], 'failed.other')
+        self.assertLess(len(json.dumps(result['diagnosis'])), 8192)
+        self.assertNotIn('private-output', json.dumps(result))
 
     def test_receipt_or_time_missing_never_passes(self):
         row = ('mint', 'ubuntu24.04', ['editor.undo'])
@@ -131,6 +213,10 @@ class Matrix(unittest.TestCase):
             result = matrix.check(self.lab, self.putgd, None, self.version, row, time.monotonic() + seconds)
             self.assertEqual(result['unverified'], row[2])
             self.assertEqual(result['passed'], 0)
+            if seconds:
+                self.assertEqual(result['diagnosis'], {'editor.undo': 'audit.other'})
+            else:
+                self.assertEqual(result['batch_error'], 'budget.exhausted')
         self.lab.checks.assert_called_once()
 
     def test_reserved_window_never_acquires_lock(self):
@@ -145,6 +231,7 @@ class Matrix(unittest.TestCase):
     def test_export_error_releases_lock_and_contention_does_not_delete_it(self):
         self.scheduled()
         self.publish.side_effect = RuntimeError('private-output')
+        self.putgd.verdict.return_value = dict(green=False, assertion='private target cleanup failed: private-output')
         with patch.object(matrix, 'signal'), patch.object(matrix, 'datetime', wraps=datetime) as clock:
             clock.datetime.now.return_value = self.now
             clock.timedelta = datetime.timedelta
@@ -152,7 +239,12 @@ class Matrix(unittest.TestCase):
                 matrix.main(self.lab, self.newest, self.putgd, [])
             self.assertNotIn('private-output', str(stopped.exception))
             self.assertEqual([c.args[1] for c in self.lab.run.call_args_list], ['create', 'delete'])
-            self.assertEqual(json.loads((matrix.STATE / 'weekly.json').read_text())['stage'], 'export')
+            last = (matrix.STATE / 'weekly-last-failure.json').read_text()
+            self.assertEqual(last, (matrix.STATE / 'weekly.json').read_text())
+            self.assertNotIn('private-output', last)
+            report = json.loads(last)
+            self.assertEqual(report['stage'], 'export')
+            self.assertEqual(report['rows'][0]['diagnosis']['editor.undo'], 'audit.cleanup')
             self.lab.run.side_effect = RuntimeError('already locked')
             with self.assertRaises(SystemExit):
                 matrix.main(self.lab, self.newest, self.putgd, [])
