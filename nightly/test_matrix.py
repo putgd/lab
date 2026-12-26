@@ -41,9 +41,11 @@ class Matrix(unittest.TestCase):
         self.plan = Mock(return_value=['editor.undo', 'editor.redo'])
         self.publish = Mock()
         self.enterContext(patch.dict(sys.modules, suite_plan=SimpleNamespace(plan=self.plan),
-                                     map_publish=SimpleNamespace(publish=self.publish, flush=Mock())))
+                                     map_publish=SimpleNamespace(publish=self.publish, flush=Mock(),
+                                                                 Delivery=lambda names: Mock(requested=tuple(names)),
+                                                                 ProvenanceError=ValueError)))
 
-    def worker(self, source, desktop, version, recipes, package, node, minutes):
+    def worker(self, source, desktop, version, recipes, package, node, minutes, *, delivery=None):
         print('private-output')
         print('private-output', file=sys.stderr)
         folder = self.lab.LOGS / desktop
@@ -107,8 +109,9 @@ class Matrix(unittest.TestCase):
     def test_partial_run_still_exports_once_and_retains_only_summary(self):
         args = self.scheduled()
         self.plan.return_value.append('editor.save')
+        self.plan.side_effect = [self.plan.return_value, ['review.trim']]
 
-        def worker(*params):
+        def worker(*params, delivery):
             if params[1] == 'nixos':
                 raise RuntimeError('private-output')
             result = self.worker(*params)
@@ -118,9 +121,15 @@ class Matrix(unittest.TestCase):
             return result[:2]
 
         self.lab.checks.side_effect = worker
-        self.publish.side_effect = lambda path: self.assertTrue((path / 'mint' / 'run').is_dir())
+        self.publish.side_effect = lambda path, batch, source: self.assertTrue((path / 'mint' / 'run').is_dir())
         self.assertFalse(matrix.run(self.lab, self.putgd, args, matrix.STATE, time.monotonic() + 5400))
         self.publish.assert_called_once()
+        deliveries = self.publish.call_args.args[1]
+        self.assertIs(self.publish.call_args.args[2], self.lab.Harness.return_value)
+        self.assertEqual(len(set(deliveries)), 2)
+        self.assertCountEqual(deliveries, [call.kwargs['delivery'] for call in self.lab.checks.call_args_list])
+        for call in self.lab.checks.call_args_list:
+            self.assertEqual(call.kwargs['delivery'].requested, tuple(call.args[3].split(',')))
         self.assertFalse(self.publish.call_args.args[0].exists())
         raw = (matrix.STATE / 'weekly.json').read_text()
         self.assertEqual({p.name for p in matrix.STATE.iterdir()}, {'weekly.json', 'weekly-last-failure.json'})
@@ -134,7 +143,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(mint['unverified'], ['editor.redo', 'editor.save'])
         self.assertEqual(mint['diagnosis'], {'editor.undo': 'failed.expectation', 'editor.redo': 'couldnt-run.window',
                                             'editor.save': 'reply.missing'})
-        self.assertEqual(nixos['unverified'], self.plan.return_value)
+        self.assertEqual(nixos['unverified'], ['review.trim'])
         self.assertEqual(nixos['batch_error'], 'worker.error')
         self.assertFalse(nixos['failed'])
 
@@ -254,6 +263,15 @@ class Matrix(unittest.TestCase):
                 matrix.main(self.lab, self.newest, self.putgd, [])
         self.lab.run.assert_not_called()
         self.lab.checks.assert_not_called()
+
+    def test_provenance_failure_is_visible_without_receipt_contents(self):
+        self.publish.side_effect = ValueError('private-output')
+        with self.assertRaises(ValueError):
+            matrix.run(self.lab, self.putgd, self.scheduled(), matrix.STATE, time.monotonic() + 5400)
+        for name in ('weekly.json', 'weekly-last-failure.json'):
+            raw = (matrix.STATE / name).read_text()
+            self.assertEqual(json.loads(raw)['export_error'], 'provenance')
+            self.assertNotIn('private-output', raw)
 
     def test_export_error_releases_lock_and_contention_does_not_delete_it(self):
         self.scheduled()

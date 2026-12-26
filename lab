@@ -995,7 +995,7 @@ def acknowledge(as_lab):
 
 
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
-           identity=None, session=None, trial=None):
+           identity=None, session=None, trial=None, delivery=None):
     """Run the independent harness on a published release or a private package and catalog."""
     if trial is not None:
         import appimage_trial as pair
@@ -1043,9 +1043,10 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
             run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-ec',
                 'mkdir /private && tar -xf - -C /private && touch /private/ready', stdin=data)
     as_lab = [*KUBECTL, 'exec', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c']
+    commit, bundle = source.commit, source.bundle
     run(*KUBECTL, 'exec', '-i', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c',
         'mkdir ~/repo && tar -xz -C ~/repo && touch ~/repo-sent',
-        input=source.bundle)
+        input=bundle)
     results = []
     received = False
     prefix = f"RESULTS {settings['resultsId']} "
@@ -1056,6 +1057,9 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         if match := re.match(r' *\d+/\d+ (\S+) +(\d+)s (.*)', line.removeprefix('suite: ')):
             say(desktop, f'{match[1]}, {match[2]} s, {match[3] if match[1] != "passed" else match[3].split(":")[0]}'[:400])
         if line.startswith(prefix):
+            if delivery is not None:
+                # A rejected transfer must not silently drop a failure from the map.
+                delivery.announced = True
             if received:
                 raise Failed(f'Duplicate results from {desktop}.')
             received = True
@@ -1071,7 +1075,12 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
             else:
                 try:
                     published, rows = published_results(as_lab, pathlib.Path(temporary) / 'runs', reply, settings,
-                                                        version, package, source.commit)
+                                                        version, package, commit)
+                    if delivery is not None:
+                        if (tuple(recipes.split(',')) != delivery.requested
+                                or sorted(r['recipe'] for r in rows) != sorted(delivery.requested)):
+                            raise Failed('Unexpected scheduled recipes.')
+                        delivery.archive_sha256 = reply['sha256']
                     acknowledge(as_lab)
                 except Failed as error:
                     # The matrix uses this prefix to classify transfer failures.
@@ -1095,6 +1104,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                             raise Failed('Desktop supplied controller-owned trial files.')
                         (published / 'run.json').rename(published / 'private-plan.json')
                     saved = published.rename(folder / published.name)
+                    if delivery is not None:
+                        delivery.bind(saved, commit, bundle)
                     if trial is not None:
                         pair.attest(saved, recipes, results)
                         if passed:
