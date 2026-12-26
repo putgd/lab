@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -36,16 +37,24 @@ class Repetition(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.log = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.command = self.enterContext(patch.object(runner.subprocess, 'run', side_effect=self.ctest))
+        self.command = self.enterContext(patch.object(runner.subprocess, 'Popen'))
+        self.process = self.command.return_value.__enter__.return_value
+        self.process.pid = 4321
+        self.process.wait.side_effect = self.ctest
+        self.killpg = self.enterContext(patch.object(runner.os, 'killpg'))
         self.enterContext(patch.object(runner, 'ticks', side_effect=range(100)))
         self.reports = [(PASS, 0)] * 10
 
-    def ctest(self, command, **options):
+    def ctest(self, *, timeout):
+        (command,), options = self.command.call_args
+        self.assertTrue(options['start_new_session'])
+        self.assertNotIn('preexec_fn', options)
+        self.assertEqual(options['stdin'], subprocess.DEVNULL)
         self.assertEqual(options['stdout'], subprocess.DEVNULL)
         self.assertEqual(options['stderr'], subprocess.DEVNULL)
-        self.assertEqual(options['timeout'], 75)
+        self.assertEqual(timeout, 75)
         self.assertEqual(command[:-1], ['ctest', '--no-tests=error', '--parallel', '2',
-                                        '--timeout', '60', '--output-junit'])
+                                        '--timeout', '30', '--output-junit'])
         self.assertEqual(set(options['env']), {'PATH', 'HOME', 'TMPDIR', 'XDG_STATE_HOME', 'PUTGD_TEST_TIME_SCALE'})
         self.assertEqual(options['env']['PUTGD_TEST_TIME_SCALE'], '3')
         tests = (options['cwd'] / 'CTestTestfile.cmake').read_text().splitlines()
@@ -55,7 +64,7 @@ class Repetition(unittest.TestCase):
                                     'PROPERTIES ENVIRONMENT "QT_IMAGEIO_MAXALLOC=1")')
         cases, code = self.reports.pop(0)
         Path(command[-1]).write_text(f'<testsuite>{cases}</testsuite>')
-        return subprocess.CompletedProcess(command, code)
+        return code
 
     def test_all_rounds_required(self):
         self.assertEqual(runner.run(self.root, [1, 2]), 0)
@@ -72,6 +81,18 @@ class Repetition(unittest.TestCase):
         self.assertEqual(json.loads(self.log.getvalue().splitlines()[-1]),
                          dict(iteration=10, failures=counts))
 
+    def test_last_test_timeout_is_counted_and_rounds_continue(self):
+        name = 'storage_contract_integration'
+        cases = PASS.replace(f'<testcase name="{name}" status="run"/>',
+                             f'<testcase name="{name}" status="fail"><failure message="Timeout"/></testcase>')
+        self.reports[0] = (cases, 8)
+        self.assertEqual(runner.run(self.root, [1, 2]), 1)
+        counts = dict.fromkeys(EXPECTED, 0)
+        counts[name] = 1
+        self.assertEqual(json.loads(self.log.getvalue().splitlines()[-1]),
+                         dict(iteration=10, failures=counts))
+        self.killpg.assert_not_called()
+
     def test_invalid_incomplete_skipped_or_inconsistent(self):
         for cases, code in [('', 0), (REST, 0), (PASS + EARLY, 0),
                             (PASS.replace('run', 'disabled', 1), 0),
@@ -81,12 +102,55 @@ class Repetition(unittest.TestCase):
             with self.subTest(cases=cases, code=code), self.assertRaises(ValueError):
                 runner.failures(io.StringIO(f'<testsuite>{cases}</testsuite>'), code)
 
-    def test_missing_result_or_timeout_cannot_pass(self):
-        for problem in (FileNotFoundError(), subprocess.TimeoutExpired('ctest', 75)):
-            self.command.side_effect = problem
-            with self.assertRaises(type(problem)):
-                runner.attempt(self.root)
+    def test_missing_ctest_cannot_pass(self):
+        self.command.side_effect = FileNotFoundError
+        with self.assertRaises(FileNotFoundError):
+            runner.attempt(self.root)
+        self.killpg.assert_not_called()
         self.assertEqual(self.log.getvalue(), '')
+
+    def test_missing_report_cannot_pass(self):
+        self.process.wait.side_effect = None
+        self.process.wait.return_value = 0
+        with self.assertRaises(FileNotFoundError):
+            runner.attempt(self.root)
+        self.assertEqual(self.log.getvalue(), '')
+
+    def test_round_timeout_kills_group_before_cleanup_and_aborts(self):
+        def kill_group(pid, sig):
+            self.assertTrue(self.command.call_args.kwargs['cwd'].is_dir())
+            self.command.return_value.__exit__.assert_not_called()
+
+        self.killpg.side_effect = kill_group
+        self.process.wait.side_effect = subprocess.TimeoutExpired('ctest', 75)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            runner.run(self.root, [1, 2])
+        self.process.wait.assert_called_once_with(timeout=75)
+        self.killpg.assert_called_once_with(self.process.pid, signal.SIGKILL)
+        self.command.return_value.__exit__.assert_called_once()
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(self.log.getvalue(), '')
+
+    def test_group_exiting_at_deadline_still_times_out(self):
+        self.process.wait.side_effect = subprocess.TimeoutExpired('ctest', 75)
+        self.killpg.side_effect = ProcessLookupError
+        with self.assertRaises(subprocess.TimeoutExpired):
+            runner.attempt(self.root)
+        self.killpg.assert_called_once_with(self.process.pid, signal.SIGKILL)
+        self.assertEqual(self.log.getvalue(), '')
+
+    def test_both_workers_inherit_ctest_priority(self):
+        with patch.object(runner.os, 'umask'), patch.object(runner.resource, 'setrlimit'), \
+                patch.object(runner, 'ready', return_value=True), \
+                patch.object(runner.tempfile, 'mkdtemp', return_value=str(self.root)), \
+                patch.object(runner, 'run', return_value=0):
+            self.assertEqual(runner.main(['--run', REV]), 0)
+        self.assertEqual(self.command.call_count, 2)
+        for (command,), options in self.command.call_args_list:
+            self.assertEqual(command, [runner.sys.executable, '-IB', '-c', runner.LOAD])
+            self.assertNotIn('preexec_fn', options)
+        self.assertNotRegex(runner.LOAD, r'\b(nice|setpriority)\b')
+        self.assertIn('time.monotonic() + 840', runner.LOAD)
 
     def test_load_must_advance(self):
         with patch.object(runner, 'ticks', side_effect=[1, 1, 2, 1]), self.assertRaises(ValueError):
@@ -146,6 +210,7 @@ class Schedule(unittest.TestCase):
             for text in ('kind: CronJob', 'suspend: true', 'schedule: "0 3 * * 3"', 'timeZone: Etc/UTC',
                          'concurrencyPolicy: Forbid', 'backoffLimit: 0',
                          'activeDeadlineSeconds: 900', 'policyTypes: [Ingress, Egress]',
+                         'requests: { cpu: "1",', 'limits: { cpu: "1",',
                          'automountServiceAccountToken: false', 'readOnlyRootFilesystem: true',
                          'emptyDir: { medium: Memory, sizeLimit: 64Mi }', '@' + DIGEST,
                          f'args: ["{mode}", "{REV}"]'):

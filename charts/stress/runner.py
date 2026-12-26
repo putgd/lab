@@ -1,9 +1,10 @@
 """Repeat a fixed set of displayless integration checks in a disposable pod."""
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import json
 import os
 from pathlib import Path
 import resource
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,9 +27,9 @@ TESTS = {
     'storage_contract_integration': 'test_storage_contract',
 }
 ROUNDS = 10
+# Keep both loops at CTest's inherited priority inside the one-CPU limit.
 LOAD = """
-import os, time
-os.nice(19)
+import time
 end = time.monotonic() + 840
 while time.monotonic() < end:
     pass
@@ -68,12 +69,20 @@ def attempt(folder):
         + 'set_tests_properties(capture_process_headless capture_early_exit PROPERTIES '
           'ENVIRONMENT "QT_IMAGEIO_MAXALLOC=1")\n')
     report = folder / 'results.xml'
-    result = subprocess.run(
-        ['ctest', '--no-tests=error', '--parallel', '2', '--timeout', '60', '--output-junit', str(report)],
-        cwd=folder, timeout=75, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        env=dict(PATH='/usr/bin:/bin', HOME=str(folder), TMPDIR=str(folder),
-                 XDG_STATE_HOME=str(folder), PUTGD_TEST_TIME_SCALE='3'))
-    return failures(report, result.returncode)
+    # Leave 45 seconds for the other tests and JUnit even if the last test hangs.
+    command = ['ctest', '--no-tests=error', '--parallel', '2', '--timeout', '30', '--output-junit', str(report)]
+    env = dict(PATH='/usr/bin:/bin', HOME=str(folder), TMPDIR=str(folder),
+               XDG_STATE_HOME=str(folder), PUTGD_TEST_TIME_SCALE='3')
+    with subprocess.Popen(command, cwd=folder, env=env, start_new_session=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as ctest:
+        try:
+            code = ctest.wait(timeout=75)
+        except subprocess.TimeoutExpired:
+            # Kill the group before Popen reaps its leader and the round directory goes away.
+            with suppress(ProcessLookupError):
+                os.killpg(ctest.pid, signal.SIGKILL)
+            raise
+    return failures(report, code)
 
 
 def ticks(process):
