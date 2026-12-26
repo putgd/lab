@@ -1,12 +1,23 @@
 """Exercise the stress runner with stand-ins for the build, load and CTest."""
+from importlib.machinery import SourceFileLoader
+import importlib.util
+import io
+import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 VERIFY = Path(__file__).resolve().parents[1] / 'charts/build/verify.sh'
+loader = SourceFileLoader('lab', str(VERIFY.parents[2] / 'lab'))
+lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
+loader.exec_module(lab)
 NAMES = ('capture_process_integration', 'capture_control_integration', 'session_client_integration',
          'ui_control_integration', 'local_ipc_contract', 'config_reload_integration',
          'page_history_integration', 'storage_contract_integration', 'ui_endpoints_integration')
@@ -32,8 +43,9 @@ class Stress(unittest.TestCase):
             script.write_text('#!/bin/sh\n' + body + '\n')
             script.chmod(0o700)
 
-    def verify(self, names=NAMES, first='', status=0, target='', test=''):
-        cases = ''.join(f'<testcase name="{name}">{first if i == 0 else ""}</testcase>'
+    def verify(self, names=NAMES, first='', status=0, target='', test='', first_status='run'):
+        cases = ''.join(f'<testcase name="{name}" status="{first_status if i == 0 else "run"}">'
+                        f'{first if i == 0 else ""}</testcase>'
                         for i, name in enumerate(names))
         return subprocess.run(['/bin/bash', VERIFY], cwd=self.root, text=True, capture_output=True, timeout=5,
                               env=dict(PATH=str(self.root) + ':/usr/bin', TARGET=target, TEST_NAME=test,
@@ -53,6 +65,109 @@ class Stress(unittest.TestCase):
         self.assertNotEqual(self.verify(first='<skipped/>').returncode, 0)
         self.assertEqual(self.verify(status=8).returncode, 8)
 
+    def test_status_alone_can_skip_a_test(self):
+        for status in ('skipped', 'notrun', 'disabled'):
+            with self.subTest(status=status):
+                result = self.verify(first_status=status)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('== Stress: skipped ' + NAMES[0], result.stdout)
+
+    def test_dead_worker_invalidates_a_green_ctest(self):
+        # Elect one worker to exit. Finish the fake CTest only once it is gone.
+        (self.root / 'yes').write_text("""#!/bin/sh
+if mkdir elected 2>/dev/null; then echo $$ > dead; exit 1; fi
+exec /bin/sleep 15
+""")
+        (self.root / 'runuser').write_text("""#!/bin/sh
+while [ ! -s dead ] || kill -0 "$(cat dead)" 2>/dev/null; do sleep 0.01; done
+echo "$REPORT" > report.xml
+""")
+        result = self.verify()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('== Stress: load worker exited early', result.stdout)
+
+    def test_scheduled_failure_survives_log_cleanup_without_raw_output(self):
+        result = self.verify(NAMES[:-1] + ('private-text',), status=8,
+                             first='<failure message="private-text">private-text</failure>')
+        self.assertEqual(result.returncode, 8)
+        skip = self.verify(first='<skipped/>')
+        commit = 'a' * 40
+        source = SimpleNamespace(commit=commit, private_input=(1, b'pack'))
+        captured = io.StringIO()
+        reports = []
+
+        def follow(name, log, seen):
+            for line in ('== private-text', '== Stress: failed private-text', '== Stress: load worker exited early',
+                         *skip.stdout.splitlines()):
+                self.assertFalse(seen(line))
+            return False
+
+        def refresh(name, log):
+            log.write_text(result.stdout * 100 + '== Stress: failed ' + NAMES[0] + ' private-text\n')
+
+        def run(*command, **kwargs):
+            action, *args = command[len(lab.KUBECTL):]
+            if action == 'exec':
+                return b''
+            if action == 'get':
+                self.assertEqual(args[0], 'configmap')
+                return b''
+            self.assertEqual((action, args), ('create', ['-f', '-']))
+            reports.append(json.loads(kwargs['input']))
+
+        with tempfile.TemporaryDirectory() as logs, patch.object(lab, 'LOGS', Path(logs) / 'controller'), \
+                patch.object(lab, 'Source', return_value=source), patch.object(lab, 'build_image', return_value='image'), \
+                patch.object(lab, 'start'), patch.object(lab, 'pod', return_value='pod'), patch.object(lab, 'run', run), \
+                patch.object(lab, 'follow', follow), patch.object(lab, 'refresh_log', refresh), \
+                patch.object(lab.signal, 'signal'), patch.dict(os.environ, LAB_WEEKLY_STRESS='1'), \
+                patch.object(sys, 'argv', ['lab', 'verify', 'stress', '--commit', commit]), \
+                patch.object(sys, 'stdout', captured):
+            self.assertEqual(lab.main(), 1)
+        report, = reports
+        self.assertEqual(report['kind'], 'ConfigMap')
+        self.assertEqual(report['metadata']['name'], 'weekly-stress-failure-0')
+        self.assertNotIn('ownerReferences', report['metadata'])
+        self.assertNotIn('private-text', captured.getvalue() + json.dumps(report))
+        self.assertEqual(report['data']['commit'], commit)
+        self.assertEqual(report['data']['summary'].splitlines(), sorted([
+            'failed ' + NAMES[0], 'skipped ' + NAMES[0], 'missing ' + NAMES[-1],
+            'unexpected CTest name', 'load worker exited early', 'CTest failed']))
+
+    def test_report_rotation_preserves_newest_and_refuses_unrelated_maps(self):
+        def existing(day, app='weekly-stress'):
+            return json.dumps(dict(metadata=dict(creationTimestamp=f'2026-12-{day}', labels=dict(app=app))))
+        with patch.object(lab, 'run', side_effect=[existing(20), existing(13), b'', b'']) as run:
+            lab.retain_stress_failure('a' * 40, {'CTest failed'})
+            self.assertEqual(run.call_args_list[2].args[-4:],
+                             ('delete', '--wait=false', 'configmap', 'weekly-stress-failure-1'))
+            self.assertEqual(json.loads(run.call_args.kwargs['input'])['metadata']['name'], 'weekly-stress-failure-1')
+        with patch.object(lab, 'run', return_value=existing(13, 'other')) as run, self.assertRaises(lab.Failed):
+            lab.retain_stress_failure('a' * 40, {'CTest failed'})
+        run.assert_called_once()
+
+    def test_success_leaves_previous_failures_alone_and_errors_stay_private(self):
+        args = SimpleNamespace(commit='a' * 40)
+        with patch.object(lab, 'Source'), patch.object(lab, 'verify', return_value=0), \
+                patch.object(lab, 'retain_stress_failure') as save:
+            self.assertEqual(lab.weekly_stress(self.root, args), 0)
+            save.assert_not_called()
+        with patch.object(lab, 'Source', side_effect=lab.Failed('private-text')), \
+                patch.object(lab, 'retain_stress_failure', side_effect=lab.Failed('private-text')) as save, \
+                patch.object(sys, 'stdout', io.StringIO()) as captured:
+            self.assertEqual(lab.weekly_stress(self.root, args), 2)
+            save.assert_called_once_with(args.commit, {'verification controller failed'})
+            self.assertNotIn('private-text', captured.getvalue())
+            self.assertIn('could not retain', captured.getvalue())
+
+    @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
+    def test_rendered_private_cpu_limits(self):
+        for suite, limit in [('stress', 6), ('unit', 10)]:
+            with self.subTest(suite=suite):
+                rendered = subprocess.check_output(['helm', 'template', 'trial', VERIFY.parent, '--set',
+                                                    f'image=example,private=true,verify={suite}'], text=True)
+                job = rendered.split('kind: Job')[-1]
+                self.assertRegex(job, rf'limits:\s+memory: 20Gi\s+cpu: "{limit}"\s')
+
     def test_rejects_selectors_before_building(self):
         self.assertEqual(self.verify(target='test_local_ipc', test='local_ipc_contract').returncode, 2)
         self.assertFalse((self.root / 'build.log').exists())
@@ -63,7 +178,7 @@ class Stress(unittest.TestCase):
         for setting in ('suspend = true', 'concurrency_policy = "Forbid"', 'backoff_limit = 0',
                         'active_deadline_seconds = 5400', 'automount_service_account_token = false',
                         'items { key = "kubeconfig" path = "kubeconfig" }', '--branch nightly --no-tags',
-                        'verify stress --commit "$(git rev-parse refs/remotes/origin/nightly)"'):
+                        'export LAB_WEEKLY_STRESS=1', 'verify stress --commit "$(git rev-parse refs/remotes/origin/nightly)"'):
             self.assertIn(setting, compact)
         self.assertEqual(compact.count('volume_mount {'), 1)
         self.assertNotRegex(job, r'service_account_name|host_path|persistent_volume_claim|env_from')

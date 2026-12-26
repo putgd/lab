@@ -1,0 +1,9 @@
+capture_process_integration
+capture_control_integration
+session_client_integration
+ui_control_integration
+local_ipc_contract
+config_reload_integration
+page_history_integration
+storage_contract_integration
+ui_endpoints_integration

@@ -340,12 +340,55 @@ def tail(log, lines):
 
 # The three things it does
 
-def verify(source, args):
+def retain_stress_failure(commit, problems):
+    """Keep two small reports outside both disposable pods. The agent cannot update or list ConfigMaps."""
+    # The CronJob forbids concurrent runs. Reuse the older slot so even an
+    # interrupted replacement leaves the most recent completed report intact.
+    slots = []
+    for name in ('weekly-stress-failure-0', 'weekly-stress-failure-1'):
+        current = run(*KUBECTL, 'get', 'configmap', name, '--ignore-not-found', '-o', 'json', timeout=15)
+        if not current:
+            break
+        metadata = json.loads(current)['metadata']
+        if metadata.get('labels', {}).get('app') != 'weekly-stress':
+            raise Failed('Unrelated ConfigMap in weekly stress report slot.')
+        slots.append((metadata['creationTimestamp'], name))
+    else:
+        _, name = min(slots)
+        run(*KUBECTL, 'delete', '--wait=false', 'configmap', name, timeout=15)
+    report = dict(apiVersion='v1', kind='ConfigMap', metadata=dict(name=name, labels=dict(app='weekly-stress')),
+                  data=dict(commit=commit, summary='\n'.join(sorted(problems))))
+    run(*KUBECTL, 'create', '-f', '-', input=json.dumps(report).encode(), timeout=15)
+    say('stress', f'failure retained in configmap/{name}')
+
+
+def weekly_stress(temporary, args):
+    problems = set()
+    try:
+        source = Source(temporary, commit=args.commit)
+        result = verify(source, args, stress_problems=problems)
+    except (Failed, OSError, ValueError, subprocess.SubprocessError, tarfile.TarError):
+        # Command errors can contain raw stderr from the build or the cluster.
+        problems.add('verification controller failed')
+        result = 2
+    if result:
+        if not problems:
+            problems.add('build or verification failed without a CTest result')
+        say('stress', ', '.join(sorted(problems)))
+        try:
+            retain_stress_failure(args.commit, problems)
+        except (Failed, OSError, ValueError, KeyError, subprocess.SubprocessError):
+            say('stress', 'could not retain the failure report')
+            return 2
+    return result
+
+
+def verify(source, args, *, stress_problems=None):
     """Run the selected checkout in a private build job. Only the job exit status decides success."""
     profile = 'sanitizers' if args.suite == 'sanitizers' else 'linux-26.04'
     name = f'verify-{RUN}-{args.suite}'
     log = LOGS / f'{name}.log'
-    say(args.suite, f'job {name}, log {log}')
+    say(args.suite, f'job {name}' if stress_problems is not None else f'job {name}, log {log}')
     count, pack = source.private_input
     start(name, 'build', dict(image=build_image(source, profile), package=profile, private=True,
                               minutes=90 if args.suite == "sanitizers" else 60,
@@ -355,14 +398,32 @@ def verify(source, args):
     run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
         input=pack)
 
+    if stress_problems is not None:
+        # Build output is untrusted, including lines starting with "== ".
+        names = (LAB / 'charts/build/stress-tests.txt').read_text().splitlines()
+        allowed = {f'{reason} {test}' for reason in ('failed', 'skipped', 'missing', 'duplicate') for test in names}
+        allowed.update({'load worker exited early', 'missing or invalid CTest report',
+                        'unexpected CTest name', 'CTest failed'})
+
     def progress(line):
-        if line.startswith('== '):
+        if stress_problems is not None:
+            prefix = '== Stress: '
+            if line.startswith(prefix) and line.removeprefix(prefix) in allowed:
+                stress_problems.add(line.removeprefix(prefix))
+        elif line.startswith('== '):
             say(args.suite, line[3:])
         return False
 
     passed = follow(name, log, progress)
     refresh_log(name, log)
-    say(args.suite, 'passed' if passed else f'failed, see {log}')
+    if stress_problems is not None and not passed:
+        # Following can miss the last lines. A refresh can lose earlier lines
+        # after rotation, so retain the union of both sets of safe markers.
+        with log.open(errors='replace') as saved:
+            for line in saved:
+                progress(line.rstrip())
+    else:
+        say(args.suite, 'passed' if passed else f'failed, see {log}')
     return 0 if passed else 1
 
 
@@ -1494,6 +1555,10 @@ def main():
                 raise Failed(f'Private trial rejected ({type(error).__name__}).') from error
             return 0 if len(rows) == 1 and rows[0]['result'] == 'passed' else 1
         if arguments.command == 'verify':
+            if arguments.suite == 'stress' and os.environ.get('LAB_WEEKLY_STRESS') == '1':
+                if not re.fullmatch('[0-9a-f]{40}', arguments.commit or ''):
+                    raise Failed('Weekly stress needs a pinned commit.')
+                return weekly_stress(pathlib.Path(temporary), arguments)
             return verify(Source(pathlib.Path(temporary), commit=arguments.commit), arguments)
         if arguments.command == 'build':
             source = Source(pathlib.Path(temporary))

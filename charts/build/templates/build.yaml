@@ -24,6 +24,7 @@ immutable: true
 data:
   space.sh: {{ .Files.Get "space.sh" | required "Missing space.sh" | toJson }}
   verify.sh: {{ .Files.Get "verify.sh" | toJson }}
+  stress-tests.txt: {{ .Files.Get "stress-tests.txt" | required "Missing stress-tests.txt" | toJson }}
   build.sh: {{ .Files.Get "build.sh" | toJson }}
 ---
 apiVersion: batch/v1

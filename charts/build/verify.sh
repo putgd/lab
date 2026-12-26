@@ -215,9 +215,8 @@ if [[ -n $TEST_NAME ]]; then
   tests=(-R "^$TEST_NAME$")
   expected=("$TEST_NAME")
 elif [[ $VERIFY == stress ]]; then
-  expected=(capture_process_integration capture_control_integration session_client_integration
-            ui_control_integration local_ipc_contract config_reload_integration
-            page_history_integration storage_contract_integration ui_endpoints_integration)
+  mapfile -t expected < "$(dirname "$0")/stress-tests.txt"
+  [[ ${#expected[@]} == 9 ]] || exit 2
   pattern=$(IFS='|'; echo "${expected[*]}")
   tests=(--repeat until-fail:10 -R "^($pattern)$")
 fi
@@ -229,6 +228,7 @@ chown -R putgd-ci:putgd-ci "build/$preset" "$tmp"
 run=(runuser -u putgd-ci -- env TMPDIR="$tmp" PUTGD_TEST_TIME_SCALE="$scale" "${runtime[@]}"
      ctest --preset "$preset" --parallel 4 --no-tests=error --output-junit "$tmp/report.xml"
      --resource-spec-file "$PWD/tools/ci/ctest-resources.json" "${tests[@]}")
+status=0
 if [[ $VERIFY == stress ]]; then
   echo "== Running CTest $preset under CPU load: ${tests[*]}"
   load=()
@@ -247,10 +247,18 @@ if [[ $VERIFY == stress ]]; then
   "${run[@]}" &
   runner=$!
   trap 'kill "$runner" 2>/dev/null || true; exit 1' HUP INT TERM
-  wait "$runner"
+  # Even on failure CTest writes the names we need for the controller.
+  wait "$runner" || status=$?
+  if (( status )); then echo "== Stress: CTest failed"; fi
   trap - HUP INT TERM
   # A worker that exited early invalidates the run.
-  for pid in "${load[@]}"; do kill -0 "$pid"; done
+  for pid in "${load[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "== Stress: load worker exited early"
+      if (( status == 0 )); then status=1; fi
+      break
+    fi
+  done
   stop_load
   trap - EXIT
 else
@@ -259,15 +267,48 @@ else
 fi
 
 # CTest can succeed even when requested tests were skipped or missing.
-python3 - "$tmp/report.xml" "${expected[@]}" <<'PYTHON'
+python3 -I - "$tmp/report.xml" "$VERIFY" "$status" "${expected[@]}" <<'PYTHON'
 import sys
 from xml.etree import ElementTree
-cases = ElementTree.parse(sys.argv[1]).findall('.//testcase')
-expected = sys.argv[2:]
+report, suite, status, *expected = sys.argv[1:]
+status = int(status)
+try:
+    cases = ElementTree.parse(report).findall('.//testcase')
+except (OSError, ValueError, LookupError, ElementTree.ParseError):
+    print('== Stress: missing or invalid CTest report' if suite == 'stress' else 'Invalid CTest report')
+    sys.exit(status or 1)
+
+
+def skipped(case):
+    return case.find('skipped') is not None or case.get('status') in ('notrun', 'disabled', 'skipped')
+
+
 names = [case.get('name', '') for case in cases]
+if suite == 'stress':
+    problems = set()
+    if set(names) - set(expected):
+        problems.add('unexpected CTest name')
+    for name in expected:
+        if name not in names:
+            problems.add('missing ' + name)
+        elif names.count(name) > 1:
+            problems.add('duplicate ' + name)
+    for case, name in zip(cases, names):
+        if name not in expected:
+            continue
+        if skipped(case):
+            problems.add('skipped ' + name)
+        if (case.find('failure') is not None or case.find('error') is not None
+                or case.get('status') in ('fail', 'failed', 'error')):
+            problems.add('failed ' + name)
+    for problem in sorted(problems):
+        print('== Stress: ' + problem)
+    if status or problems:
+        sys.exit(status or 1)
+
 if expected and sorted(names) != sorted(expected):
     raise SystemExit(f'Expected CTest names {expected}, got {names}')
-ran = sum(case.find('skipped') is None and case.get('status') not in ('notrun', 'disabled', 'skipped') for case in cases)
+ran = sum(not skipped(case) for case in cases)
 print(f'== {ran} tests ran, {len(cases) - ran} skipped')
 if expected and ran != len(expected):
     raise SystemExit('CTest skipped a requested test')
