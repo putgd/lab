@@ -3,6 +3,7 @@ kind: ConfigMap
 metadata:
   name: {{ .Release.Name }}
 data:
+  space.sh: {{ .Files.Get "space.sh" | required "Missing space.sh" | toJson }}
   verify.sh: {{ .Files.Get "verify.sh" | toJson }}
   build.sh: {{ .Files.Get "build.sh" | toJson }}
 ---
@@ -26,6 +27,22 @@ spec:
       activeDeadlineSeconds: {{ mul .Values.minutes 60 }}
       automountServiceAccountToken: false
       enableServiceLinks: false
+      initContainers:
+        - name: build-space
+          image: docker.io/rancher/mirrored-library-busybox:1.38.0@sha256:fd7dc98638c8e305f4dc34e979f1c0fdfdcaeb0fbf8fcff77ae834b6da3d7e6e
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          command: [sh, /lab/space.sh, /work, /cache]
+          terminationMessagePolicy: FallbackToLogsOnError
+          env:
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+          volumeMounts:
+            - { name: script, mountPath: /lab, readOnly: true }
+            - { name: work, mountPath: /work, readOnly: true }
+            - { name: cache, mountPath: /cache, readOnly: true }
       containers:
         - name: build
           image: {{ required "image" .Values.image }}

@@ -1,5 +1,6 @@
 {{- $labels := dict "app" .Release.Name "lab.put.gd/run" "desktop" }}
 {{- $archChecks := and .Values.test (hasPrefix "checks-" .Release.Name) (hasSuffix "-archlinux" .Values.putgd) }}
+{{- $archRepo := and $archChecks (eq .Values.settings.profile "omarchy-hyprland-wayland") (hasSuffix "-nightly-archlinux" .Values.putgd) }}
 {{- if .Values.test }}
 apiVersion: v1
 kind: ConfigMap
@@ -10,6 +11,19 @@ data:
   settings.json: {{ .Values.settings | toJson | quote }}
   {{- if .Values.settings.gpu }}
   gpu.py: {{ .Files.Get "gpu.py" | toJson }}
+  {{- end }}
+  {{- if $archRepo }}
+  arch-repo.sh: {{ .Files.Get "arch-repo.sh" | toJson }}
+  putgd-repo.hook: |
+    [Trigger]
+    Operation = Install
+    Type = Package
+    Target = putgd
+
+    [Action]
+    Description = Configure the bundled nightly put.gd repository
+    When = PostTransaction
+    Exec = /bin/sh /lab-test/arch-repo.sh /
   {{- end }}
   {{- if and (hasPrefix "checks-" .Release.Name) (eq .Values.settings.profile "ubuntu-gnome-wayland") }}
   gnome_login.py: {{ .Files.Get "gnome_login.py" | toJson }}
@@ -114,6 +128,9 @@ spec:
             - { name: marks, mountPath: /etc/putgd/version-count-off, subPath: version-count-off }
             {{- if $archChecks }}
             - { name: staged-arch, mountPath: /putgd, readOnly: true }
+            {{- if $archRepo }}
+            - { name: test, mountPath: /etc/pacman.d/hooks/putgd-repo.hook, subPath: putgd-repo.hook, readOnly: true }
+            {{- end }}
             {{- else if .Values.putgd }}
             - { name: putgd, mountPath: /putgd }
             {{- end }}
