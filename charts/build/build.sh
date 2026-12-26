@@ -25,7 +25,9 @@ git config --global core.trustctime false
 mkdir -p "/cache/$PACKAGE"
 exec 9> "/cache/$PACKAGE/lock"
 
-if [ -d "$last" ]; then
+if [[ $PRIVATE == true ]]; then
+  git init --quiet "$src"
+elif [ -d "$last" ]; then
   step "Copying the last build"
   flock --shared 9
   cp -a --reflink=auto "$last" "$src"
@@ -37,8 +39,24 @@ fi
 cd "$src"
 
 for _ in {1..120}; do [ ! -e /work/source.pack ] || break; sleep 1; done
-git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --quiet origin
-git index-pack --stdin --fix-thin < /work/source.pack > /dev/null
+if [[ $PRIVATE == true ]]; then
+  # A partial checkout with no network fallback. Only the selected tree is
+  # complete. Keep every commit for CalVer, and mark the real roots shallow
+  # so this input can never qualify as a full release checkout.
+  git index-pack --stdin --promisor < /work/source.pack > /dev/null
+  git rev-list --max-parents=0 "$COMMIT" > .git/shallow
+  if [[ ! -s .git/shallow || $(git rev-list --count "$COMMIT") != "$COMMIT_COUNT" ]]; then
+    echo "Incomplete private source history" >&2
+    exit 1
+  fi
+  git config remote.offline.url /dev/null
+  git config remote.offline.promisor true
+  # Even a timestamp-only git show can try to compare a removed blob.
+  git config diff.renames false
+else
+  git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --quiet origin
+  git index-pack --stdin --fix-thin < /work/source.pack > /dev/null
+fi
 [ ! -e .git/index ] || step "Changed since the last build: $(git diff --name-only HEAD "$COMMIT" | wc -l) files"
 git checkout --quiet --force --detach "$COMMIT"
 git clean -fdq

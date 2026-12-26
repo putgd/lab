@@ -51,6 +51,9 @@ spec:
             - { name: VERIFY, value: {{ .Values.verify | quote }} }
             - { name: TARGET, value: {{ .Values.target | quote }} }
             - { name: TEST_NAME, value: {{ .Values.testName | quote }} }
+            {{- if .Values.private }}
+            - { name: COMMIT_COUNT, value: {{ .Values.commitCount | quote }} }
+            {{- end }}
             {{- range $name := list "private" "package" "format" "options" "image" "commit" "base" "tag" "repository" "registry" }}
             - { name: {{ upper $name }}, value: {{ get $.Values $name | quote }} }
             {{- end }}
