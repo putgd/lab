@@ -59,7 +59,8 @@ class Pictures(unittest.TestCase):
         lab.git('commit', '-qm', 'fixture', cwd=repo)
         return lab.git('rev-parse', 'HEAD', cwd=repo)
 
-    def desktop(self, harness, desktop, version, recipe, package, node, minutes, red, *, archive, identity):
+    def desktop(self, harness, desktop, version, recipe, package, node, minutes, red, *, archive, identity, gpu=None):
+        self.assertIsNone(gpu)
         self.assertEqual((harness.commit, desktop, version, recipe, package, node, red, archive),
                          (self.pin, self.desktop_id, None, RECIPE, lab.CONFIG['desktops'][self.desktop_id]['package'], 'lab71', False, self.base / 'package'))
         self.calls.append((lab.RUN, lab.LOGS, identity['kind']))

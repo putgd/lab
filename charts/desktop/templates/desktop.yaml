@@ -9,6 +9,9 @@ metadata:
 data:
   run: {{ .Values.test | toJson }}
   settings.json: {{ .Values.settings | toJson | quote }}
+  {{- if .Values.settings.gpu }}
+  gpu.py: {{ .Files.Get "gpu.py" | toJson }}
+  {{- end }}
   {{- if $archRepo }}
   arch-repo.sh: {{ .Files.Get "arch-repo.sh" | toJson }}
   putgd-repo.hook: |
@@ -63,6 +66,16 @@ spec:
       {{- end }}
       {{- with .Values.node }}
       nodeSelector: { kubernetes.io/hostname: {{ . }} }
+      {{- end }}
+      {{- with .Values.gpuNodes }}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: {{ . | toJson }}
       {{- end }}
       {{- if $archChecks }}
       # Some workers still have a root-only Arch package in their read-only image cache.

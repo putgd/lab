@@ -84,6 +84,13 @@ Gio.Settings.sync()"""], check=True)
 
 wait("The harness", (HOME / 'repo-sent').exists, 120)
 private = settings.get('privateSource')
+if 'gpu' in settings:
+    from gpu import probe
+    try:
+        gpu = probe(settings['gpu'])
+    except (OSError, RuntimeError) as error:
+        sys.exit(f'GPU check failed: {error}')
+    os.environ['PUTGD_LAB_GPU'] = gpu['vendor']
 extra = []
 if private:
     tag = 'private-' + private['commit']
@@ -122,7 +129,7 @@ subprocess.run([sys.executable, '-c',
 command = [sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'],
            '--package', kind, '--recipes', settings['recipes'], '--parked', '--in-a-row', '99',
            *extra, *(['--red'] if settings.get('red') else [])]
-if private:
+if private or 'gpu' in settings:
     # A check can echo arbitrary desktop text. Only this driver can end the run with a RESULTS line.
     with subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, errors='replace') as suite:
@@ -133,6 +140,11 @@ else:
 runs = list((SUITE / 'runs').glob('*/results.json'))
 results = json.loads(runs[0].read_text())['results'] if runs else []
 planned = len(json.loads((runs[0].parent / 'run.json').read_text())['recipes']) if runs else 0
+if 'gpu' in settings and runs:
+    if len(runs) != 1:
+        sys.exit('Expected one GPU check run')
+    with (runs[0].parent / 'gpu.json').open('x') as receipt:
+        json.dump(gpu, receipt)
 reply = [{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]
 if not private:
     # Leave the original error at the end of the log. An unfinished suite has no archive to collect.

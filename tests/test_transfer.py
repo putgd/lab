@@ -106,13 +106,46 @@ class Published(unittest.TestCase):
             step(line)
         return self.row['result'] == 'passed'
 
-    def collect(self, actions):
+    def collect(self, actions, *, recipes='example.*', gpu=None):
         (self.root / 'actions').write_text(actions)
         self.trace.unlink(missing_ok=True)
-        return lab.checks(self.harness, 'mint', '1.2.3-nightly', 'example.*', 'ubuntu24.04', '', 60)
+        return lab.checks(self.harness, 'mint', '1.2.3-nightly', recipes, 'ubuntu24.04', '', 60, gpu=gpu)
 
     def acks(self):
         return [call for call in self.run.call_args_list if call.args[-1] == 'touch ~/results-taken']
+
+    def test_published_gpu_checks_validate_device_and_graphics_before_promotion(self):
+        self.run.return_value = b'lab71'
+        name = 'outcomes.window_recording'
+        self.plan['recipes'][0]['name'] = self.row['recipe'] = self.attempt['recipe'] = name
+        device = dict(vendor='amd', vendorId='0x1002', renderNode='/dev/dri/renderD128')
+        gpu = self.run_dir / 'gpu.json'
+        receipt = self.run_dir / 'recipes' / name / 'receipt.json'
+        receipt.parent.mkdir(parents=True)
+        renderer = dict(mode='hardware', vendor='amd', probe='Qt GL_RENDERER', protocol='x11')
+        clip = dict(device, recordingId='clip', backend='vaapi', encoder='vah264enc', framesEncoded=10)
+        graphics = dict(requestedVendor='amd', renderer=renderer, recordings=[clip])
+
+        def collect(pod, **changes):
+            gpu.write_text(json.dumps(dict(device, requested='amd', pod=pod)))
+            receipt.write_text(json.dumps(dict(environment=dict(graphics=graphics | changes))))
+            self.prepare()
+            return self.collect('ok', recipes=name, gpu='amd')
+
+        for pod, changes, error in [('other', {}, 'Expected amd on one-pod'),
+                                    ('one-pod', dict(renderer=dict(renderer, mode='software')), 'hardware rendering'),
+                                    ('one-pod', dict(recordings=[]), 'missing recording evidence')]:
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(lab.Failed, error):
+                    collect(pod, **changes)
+                self.assertEqual(list(self.logs.rglob('*.json')), [])
+                self.assertEqual(list(self.root.glob('.collect-*')), [])
+
+        result, = collect('one-pod')
+        self.assertEqual(result['result'], 'passed')
+        published = Path(result['folder']) / 'one'
+        self.assertEqual((published / 'gpu.json').read_bytes(), gpu.read_bytes())
+        self.assertEqual((published / receipt.relative_to(self.run_dir)).read_bytes(), receipt.read_bytes())
 
     def test_resume_exact_bytes_after_clean_and_failed_short_writes(self):
         self.assertGreater(lab.EXPORT_SECONDS, 300)
@@ -157,7 +190,7 @@ class Published(unittest.TestCase):
                 else:
                     result.write_text(json.dumps(dict(results=results)))
                 with self.assertRaises(SystemExit) as error:
-                    exec(finish, dict(SUITE=self.root, private=False, json=json, sys=sys))
+                    exec(finish, dict(SUITE=self.root, private=False, settings={}, json=json, sys=sys))
                 self.assertEqual(error.exception.code, 1)
 
     def test_retry_ack_without_repeating_the_export(self):
