@@ -17,7 +17,7 @@ else:
     from test_baseline import fixture, IMAGE
 
 lab = compare.lab
-RECIPE = 'settings_folders.config_file'
+RECIPE = 'history.saved_copy_strip'
 PNG = b'\x89PNG\r\n\x1a\n'
 
 
@@ -59,7 +59,10 @@ class Pictures(unittest.TestCase):
         self.enterContext(patch.object(lab, 'checks', self.desktop))
         self.calls = []
         self.change = lambda out: None
+        self.baseline_result = 'passed'
         self.result = 'passed'
+        self.labels = {'commit': ('before', 'folder', 'after'), 'worktree': ('before', 'folder', 'after')}
+        self.steps = {'commit': [], 'worktree': []}
         self.desktop_id = 'kubuntu'
 
     def commit(self, repo):
@@ -76,19 +79,25 @@ class Pictures(unittest.TestCase):
         run = folder / 'runs/only'
         out = run / 'recipes' / recipe
         source = dict(identity, harness=harness.commit, package=package)
+        self.assertEqual(source['comparisonTheme'], 'dark')
         profile = lab.CONFIG['desktops'][desktop]['checks']
         write(folder / 'source.json', dict(privateSource=source, recipes=recipe, profile=profile, red=False))
         native = lab.CONFIG['packages'][package]['format'].lower()
         write(run / 'run.json', dict(privateSource=source, recipes=[dict(name=recipe)], desktop=profile, red=False,
                                      package=native, asset=f'{package}-x86_64.{native}', commit=identity['commit'], tag='private-' + identity['commit']))
-        result = self.result if identity['kind'] == 'worktree' else 'passed'
+        result = self.result if identity['kind'] == 'worktree' else self.baseline_result
         row = dict(result=result, recipe=recipe, seconds=1, reason='synthetic')
         write(run / 'results.json', dict(results=[dict(row, evidence=recipe, source=dict(commit=self.pin, changed=[]))]))
         frames, masks = [], {}
-        for i, label in enumerate(('before', 'folder', 'after')):
+        for i, label in enumerate(self.labels[identity['kind']]):
             name = f'frames/{recipe}/{i:02}-{label}.png'
-            frames.append(dict(path=name, label=label))
+            frame = dict(path=name, label=label)
+            if i == 5 and label == 'after':
+                frame.update(window='history', reference='69b-history-dismissed-copy')
+            frames.append(frame)
             data = PNG + (identity['kind'] + label).encode()
+            if self.labels[identity['kind']].count(label) > 1:
+                data += bytes([i])
             (out / name).parent.mkdir(parents=True, exist_ok=True)
             (out / name).write_bytes(data)
             masks[name] = dict(sha256=hashlib.sha256(data).hexdigest(), visible_pixels=True)
@@ -101,9 +110,14 @@ class Pictures(unittest.TestCase):
         else:
             self.assertEqual(archive, self.base / 'package')
         export = dict(published=True, scanned_before_copy=True, copy_scan_passed=True)
-        write(out / 'receipt.json', dict(environment=dict(fields, observed_build=observed, coverage_export=export),
+        proof = dict(theme='dark', steps=self.steps[identity['kind']],
+                     frames=[dict(path=path, sha256=mask['sha256'], theme='dark', source='ui.viewState')
+                             for path, mask in masks.items()])
+        write(out / 'receipt.json', dict(environment=dict(fields, observed_build=observed, coverage_export=export,
+                                                          comparison=proof),
                                          secret_scan=dict(passed=True),
-                                         interactions=[dict(fields, recipe=recipe, frames=frames, functional=result)]))
+                                         interactions=[dict(fields, recipe=recipe, interaction='history.saved-copy-strip',
+                                                            frames=frames, functional=result)]))
         write(out / 'coverage.json', {})
         files = {name: hashlib.sha256((out / name).read_bytes()).hexdigest()
                  for name in ('coverage.json', 'receipt.json')}
@@ -188,11 +202,159 @@ class Pictures(unittest.TestCase):
                 self.assertEqual(report['before']['problem'], 'Installed build differs from the private baseline.')
                 self.assertEqual(report['after']['result'], 'passed')
 
+    def saved_copy(self, reverse=False):
+        # #3818 had a cropped 'after' before the check for automatic dismissal.
+        prefix = ('before', 'before', 'shown-2', 'folder', 'shown-4', 'after', 'shown-6', 'shown-7')
+        failed, passed = prefix + ('after',), prefix + ('shown-8', 'after')
+        self.labels['commit'], self.labels['worktree'] = (passed, failed) if reverse else (failed, passed)
+        self.baseline_result, self.result = ('passed', 'failed') if reverse else ('failed', 'passed')
+        step = hashlib.sha256(json.dumps([['history.saved-copy-strip'], 'left alone, the strip goes away by itself']).encode()).hexdigest()
+        missed = [dict(step=step, result='missed', path=None)]
+        shown = [dict(step=step, result='shown', path=f'frames/{RECIPE}/08-shown-8.png')]
+        self.steps['commit'], self.steps['worktree'] = (shown, missed) if reverse else (missed, shown)
+
+    def test_failure_selects_last_after_on_each_side_in_either_direction(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.saved_copy(reverse)
+                root, report = self.compare(1)
+                names = ['08-after.png', '09-after.png']
+                if reverse:
+                    names.reverse()
+                self.assertEqual(report['frame'], dict(zip(compare.SIDES, names)))
+                for side, name in zip(compare.SIDES, names):
+                    record = report[side]
+                    self.assertEqual(Path(record['original']).name, name)
+                    self.assertEqual(record['appearance'], dict(theme='dark', source='ui.viewState'))
+                    self.assertEqual((root / record['picture']).read_bytes(), (root / record['original']).read_bytes())
+                    self.assertEqual(record['reported'], record['result'])
+
+    def test_pass_continued_after_the_failed_step(self):
+        self.saved_copy()
+        self.steps['worktree'].append(dict(step='b' * 64, result='shown', path=None))
+        _, report = self.compare(1)
+        self.assertEqual(report['frame'], dict(before='08-after.png', after='08-shown-8.png'))
+        self.steps['worktree'][1]['step'] = self.steps['worktree'][0]['step']
+        root, report = self.compare(1)
+        self.assertNotIn('frame', report)
+        self.assertFalse((root / 'before.png').exists())
+
+    def test_early_failure_without_a_missed_observation_is_not_the_last_step(self):
+        self.saved_copy()
+        self.steps['commit'] = []
+        for mode in ('before-first', 'between-steps', 'no-observations'):
+            with self.subTest(mode=mode):
+                if mode == 'between-steps':
+                    self.steps['commit'] = [dict(step='f' * 64, result='shown', path=None)]
+                if mode == 'no-observations':
+                    self.steps = {'commit': [], 'worktree': []}
+                root, report = self.compare(1)
+                self.assertNotIn('frame', report)
+                self.assertFalse((root / 'before.png').exists())
+
+    def test_no_final_frame_cannot_pair_a_previous_picture_with_a_later_observation(self):
+        self.saved_copy()
+        self.steps['worktree'].append(dict(step='b' * 64, result='shown', path=None))
+        self.labels['commit'] = self.labels['commit'][:-1]
+        root, report = self.compare(1)
+        self.assertNotIn('frame', report)
+        self.assertFalse((root / 'after.png').exists())
+
+    def test_prefer_both_assertion_pictures_to_later_teardown(self):
+        self.saved_copy()
+        self.steps['commit'][0]['path'] = f'frames/{RECIPE}/07-shown-7.png'
+        _, report = self.compare(1)
+        self.assertEqual(report['frame'], dict(before='07-shown-7.png', after='08-shown-8.png'))
+
+    def test_matching_filename_cannot_override_different_assertions(self):
+        self.baseline_result = 'failed'
+        for name in ('01-folder.png', '02-after.png'):
+            with self.subTest(name=name):
+                path = f'frames/{RECIPE}/{name}' if name == '01-folder.png' else None
+                self.steps['commit'] = [dict(step='a' * 64, result='missed', path=path)]
+                self.steps['worktree'] = [dict(step='b' * 64, result='shown', path=path)]
+                root, report = self.compare(1, '--frame', name)
+                self.assertIn('different audited assertions', report['problem'])
+                self.assertNotIn('frame', report)
+                for side in compare.SIDES:
+                    self.assertFalse((root / (side + '.png')).exists())
+                self.steps['worktree'][0]['step'] = 'a' * 64
+                _, report = self.compare(1, '--frame', name)
+                self.assertEqual(report['frame'], name)
+
     def test_explicit_frame_does_not_hide_failure(self):
         self.result = 'failed'
-        root, report = self.compare(1, '--frame', '02-after.png')
+        root, report = self.compare(1, '--frame', '01-folder.png')
         self.assertEqual(report['after']['result'], 'failed')
-        self.assertEqual((root / 'after.png').read_bytes(), PNG + b'worktreeafter')
+        self.assertEqual((root / 'after.png').read_bytes(), PNG + b'worktreefolder')
+
+    def test_failed_step_does_not_fall_back_to_an_earlier_shared_picture(self):
+        self.saved_copy()
+        for wrong in ('interaction', 'window', 'mask'):
+            def change(out):
+                path = out / 'receipt.json'
+                receipt = json.loads(path.read_text())
+                entry = receipt['interactions'][0]
+                if wrong == 'interaction':
+                    entry['interaction'] = 'other'
+                elif wrong == 'window':
+                    entry['frames'][-1]['window'] = 'other'
+                else:
+                    path = out / 'frame-masks.json'
+                    receipt = json.loads(path.read_text())
+                    receipt['frames'][entry['frames'][-1]['path']]['visible_pixels'] = False
+                write(path, receipt)
+
+            with self.subTest(wrong=wrong):
+                self.change = change
+                root, report = self.compare(1)
+                self.assertNotIn('frame', report)
+                self.assertFalse((root / 'before.png').exists())
+                self.assertFalse((root / 'after.png').exists())
+
+    def test_missing_or_changed_theme_blocks_both_pictures_even_with_override(self):
+        self.saved_copy()
+        for wrong in ('missing', 'light', 'unverified', 'changed', 'digest'):
+            def change(out):
+                path = out / 'receipt.json'
+                receipt = json.loads(path.read_text())
+                env = receipt['environment']
+                proof = env['comparison']
+                if wrong == 'missing':
+                    del env['comparison']
+                elif wrong == 'light':
+                    proof['theme'] = 'light'
+                elif wrong == 'unverified':
+                    proof['frames'].clear()
+                elif wrong == 'digest':
+                    proof['frames'][3]['sha256'] = '0' * 64
+                else:
+                    proof['frames'][3]['theme'] = 'light'
+                write(path, receipt)
+
+            with self.subTest(wrong=wrong):
+                self.change = change
+                root, report = self.compare(2, '--frame', '03-folder.png')
+                self.assertEqual(report['before']['result'], 'failed')
+                self.assertEqual(report['after']['result'], 'error')
+                self.assertNotIn('frame', report)
+                self.assertFalse((root / 'before.png').exists())
+                self.assertFalse((root / 'after.png').exists())
+
+    def test_default_cannot_pair_a_running_window_with_settings_alone(self):
+        self.saved_copy()
+
+        def stopped(out):
+            path = out / 'receipt.json'
+            receipt = json.loads(path.read_text())
+            receipt['environment']['comparison']['frames'][-1]['source'] = 'settings'
+            write(path, receipt)
+
+        self.change = stopped
+        root, report = self.compare(2)
+        self.assertTrue(report['integrity_error'])
+        self.assertFalse((root / 'before.png').exists())
+        self.assertFalse((root / 'after.png').exists())
 
     def test_no_fallback_to_bookends_or_previous_run(self):
         self.compare(0)
@@ -250,7 +412,7 @@ class Pictures(unittest.TestCase):
 
     def test_integrity_errors_take_priority_over_a_failed_check(self):
         self.result = 'failed'
-        self.change = lambda out: (out / 'frames' / RECIPE / '01-folder.png').write_bytes(PNG + b'changed')
+        self.change = lambda out: (out / 'frames' / RECIPE / '02-after.png').write_bytes(PNG + b'changed')
         _, report = self.compare(2)
         self.assertEqual(report['after']['reported'], 'failed')
         self.assertEqual(report['after']['result'], 'error')
