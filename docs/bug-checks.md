@@ -44,7 +44,20 @@ cd "$APP"
 "$LAB/lab" verify sanitizers --target test_scroll_tracker --test scroll_tracker_contract_kwin
 ```
 
-Omit both selectors for a complete dev preset or the default sanitizer contract preset. Use the following command for the four Python groups, release, lab, Proton and evidence. It attempts each group even if another fails. These groups do not include every standalone desktop recipe test.
+Omit both selectors for a complete dev preset or the default sanitizer contract preset.
+
+To exercise process communication under CPU load, use the same private dev build. From the app checkout, run one of these commands.
+
+```sh
+"$LAB/lab" verify stress                                  # Current files
+"$LAB/lab" verify stress --commit "$(git rev-parse origin/nightly)"  # Last fetched nightly
+```
+
+The stress check selects nine existing CTest cases for capture, session and UI communication, local sockets, settings reload, history and storage. Six load workers share the pod’s six CPUs with CTest during the test phase. Each case runs up to ten times and stops on its first failure. A missing, duplicate or skipped case fails the job. The check uses the app’s stock capture fixture and covers no live account or physical desktop.
+
+The [weekly job](../terraform/cluster/weekly-stress.tf) starts suspended. It fetches the current nightly at each start and passes that exact commit to the same command. Its slot is Wednesday at 03:00 UTC. Running the command manually leaves the schedule unchanged.
+
+Use the following command for the four Python groups, release, lab, Proton and evidence. It attempts each group even if another fails. These groups do not include every standalone desktop recipe test.
 
 ```sh
 "$LAB/lab" verify contracts
