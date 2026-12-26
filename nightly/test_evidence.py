@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import evidence
 import private
 import report
+import screenshots
 
 
 class Evidence(unittest.TestCase):
@@ -72,6 +73,34 @@ class Evidence(unittest.TestCase):
             evidence.scheduled(*args)
             self.assertFalse(pending.exists())
         run.assert_called_once()
+
+    def test_screenshots_and_record_resume_together(self):
+        import base64
+        import hashlib
+        import io
+        from PIL import Image
+        stream = io.BytesIO()
+        Image.new('RGB', (40, 20), 'green').save(stream, 'WEBP')
+        data = stream.getvalue()
+        shots = [dict(desktop='mint', flow='copy_text', data=base64.b64encode(data).decode(),
+                      sha256=hashlib.sha256(data).hexdigest())]
+        cells = self.result['desktops'][0]['cells']
+        cells['copy_text'] = cells.pop('region')
+        run = Mock(return_value=self.result)
+        args = self.root, self.version, self.rows, ['copy_text'], {'copy_text': 'Copy text'}, run
+        with patch.object(screenshots, 'sample', return_value=shots) as sample, patch.object(evidence, 'read', return_value=None), \
+                patch.object(evidence, 'add', side_effect=[OSError, 'verified']) as add, patch.object(report, 'publish'):
+            with self.assertRaises(OSError):
+                evidence.scheduled(*args)
+            with patch.object(evidence, 'read', return_value='done'), patch.object(evidence, 'canary'):
+                evidence.scheduled(*args)
+            first, second = add.call_args_list
+            self.assertEqual(first, second)
+            self.assertIn('(mint-copy_text.webp)', first.args[1])
+            self.assertEqual(first.args[2], {'mint-copy_text.webp': data})
+            self.assertFalse((self.root / 'pending.json').exists())
+            sample.assert_called_once()
+            run.assert_called_once()
 
     def test_keep_only_failed_attempt(self):
         work = self.root / 'work'
