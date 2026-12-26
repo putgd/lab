@@ -9,17 +9,124 @@ fi
 case "$VERIFY" in
   contracts)
     echo "== Preparing Python contract dependencies"
-    bash tools/ci/install-packages.sh --no-install-recommends dwz psmisc python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr zstd
+    failed=0
+    unset PUTGD_MAP_HARNESS PYTHONPATH
+    export GIT_NO_LAZY_FETCH=1 PYTHONDONTWRITEBYTECODE=1
+    umask 022
+    packages=(dwz psmisc python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr zstd)
+    runner=tools/ci/contracts.py
+    stage=tools/ci/harness_tree.py
+    helper=tools/lab/surface_map/harness.py
+    # Registry-only releases have the old helper but no staged contracts.
+    pinned=false
+    if [[ -f $stage || -f tools/maintenance/harness.py ]] || grep -q -- '--harness' "$runner"; then
+      pinned=true
+      if [[ -f tools/maintenance/harness.py ]]; then helper=tools/maintenance/harness.py; fi
+      packages+=(curl ffmpeg fontconfig fonts-liberation gnu-coreutils nodejs python3-gi qemu-utils)
+    fi
+    bash tools/ci/install-packages.sh --no-install-recommends "${packages[@]}" || failed=1
+    if $pinned; then
+      # Ubuntu's chromium-browser starts a snap, which needs a login session.
+      tmp=$(mktemp -d /tmp/pg.XXXXXX)
+      if ! curl -fsSL --proto '=https' --retry 3 --max-time 120 -o "$tmp/chrome.deb" \
+          https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb ||
+         ! DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "$tmp/chrome.deb"; then
+        echo "== Failed to install Chrome for surface contracts"
+        failed=1
+      fi
+      chown putgd-ci:putgd-ci "$tmp"
+      pin=$tmp/test-harness
+    fi
     # Permission contracts must run without root’s write override.
     chown -R putgd-ci:putgd-ci "$PWD"
-    failed=0
-    for group in release lab proton evidence; do
+    run=(runuser -u putgd-ci --)
+    check() {
+      local group=$1
+      shift
       echo "== Running $group contracts"
-      if ! runuser -u putgd-ci -- python3 tools/ci/contracts.py "$group"; then
+      if ! "${run[@]}" "$@"; then
         echo "== Failed $group contracts"
         failed=1
       fi
-    done
+    }
+    check release python3 "$runner" release
+    if ! $pinned; then
+      check lab python3 "$runner" lab
+    elif [[ ! -f $stage || ! -f $helper ]] || ! "${run[@]}" python3 -I -B -S "$helper" "$pin"; then
+      echo "== Cannot stage lab and surface contracts with this source's harness pin"
+      failed=1
+    else
+      check lab python3 -B "$runner" lab --harness "$pin"
+      # The recorder fixture copies sleep as putgd-record. Ubuntu's multicall
+      # executable rejects that name. Use the standalone GNU binary here only.
+      "${run[@]}" ln -s "$(command -v gnusleep)" "$tmp/sleep" || failed=1
+      check surface env CI=true PATH="$tmp:$PATH" python3 -B "$runner" surface --harness "$pin"
+      check provenance env PUTGD_MAP_HARNESS="$pin" python3 -B -m pytest -v -p no:cacheprovider \
+        tests/desktop/test_surface_harness.py \
+        tests/desktop/test_surface_live_evidence.py::GatePinProvenance \
+        tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
+        --junitxml=build/contracts/desktop-provenance.xml
+      check desktop env CI=true python3 -B - "$pin" <<'PYTHON'
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from xml.etree import ElementTree
+from tools.ci import contracts, harness_tree
+
+# Both unittest and pytest can exit zero on skips. Match their summary lines,
+# including pytest counts such as "11 passed, 1 subtests skipped".
+skip_summary = re.compile(
+    r'^(?:OK \(skipped=\d+|'
+    r'(?:=+ )?(?:\d+ \w+(?: \w+)*, )*\d+ (?:subtests? )?skipped\b)'
+)
+
+# The staged groups use the pin's copies except for the desktop map tests.
+# Keep exercising new or edited suites on the app too, with its offline driver.
+pin = Path(sys.argv[1])
+harness_tree.harness.verify(pin)
+failed = False
+for suite in sorted(Path('tests/desktop').glob('test_*.py')):
+    if suite.name == 'test_surface_harness.py' or str(suite) in harness_tree.MAP_TESTS:
+        continue
+    if (pin / suite).is_file() and suite.read_bytes() == (pin / suite).read_bytes():
+        continue
+    print('== Running desktop copy of', suite, flush=True)
+    # unittest writes its summary to stderr. Keep streaming both channels.
+    with subprocess.Popen(contracts.suite_command(str(suite)), stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors='replace') as process:
+        for line in process.stdout:
+            print(line, end='', flush=True)
+            if skip_summary.match(line):
+                print('Skipped desktop contracts in', suite, flush=True)
+                failed = True
+    if process.returncode:
+        failed = True
+
+# A successful maintenance-only lab report must never stand in for the pin.
+report = json.loads(Path('build/contracts/lab-contracts.json').read_text())
+ran = {row['command'][-1] for row in report['suites']}
+expected = {s for s in contracts.suites('lab', pin) if s.startswith('tests/desktop/')}
+if not expected or expected - ran:
+    print('Missing pinned lab contracts:', sorted(expected - ran))
+    failed = True
+# The lab JSON has suite exit codes only.
+with Path('build/contracts/lab-contracts.log').open() as log:
+    for line in log:
+        if skip_summary.match(line):
+            print('Skipped lab contracts:', line.rstrip())
+            failed = True
+for name in ('surface-tests', 'desktop-provenance'):
+    cases = ElementTree.parse(f'build/contracts/{name}.xml').findall('.//testcase')
+    if not cases or any(case.find('skipped') is not None for case in cases):
+        print('Empty or skipped contracts in', name)
+        failed = True
+sys.exit(failed)
+PYTHON
+    fi
+    check proton python3 "$runner" proton
+    check evidence python3 "$runner" evidence
     exit "$failed" ;;
   unit) preset=dev; scale=3 ;;
   sanitizers) preset=clang-asan; scale=5 ;;
