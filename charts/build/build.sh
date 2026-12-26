@@ -9,7 +9,7 @@ step() { echo "== $*"; }
 
 src=/work/src # always the same path: compilers and CMake write it into what they make
 last=/cache/$PACKAGE/last
-export CCACHE_DIR=/cache/ccache CCACHE_BASEDIR=$src CCACHE_MAXSIZE=20G DOCKER_CONFIG=/login
+export CCACHE_DIR=/cache/ccache CCACHE_BASEDIR=$src CCACHE_MAXSIZE=20G
 export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
 git config --global --add safe.directory '*'
 git config --global gc.autoDetach false
@@ -96,6 +96,32 @@ python3 tools/releases/native.py --build build/release --format "$FORMAT" --outp
   --proton-manifest build/dependencies/proton-runtime/manifest.json --require-proton "${extra_native[@]}" \
   --package-target "$PACKAGE"
 
+if [[ $PRIVATE == true ]]; then
+  # Same checkout and build identity. Only the renderer needs the extra test targets.
+  step "Rendering the private UI catalog"
+  # Test configuration looks for Xvfb even though the catalog runs offscreen.
+  if [[ $FORMAT == RPM ]]; then
+    bash tools/ci/install-packages.sh xorg-x11-server-Xvfb
+  else
+    bash tools/ci/install-packages.sh xvfb
+  fi
+  cmake -S . -B build/release -DBUILD_TESTING=ON -DCMAKE_CXX_FLAGS_RELEASE="-O0 -DNDEBUG"
+  cmake --build --preset release --target putgd-ui-catalog --parallel "$(nproc)"
+  QT_QPA_PLATFORM=offscreen PUTGD_CATALOG_THEME=dark build/release/putgd-ui-catalog /work/catalog
+  python3 -c 'from pathlib import Path
+from tools.ci.check_catalog_render import render_problem
+problem = render_problem(Path("/work/catalog"))
+if problem:
+    raise SystemExit(problem)'
+  mkdir /work/putgd
+  (cd build/release-packages && cp SHA256SUMS build-info.json ./*."${FORMAT,,}" /work/putgd/)
+  tar -C /work -cf /work/private.tar putgd catalog
+  step "Private build ready"
+  sleep 600 # the controller deletes this job after taking the archive
+  exit 1
+fi
+
+export DOCKER_CONFIG=/login
 step "Storing the package"
 cd build/release-packages
 tar -cf /work/package.tar --owner=0 --group=0 ./*."${FORMAT,,}"

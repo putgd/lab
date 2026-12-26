@@ -30,7 +30,7 @@ spec:
           image: {{ required "image" .Values.image }}
           command: [bash, /lab/build.sh]
           env:
-            {{- range $name := list "package" "format" "options" "image" "commit" "base" "tag" "repository" "registry" }}
+            {{- range $name := list "private" "package" "format" "options" "image" "commit" "base" "tag" "repository" "registry" }}
             - { name: {{ upper $name }}, value: {{ get $.Values $name | quote }} }
             {{- end }}
           resources: # a build may use every idle core. A full machine shares its cores by these requests, so desktops (1) come first.
@@ -40,11 +40,17 @@ spec:
             - { name: script, mountPath: /lab }
             - { name: work, mountPath: /work }
             - { name: cache, mountPath: /cache }
+            {{- if not .Values.private }}
             - { name: crane, mountPath: /crane }
             - { name: login, mountPath: /login }
+            {{- end }}
       volumes:
         - { name: script, configMap: { name: {{ .Release.Name }} } }
         - { name: work, emptyDir: {} }
+        {{- if .Values.private }}
+        - { name: cache, emptyDir: {} }
+        {{- else }}
         - { name: cache, hostPath: { path: /var/lib/lab/build-cache, type: DirectoryOrCreate } }
         - { name: crane, image: { reference: {{ .Values.crane }} } }
         - { name: login, secret: { secretName: package-push, items: [{ key: .dockerconfigjson, path: config.json }] } }
+        {{- end }}
