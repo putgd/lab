@@ -144,8 +144,6 @@ class Source:
     def private_input(self):
         """One standalone pack per selection, shared by all its private builds."""
         options = dict(cwd=self.root, env=self.env | {'GIT_NO_LAZY_FETCH': '1'})
-        if git('rev-parse', '--is-shallow-repository', **options) != 'false':
-            raise Failed('Private builds need the full commit count. Choose a checkout with complete history.')
         # The selected head (plus a possible working-folder commit) is explicit.
         # Never send messages from earlier unpublished commits. A PR was fetched
         # directly from the public repository, including its parents.
@@ -160,6 +158,10 @@ class Source:
         # -s --format=%ct reads the immediate parent trees. No historical
         # blobs, tags, other tips or checkout configuration belong in this pack.
         commits = run('git', 'rev-list', f'--max-count={SOURCE_OBJECTS + 1}', self.commit, **options).splitlines()
+        # Worktrees can share unrelated shallow refs. Only boundaries on the selected history affect its count.
+        shallow = pathlib.Path(git('rev-parse', '--path-format=absolute', '--git-path', 'shallow', **options))
+        if shallow.exists() and set(commits).intersection(shallow.read_bytes().splitlines()):
+            raise Failed('Private builds need the full commit count. Choose a checkout with complete history.')
         objects = set(commits)
         objects.update(run('git', 'rev-list', '--objects', '--no-object-names', self.tree, **options).splitlines())
         parents = git('rev-parse', self.commit + '^@', **options).splitlines()

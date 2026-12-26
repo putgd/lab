@@ -208,6 +208,14 @@ class Private(unittest.TestCase):
         with self.assertRaisesRegex(lab.Failed, 'credentials.txt'):
             _ = lab.Source(self.work, self.desktop).private_input
 
+    def test_a_shallow_unrelated_ref_does_not_truncate_the_selected_history(self):
+        other = self.git('commit-tree', 'HEAD^{tree}', '-m', 'unrelated history')
+        self.git('update-ref', 'refs/remotes/origin/unrelated', other)
+        (self.desktop / '.git/shallow').write_text(other + '\n')
+        snap = lab.Source(self.work, self.desktop, self.head)
+        self.assertEqual(snap.private_input[0], int(self.git('rev-list', '--count', self.head)))
+        self.checkout(snap)
+
     def test_pack_limits_only_apply_to_private_jobs(self):
         (self.desktop / 'added').touch()
         snap = lab.Source(self.work, self.desktop)
