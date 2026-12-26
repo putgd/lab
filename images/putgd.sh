@@ -24,7 +24,7 @@ fi
 push_folder() {
   if command -v crane >/dev/null; then # in the nightly, which has no way to a worker
     tar -czf "$1/layer.tar.gz" -C "$1/package" .
-    crane append --insecure -f "$1/layer.tar.gz" -t "192.168.68.72:30500/$2"
+    crane append --oci-empty-base --insecure -f "$1/layer.tar.gz" -t "192.168.68.72:30500/$2"
   else
     printf 'FROM scratch\nCOPY package/ /\n' > "$1/Containerfile"
     tar -c -C "$1" Containerfile package | build_and_push "$2"
