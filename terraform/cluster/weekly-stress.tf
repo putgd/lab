@@ -38,6 +38,7 @@ resource "kubernetes_cron_job_v1" "weekly_stress" {
                 git clone -q --depth 1 --branch main https://github.com/putgd/lab.git lab
                 git clone -q --single-branch --branch nightly --no-tags --filter=blob:none https://github.com/putgd/put.gd-desktop.git app
                 cd app
+                export LAB_WEEKLY_STRESS=1
                 exec python3 -I -B ../lab/lab verify stress --commit "$(git rev-parse refs/remotes/origin/nightly)"
               SCRIPT
               ]
