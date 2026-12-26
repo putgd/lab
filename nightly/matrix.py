@@ -27,6 +27,22 @@ MINUTES = 60
 BUDGET = {'nightly': 270, 'weekly': 570}
 LOCK = 'e2e-matrix-controller'
 
+# These checks change session state or reserve input. Each needs a fresh
+# checks pod, outside the rotating pool. Enabling a tier requires a reviewed
+# change here mapping it to (full harness commit, tuple of exact names).
+# Never take this selection from a worker, a replay argument or the environment.
+DEDICATED_SCHEDULE = {}
+DEBIAN = ('debian', 'debian-kde-wayland', 'debian13')
+MINT = ('mint', 'mint-cinnamon-x11', 'ubuntu24.04')
+DEDICATED = {
+    'monitors.display_changed': (DEBIAN, ('two-monitors',), 'event.display-changed'),
+    'monitors.drag_across': (DEBIAN, ('two-monitors',), 'region.multi-display'),
+    'monitors.tab_between': (DEBIAN, ('two-monitors',), 'region.key-tab'),
+    'events.panel_theme_changed': (MINT, (), 'event.panel-theme-changed'),
+    'editor.mouse_pan': (MINT, ('image',), 'editor.mouse-pan'),
+    'editor.tool_line': (MINT, ('image',), 'editor.tool-line'),
+}
+
 # Hints only. The suite's reason, the auditor's assertion and the lab's log
 # tail can all contain desktop text. Never return a match or an input field.
 REASONS = (
@@ -150,6 +166,38 @@ def batches(config, args, plan):
     return [(desktop, package, names[i:i+BATCH])
             for i in range(0, max(len(names) for _, _, names in rows), BATCH)
             for desktop, package, names in rows if i < len(names)]
+
+
+def dedicated_batches(config, args, source, rows):
+    if not args.scheduled or args.tier not in DEDICATED_SCHEDULE:
+        return []
+
+    import map_publish
+    from tools.lab.surface_driver import run
+
+    revision, names = DEDICATED_SCHEDULE[args.tier]
+    if (args.tier not in BUDGET or args.desktop is not None or args.recipe
+            or not re.fullmatch('[0-9a-f]{40}', revision)
+            or revision != source.commit or revision != map_publish.reviewed()):
+        raise ValueError('Expected the reviewed scheduled harness for dedicated checks')
+    rotating = {name for _, _, batch in rows for name in batch}
+    if (not names or len(set(names)) != len(names) or set(names) - DEDICATED.keys()
+            or rotating.intersection(DEDICATED)):
+        raise ValueError('Expected distinct dedicated checks outside the rotation')
+
+    targets = {(desktop, package) for desktop, package, _ in rows}
+    extra = []
+    for name in names:
+        (desktop, profile, package), needs, action = DEDICATED[name]
+        if ((desktop, package) not in targets or config['desktops'][desktop]['checks'] != profile
+                or config['packages'][package]['format'] != 'DEB'):
+            raise ValueError('Unexpected desktop or package for dedicated checks')
+        recipe, = run.discover(name)
+        if (recipe.name != name or recipe.destinations != ('local',) or recipe.needs != needs
+                or recipe.interactions != (action,) or recipe.checks):
+            raise ValueError('Unexpected dedicated recipe declaration')
+        extra.append((desktop, package, [name]))
+    return extra
 
 
 def sync(lab, version, rows):
@@ -291,6 +339,7 @@ def run(lab, putgd, args, root, deadline):
     source = lab.Harness()
     version = args.tag[1:]
     rows = batches(lab.CONFIG, args, suite_plan.plan)
+    rows.extend(dedicated_batches(lab.CONFIG, args, source, rows))
     report = dict(tag=args.tag, tier=args.tier, seed=args.seed, harness=source.commit, stage='sync')
     save(root, report)
     sync(lab, version, rows)
