@@ -1,5 +1,5 @@
 wall_version    = "5742fbfccc78"
-nightly_version = "fccd60a23be0"
+nightly_version = "460ca1c481d0"
 
 # Desktops that always run. None: a test starts its own and it goes when the test ends.
 desktops = {}
