@@ -29,11 +29,14 @@ case "$VERIFY" in
       # test_surface_release_checks needs headless Chrome. Ubuntu's Chromium is a snap.
       # Select only Google's active primary key and its signing subkeys from the
       # downloaded bundle (https://www.google.com/linuxrepositories/).
-      apt_root=${PUTGD_APT_ROOT:-/etc/apt}
-      key=$apt_root/keyrings/putgd-chrome.asc
+      # The CI image's /etc/apt is mode 0700. The _apt verifier needs to
+      # traverse the public key's path, just as it does for Ubuntu's keyring.
+      root=${PUTGD_VERIFY_ROOT:-}
+      apt_root=$root/etc/apt
+      key=$root/usr/share/keyrings/putgd-chrome.asc
       source_file=$apt_root/sources.list.d/putgd-chrome.sources
       install_chrome() {
-        mkdir -p "$apt_root/keyrings" || return 1
+        mkdir -p "$root/usr/share/keyrings" || return 1
         curl -fsSL --proto '=https' --retry 3 --max-time 30 --retry-max-time 90 -o "$key" \
           https://dl.google.com/linux/linux_signing_key.pub || return 1
         cat > "$source_file" <<EOF || return 1

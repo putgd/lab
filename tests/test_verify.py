@@ -77,8 +77,8 @@ class VerifyContracts(unittest.TestCase):
         self.command('chown', 'exit 0')
         self.command('gnusleep', 'exit 1')
         self.command('mktemp', 'echo "$PWD/tmp"')
-        self.apt = self.root / 'apt'
-        (self.apt / 'sources.list.d').mkdir(parents=True)
+        self.system = self.root / 'system'
+        (self.system / 'etc/apt/sources.list.d').mkdir(parents=True)
         self.command('curl', """
 echo "download $*"
 while [[ $# -gt 0 && $1 != -o ]]; do shift; done
@@ -95,9 +95,10 @@ exec "$@"
 echo "packages $*"
 if [[ $2 == google-chrome-stable ]]; then
     echo "bounds $PUTGD_PKG_ATTEMPTS $PUTGD_PKG_BACKOFF $PUTGD_PKG_TIMEOUT $PUTGD_PKG_STALL"
-    [[ -s $PUTGD_APT_ROOT/keyrings/putgd-chrome.asc ]] || exit 1
-    cat "$PUTGD_APT_ROOT/sources.list.d/putgd-chrome.sources" || exit 1
-    echo added > "$PUTGD_APT_ROOT/sources.list.d/google-chrome.list"
+    [[ -s $PUTGD_VERIFY_ROOT/usr/share/keyrings/putgd-chrome.asc ]] || exit 1
+    sources=$PUTGD_VERIFY_ROOT/etc/apt/sources.list.d
+    cat "$sources/putgd-chrome.sources" || exit 1
+    echo added > "$sources/google-chrome.list"
     [[ $FAIL != chrome-install ]]
 fi
 """)
@@ -155,7 +156,7 @@ sys.exit(os.environ['FAIL'] == '{name}')
     def verify(self, expected, fail='', status=0, desktop_output=''):
         result = subprocess.run(['bash', VERIFY], cwd=self.root, text=True, capture_output=True,
                                 env=dict(PATH=str(self.bin), TARGET='', TEST_NAME='', VERIFY='contracts',
-                                         PUTGD_APT_ROOT=str(self.apt), PUTGD_MAP_HARNESS='stale',
+                                         PUTGD_VERIFY_ROOT=str(self.system), PUTGD_MAP_HARNESS='stale',
                                          FAIL=fail, DESKTOP_OUTPUT=desktop_output))
         log = result.stdout + result.stderr
         self.assertEqual(result.returncode, status, log)
@@ -181,9 +182,9 @@ sys.exit(os.environ['FAIL'] == '{name}')
         self.assertIn('packages --no-install-recommends google-chrome-stable', log)
         self.assertIn('bounds 3 5 180 90', log)
         self.assertIn('URIs: https://dl.google.com/linux/chrome/deb/', log)
-        self.assertIn(f'Signed-By: {self.apt}/keyrings/putgd-chrome.asc '
+        self.assertIn(f'Signed-By: {self.system}/usr/share/keyrings/putgd-chrome.asc '
                       'EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796\n', log)
-        self.assertFalse(any(p.is_file() for p in self.apt.rglob('*')))
+        self.assertFalse(any(p.is_file() for p in self.system.rglob('*')))
         self.assertIn('ffmpeg', log)
 
     def test_chrome_failures_remove_sources_and_never_fall_back_to_a_direct_install(self):
@@ -195,7 +196,7 @@ sys.exit(os.environ['FAIL'] == '{name}')
                 self.assertEqual('packages --no-install-recommends google-chrome-stable' in log,
                                  failure == 'chrome-install')
                 self.assertNotIn('.deb', log)
-                self.assertFalse(any(p.is_file() for p in self.apt.rglob('*')))
+                self.assertFalse(any(p.is_file() for p in self.system.rglob('*')))
                 shutil.rmtree(self.root / 'tmp')
 
     def test_relocated_pin_wins_and_its_failure_never_retries_the_old_helper(self):
