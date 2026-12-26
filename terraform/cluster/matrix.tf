@@ -31,7 +31,7 @@ resource "kubernetes_cron_job_v1" "matrix" {
   spec {
     schedule                      = each.value.schedule
     timezone                      = "Etc/UTC"
-    suspend                       = true # Verify the harness pin and a private trial before enabling.
+    suspend                       = false
     concurrency_policy            = "Forbid"
     starting_deadline_seconds     = 600
     successful_jobs_history_limit = 2
