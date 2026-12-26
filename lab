@@ -602,6 +602,22 @@ def check_gpu_receipt(runs, gpu, where):
     if receipt != dict(requested=gpu, vendor=gpu, vendorId=GPU_IDS[gpu],
                        renderNode='/dev/dri/renderD128', pod=where):
         raise Failed(f'Expected {gpu} on {where} in {path}.')
+    return path.parent
+
+
+def expects_recording(name):
+    """Require frames for captures, even if the harness missed every live observation."""
+    # Preparing a picker, moving the idle bar and setting a hotkey do not encode video.
+    if name.startswith('selectors.bar_'):
+        return name != 'selectors.bar_drag'
+    return name.startswith(('recording', 'review.')) or name in {
+        'outcomes.recording_upload', 'outcomes.window_recording', 'events.recording_budget_stop',
+        'selectors.recording_drag', 'selectors.recording_bounds', 'area_to_bar.area_to_bar',
+        'hyprland.record_region', 'hyprland.record_window', 'monitors.bar_other_monitor',
+        'monitors.before_login', 'monitors.after_login', 'settings_effects.archive_root',
+        'tray.recording_icon', 'tray.recording_stopped', 'tray.shortcut_record', 'tray_rows.recording_status',
+        'dialogs.review_save_copy_fallback', 'upload_estimate.upload_estimate', 'upload_limit.upload_limit',
+    }
 
 
 def check_graphics(folder, gpu, profile, results):
@@ -623,7 +639,7 @@ def check_graphics(folder, gpu, profile, results):
                 or renderer.get('protocol') != profile.split('-')[-1]):
             raise Failed(f'{name}: hardware rendering with {gpu} was not demonstrated.')
         recordings = graphics.get('recordings')
-        if not isinstance(recordings, list) or (name.startswith('recording') and not recordings):
+        if not isinstance(recordings, list) or (not recordings and expects_recording(name)):
             raise Failed(f'{name}: missing recording evidence.')
         for clip in recordings:
             if (not isinstance(clip, dict) or type(clip.get('framesEncoded')) is not int
@@ -842,15 +858,16 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     else:
         passed = follow(name, folder / 'log.txt', step)
         remove(name)
+        # A private suite can send an empty RESULTS line before it has a run to attest.
+        if gpu is not None and (passed or results):
+            if not results:
+                raise Failed(f'Missing GPU check results from {desktop}.')
+            run_folder = check_gpu_receipt(folder / 'runs', gpu, where)
+            check_graphics(run_folder, gpu, settings['profile'], results)
+        if passed:
+            check_private_receipt(folder, settings, results)
     if not passed and all(r['result'] == 'passed' for r in results):   # it ended before its last check, or could not start
         results.append({'recipe': recipes, 'result': 'couldnt-run', 'seconds': 0, 'reason': tail(folder / 'log.txt', 5)})
-    if archive is not None and gpu is not None and (received or passed):
-        if not received or not results:
-            raise Failed(f'Missing GPU check results from {desktop}.')
-        check_gpu_receipt(folder / 'runs', gpu, where)
-        check_graphics(next((folder / 'runs').glob('*/run.json')).parent, gpu, settings['profile'], results)
-    if archive is not None and passed:
-        check_private_receipt(folder, settings, results)
     say(desktop, f'{sum(r["result"] == "passed" for r in results)} of {len(results)} passed, all of it is in {folder}')
     for result in results:
         result['folder'] = str(folder)
@@ -897,6 +914,8 @@ def main():
                                                      for field in (arguments.target, arguments.test)):
             parser.error('supply both a CMake target and an exact CTest name for unit or sanitizers')
     if arguments.command == 'checks':
+        if arguments.red and arguments.gpu is not None:
+            parser.error('--red and --gpu cannot be used together')
         if arguments.gpu is not None:
             gpu_nodes(arguments.gpu, arguments.node)
         if arguments.source and arguments.red:

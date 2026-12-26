@@ -1,6 +1,7 @@
 """Offline contracts for lab checks --gpu."""
 from importlib.machinery import SourceFileLoader
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,15 @@ gpu = load('gpu', 'charts/desktop/gpu.py')
 
 
 class Selection(unittest.TestCase):
+    def test_red_gpu_conflict_before_harness_or_build(self):
+        argv = ['lab', 'checks', '--red', '--gpu', 'amd', '26.1225.1', 'review.*']
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'stderr', io.StringIO()) as error, \
+                patch.object(lab, 'Harness') as harness, self.assertRaises(SystemExit) as exit_code:
+            lab.main()
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertIn('--red and --gpu', error.getvalue())
+        harness.assert_not_called()
+
     def test_cli_both_build_types_and_default(self):
         for source, vendor in [(False, None), (False, 'intel'), (True, 'amd')]:
             argv = ['lab', 'checks', *(['--source', '.'] if source else ['26.1225.1']), 'one', '--desktop', 'ubuntu']
@@ -156,13 +166,43 @@ class Receipt(unittest.TestCase):
             with self.assertRaisesRegex(lab.Failed, 'Expected one GPU'):
                 check()
 
+    def test_private_failure_before_first_result_keeps_the_log_tail(self):
+        source = SimpleNamespace(commit='a' * 40, bundle=b'')
+        archive = self.root / 'package.tar'
+        archive.touch()
+        rows = []
+
+        def logs(name, path, step):
+            path.write_text('suite: could not load catalog\n')
+            settings = start.call_args.args[2]['settings']
+            step('RESULTS ' + settings['resultsId'] + ' ' + json.dumps(rows))
+            return passed
+
+        def check():
+            return lab.checks(source, 'ubuntu', None, 'one,two', 'ubuntu26.04', '', 30,
+                              gpu='amd', archive=archive, identity={})
+
+        with patch.object(lab, 'LOGS', self.root), patch.object(lab, 'start') as start, \
+                patch.object(lab, 'pod', return_value='pod'), patch.object(lab, 'remove'), \
+                patch.object(lab, 'run', return_value=b'lab71'), patch.object(lab, 'follow', side_effect=logs), \
+                patch.object(lab, 'private_transfer'):
+            passed = False
+            row, = check()
+            self.assertEqual(row['result'], 'couldnt-run')
+            self.assertEqual(row['reason'], 'suite: could not load catalog')
+            passed = True
+            with self.assertRaisesRegex(lab.Failed, 'Missing GPU check results'):
+                check()
+            passed = False
+            rows.append(dict(recipe='one', result='passed', seconds=1, reason='ok'))
+            with self.assertRaisesRegex(lab.Failed, 'Expected one GPU'):
+                check()
+
 
 class Graphics(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.rows = [dict(recipe='recording.mcp_recording_review', result='passed')]
-        self.file = self.folder / 'recipes' / self.rows[0]['recipe'] / 'receipt.json'
-        self.file.parent.mkdir(parents=True)
         self.clip = dict(recordingId='clip', backend='vaapi', encoder='vah264enc', vendor='amd',
                          vendorId='0x1002', renderNode='/dev/dri/renderD128', framesEncoded=10)
         self.soft = dict(recordingId='clip', backend='software', encoder='openh264enc', framesEncoded=10)
@@ -170,7 +210,9 @@ class Graphics(unittest.TestCase):
 
     def check(self, clips, profile='kubuntu-kde-wayland', **changes):
         graphics = dict(requestedVendor='amd', renderer=self.renderer, recordings=clips)
-        self.file.write_text(json.dumps(dict(environment=dict(graphics=graphics | changes))))
+        path = self.folder / 'recipes' / self.rows[0]['recipe'] / 'receipt.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(environment=dict(graphics=graphics | changes))))
         lab.check_graphics(self.folder, 'amd', profile, self.rows)
 
     def test_each_clip_needs_live_frames_on_the_requested_device(self):
@@ -181,6 +223,19 @@ class Graphics(unittest.TestCase):
                       [dict(self.clip, renderNode=None)]):
             with self.subTest(clips=clips), self.assertRaises(lab.Failed):
                 self.check(clips)
+
+    def test_empty_recordings_only_for_recipes_that_do_not_capture_video(self):
+        for name in ('outcomes.recording_upload', 'outcomes.window_recording', 'events.recording_budget_stop',
+                     'review.playback', 'recording_long.whole_screen', 'recording_sound.microphone',
+                     'selectors.bar_record', 'hyprland.record_window', 'tray_rows.recording_status'):
+            with self.subTest(name=name), self.assertRaisesRegex(lab.Failed, 'missing recording evidence'):
+                self.rows[0]['recipe'] = name
+                self.check([])
+        for name in ('selectors.bar_drag', 'selectors.recording_selection', 'settings_effects.shortcut_recording',
+                     'events.disk_full_record', 'outcomes.window_desktop'):
+            with self.subTest(name=name):
+                self.rows[0]['recipe'] = name
+                self.check([])
 
     def test_hardware_encoding_does_not_prove_hardware_drawing(self):
         for change in (dict(renderer=None), dict(renderer=dict(self.renderer, mode='software')),
