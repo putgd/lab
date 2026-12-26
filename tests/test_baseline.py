@@ -1,5 +1,6 @@
 """Offline comparison cache tests, using synthetic native packages and catalog data."""
 from contextlib import redirect_stdout
+import errno
 import hashlib
 import io
 import json
@@ -137,8 +138,10 @@ class Baselines(unittest.TestCase):
             self.assertIsNone(self.lookup()[1])
         with patch.object(self.source, 'tree', 'f' * 40), patch.dict(self.source.identity, tree='f' * 40):
             self.assertIsNone(self.lookup()[1])
-        with patch.object(baseline.time, 'time', return_value=cache.record['origin']['created'] + baseline.MAX_AGE):
-            self.assertEqual(self.lookup()[0].record['cache'], 'miss-expired')
+        created = cache.record['origin']['created']
+        for now in (created - 1, created + baseline.MAX_AGE):
+            with self.subTest(now=now), patch.object(baseline.time, 'time', return_value=now):
+                self.assertEqual(self.lookup()[0].record['cache'], 'miss-expired')
         for kind in ('pr', 'worktree'):
             with patch.dict(self.source.identity, kind=kind), self.assertRaises(lab.Failed):
                 self.lookup()
@@ -149,7 +152,11 @@ class Baselines(unittest.TestCase):
         cache, _ = self.build()
         cache.store()
         raw = cache.slot.read_bytes()
-        for damaged in (b'incomplete', raw[:-512], raw.replace(PNG, PNG[:-1] + b'!'),
+        line, body = raw.split(b'\n', 1)
+        # Valid JSON and checksum, but no newline within the header limit.
+        padded = line.split(b' ', 1)[1].ljust(baseline.HEADER - 65)
+        unterminated = hashlib.sha256(padded).hexdigest().encode() + b' ' + padded + body
+        for damaged in (b'incomplete', unterminated, raw[:-512], raw.replace(PNG, PNG[:-1] + b'!'),
                         raw.replace(b'private fixture', b'PRIVATE fixture'), raw + b'\0' * 512):
             cache.slot.write_bytes(damaged)
             self.assertEqual(self.lookup()[0].record['cache'], 'miss-invalid')
@@ -174,6 +181,49 @@ class Baselines(unittest.TestCase):
             self.assertFalse(second.record['stored'])
         self.assertEqual(self.lookup()[0].record['cache'], 'hit')
 
+    def test_failed_store_discards_only_its_own_staging_file(self):
+        first, _ = self.build()
+        second, _ = self.build()
+        first.store()
+        original = first.slot.read_bytes()
+        staging = self.root / 'writing'
+
+        def full(stream, output):
+            output.write(stream.read(512))
+            output.flush()
+            raise OSError(errno.ENOSPC, 'No space left')
+
+        for failure in (patch.object(baseline.shutil, 'copyfileobj', full),
+                        patch.object(Path, 'replace', side_effect=OSError('Rename failed'))):
+            with failure:
+                second.store()
+            self.assertFalse(second.record['stored'])
+            self.assertFalse(staging.exists())
+            self.assertEqual(first.slot.read_bytes(), original)
+        staging.symlink_to(first.slot)
+        second.store()
+        self.assertFalse(second.record['stored'])
+        self.assertTrue(staging.is_symlink())
+        self.assertEqual(self.lookup()[0].record['cache'], 'hit')
+
+    def test_malformed_archive_discards_partial_restore(self):
+        cache, _ = self.build()
+        cache.store()
+        for error in (EOFError(), tarfile.ReadError(), OSError(errno.ENOSPC, 'No space left')):
+            def interrupted(stream, output, package):
+                output.write(stream.read(512))
+                raise error
+
+            with self.subTest(error=error), patch.object(lab, 'take_private_build', interrupted):
+                attempt = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
+                self.assertIsNone(attempt.restore(self.source, DEB, IMAGE, self.tmp))
+                self.assertEqual(attempt.record['cache'], 'miss-invalid')
+                self.assertFalse((self.tmp / 'restored.tar').exists())
+        existing = self.tmp / 'restored.tar'
+        existing.write_bytes(b'existing')
+        self.assertIsNone(attempt.restore(self.source, DEB, IMAGE, self.tmp))
+        self.assertEqual(existing.read_bytes(), b'existing')
+
     def test_rechecks_package_even_with_an_updated_archive_hash(self):
         cache, _ = self.build()
         cache.store()
@@ -183,7 +233,18 @@ class Baselines(unittest.TestCase):
         header['artifact']['archiveSha256'] = hashlib.sha256(body).hexdigest()
         raw = baseline.encode(header) + b'\n'
         cache.slot.write_bytes(hashlib.sha256(raw).hexdigest().encode() + b' ' + raw + body)
-        self.assertEqual(self.lookup()[0].record['cache'], 'miss-invalid')
+        self.start.reset_mock()
+
+        def check_cleanup(*args):
+            self.assertEqual(list(self.tmp.rglob('restored.tar')), [])
+
+        self.start.side_effect = check_cleanup
+        replacement, archive = self.build()
+        self.start.assert_called_once()
+        self.assertEqual(replacement.record['cache'], 'miss-invalid')
+        self.assertTrue(archive.is_file())
+        replacement.store()
+        self.assertEqual(self.lookup()[0].record['cache'], 'hit')
 
     def test_unsafe_permissions_and_links_do_not_get_used_or_overwritten(self):
         cache, _ = self.build()

@@ -94,7 +94,7 @@ class Pictures(unittest.TestCase):
             masks[name] = dict(sha256=hashlib.sha256(data).hexdigest(), visible_pixels=True)
         write(out / 'frame-masks.json', dict(frames=masks))
         fields = dict(build=identity['commit'], desktop=profile, package=native, host='container', destination='local')
-        observed = dict(gitCommit=identity['commit'], dirty=False)
+        observed = dict(gitCommit=identity['commit'], gitTree=identity['tree'], dirty=False, schemaVersion=1)
         if self.read_archive:
             with tarfile.open(archive, 'r:') as bundle:
                 observed = json.load(bundle.extractfile('putgd/build-info.json'))
@@ -174,15 +174,19 @@ class Pictures(unittest.TestCase):
     def test_an_unverified_install_cannot_store_a_baseline(self):
         def mismatch(source, package, **kwargs):
             if 'baseline' in kwargs:
-                kwargs['baseline'].record['artifact'] = dict(build=dict(gitCommit='a' * 40))
+                build = dict(gitCommit=source.commit, gitTree=source.tree, dirty=False, schemaVersion=1)
+                kwargs['baseline'].record['artifact'] = dict(build=build | change)
             return self.base / 'package'
 
         self.build.side_effect = mismatch
-        with patch.object(compare.Baseline, 'store') as store:
-            _, report = self.compare(2)
-            store.assert_not_called()
-        self.assertEqual(report['before']['result'], 'error')
-        self.assertEqual(report['after']['result'], 'passed')
+        # A boolean and an integer compare equal in Python but differ in a build receipt.
+        for change in (dict(gitCommit='a' * 40), dict(schemaVersion=True)):
+            with self.subTest(change=change), patch.object(compare.Baseline, 'store') as store:
+                _, report = self.compare(2)
+                store.assert_not_called()
+                self.assertEqual(report['before']['result'], 'error')
+                self.assertEqual(report['before']['problem'], 'Installed build differs from the private baseline.')
+                self.assertEqual(report['after']['result'], 'passed')
 
     def test_explicit_frame_does_not_hide_failure(self):
         self.result = 'failed'

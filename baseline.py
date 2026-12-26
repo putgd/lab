@@ -1,4 +1,5 @@
 """One private, replaceable package + catalog per native target, for compare.py only."""
+from contextlib import ExitStack
 import datetime
 import fcntl
 import hashlib
@@ -7,6 +8,7 @@ import os
 import re
 import shutil
 import stat
+import tarfile
 import time
 
 MAX_AGE = 24 * 3600
@@ -106,10 +108,20 @@ def inspect_build(lab, path, inputs):
                 catalogManifestSha256=hashlib.sha256(manifest).hexdigest())
 
 
-def private_file(path):
-    info = path.lstat()
+def private_file(info):
     return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
             and not info.st_mode & 0o077 and info.st_nlink == 1)
+
+
+def open_slot(name, flags):
+    return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def new_archive(path, cleanup):
+    """Only discard a file we created. Keep cleanup armed through close and verification or rename."""
+    output = open(path, 'xb', opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW, 0o600))
+    cleanup.callback(path.unlink, missing_ok=True)
+    return output
 
 
 class Baseline:
@@ -146,43 +158,51 @@ class Baseline:
                 self.status('bypass-unsafe-directory')
                 return None
             self.slot = self.directory / (package + '.bundle')
-            if not private_file(self.slot):
+            if not private_file(self.slot.lstat()):
                 self.slot = None
                 self.status('bypass-unsafe-file')
                 return None
-            with self.slot.open('rb') as stream:
-                line = stream.readline(HEADER)
-                checksum, raw = line.split(b' ', 1)
-                if hashlib.sha256(raw).hexdigest().encode() != checksum:
-                    raise ValueError('Damaged header.')
-                header = json.loads(raw, object_pairs_hook=unique)
-                if encode(header['inputs']) != encode(self.inputs):
-                    self.status('miss-inputs')
-                    return None
-                origin = header['origin']
-                if (set(origin) != {'job', 'harness', 'created'}
-                        or not re.fullmatch('build-[0-9a-f]{12}-' + re.escape(package), origin['job'])
-                        or not re.fullmatch('[0-9a-f]{40}', origin['harness'])
-                        or type(origin['created']) is not int):
-                    raise ValueError('Invalid build provenance.')
-                if not 0 <= time.time() - origin['created'] < MAX_AGE:
-                    self.status('miss-expired')
-                    return None
-                offset = stream.tell()
-                if (os.fstat(stream.fileno()).st_size - offset > lab.BUILD_BYTES
-                        or digest(stream) != header['artifact']['archiveSha256']):
-                    raise ValueError('Damaged archive.')
-                stream.seek(offset)
-                # Even on a hit, send only a new sanitized copy to a new desktop.
-                with path.open('xb') as output:
-                    lab.take_private_build(stream, output, package)
-            artifact = inspect_build(lab, path, self.inputs)
-            if encode(artifact) != encode(header['artifact']):
-                raise ValueError('Damaged private build.')
+            with ExitStack() as cleanup:
+                with open(self.slot, 'rb', opener=open_slot) as stream:
+                    info = os.fstat(stream.fileno())
+                    if not private_file(info):
+                        self.slot = None
+                        self.status('bypass-unsafe-file')
+                        return None
+                    line = stream.readline(HEADER)
+                    checksum, raw = line.split(b' ', 1)
+                    if not line.endswith(b'\n') or hashlib.sha256(raw).hexdigest().encode() != checksum:
+                        raise ValueError('Damaged header.')
+                    header = json.loads(raw, object_pairs_hook=unique)
+                    if encode(header['inputs']) != encode(self.inputs):
+                        self.status('miss-inputs')
+                        return None
+                    origin = header['origin']
+                    if (set(origin) != {'job', 'harness', 'created'}
+                            or not re.fullmatch('build-[0-9a-f]{12}-' + re.escape(package), origin['job'])
+                            or not re.fullmatch('[0-9a-f]{40}', origin['harness'])
+                            or type(origin['created']) is not int):
+                        raise ValueError('Invalid build provenance.')
+                    if not 0 <= time.time() - origin['created'] < MAX_AGE:
+                        self.status('miss-expired')
+                        return None
+                    offset = stream.tell()
+                    if (info.st_size - offset > lab.BUILD_BYTES
+                            or digest(stream) != header['artifact']['archiveSha256']):
+                        raise ValueError('Damaged archive.')
+                    stream.seek(offset)
+                    # Even on a hit, send only a new sanitized copy to a new desktop.
+                    with new_archive(path, cleanup) as output:
+                        lab.take_private_build(stream, output, package)
+                artifact = inspect_build(lab, path, self.inputs)
+                if encode(artifact) != encode(header['artifact']):
+                    raise ValueError('Damaged private build.')
+                cleanup.pop_all()
         except FileNotFoundError:
             self.status('miss')
             return None
-        except (lab.Failed, OSError, ValueError, TypeError, LookupError, RecursionError, OverflowError):
+        except (lab.Failed, OSError, EOFError, tarfile.TarError, ValueError, TypeError, LookupError,
+                RecursionError, OverflowError):
             self.status('miss-invalid')
             return None
         self.record.update(artifact=artifact, origin=origin)
@@ -215,14 +235,15 @@ class Baseline:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if staging.exists():
-                    if not private_file(staging):
+                    if not private_file(staging.lstat()):
                         raise OSError('Unsafe staging file.')
                     staging.unlink()
-                with staging.open('xb') as output, self.pending.open('rb') as stream:
-                    os.fchmod(output.fileno(), 0o600)
-                    output.write(hashlib.sha256(header).hexdigest().encode() + b' ' + header)
-                    shutil.copyfileobj(stream, output)
-                staging.replace(self.slot)
+                with ExitStack() as cleanup:
+                    with new_archive(staging, cleanup) as output, self.pending.open('rb') as stream:
+                        output.write(hashlib.sha256(header).hexdigest().encode() + b' ' + header)
+                        shutil.copyfileobj(stream, output)
+                    staging.replace(self.slot)
+                    cleanup.pop_all()
             finally:
                 os.close(fd)
         except OSError:

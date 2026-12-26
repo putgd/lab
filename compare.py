@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 
 sys.dont_write_bytecode = True
-from baseline import Baseline
+from baseline import Baseline, encode
 
 loader = SourceFileLoader('lab', str(Path(__file__).resolve().with_name('lab')))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
@@ -124,7 +124,7 @@ def frames(harness, args, report, side, directory, rows):
         raise lab.Failed('Driver terminal audit failed.') from error
     env = receipt['environment']
     observed = env['observed_build']
-    if 'artifact' in record and (observed != record['artifact']['build']
+    if 'artifact' in record and (encode(observed) != encode(record['artifact']['build'])
                                  or source['tree'] != observed['gitTree']):
         raise lab.Failed('Installed build differs from the private baseline.')
     identity = dict(build=source['commit'], desktop=profile, package=plan['package'], host='container', destination='local')
