@@ -42,7 +42,8 @@ class Publish(unittest.TestCase):
         run = self.fixture.run_folder(*args, **kwargs)
         path = run / 'run.json'
         plan = json.loads(path.read_bytes())
-        plan['recipes'] = [dict(name='review.trim')]
+        plan['recipes'] = [dict(name='review.trim', interactions=['review.trim-in', 'review.trim-out'],
+                                checks=kwargs.get('checks', []))]
         path.write_text(json.dumps(plan))
         return run
 
@@ -109,6 +110,35 @@ class Publish(unittest.TestCase):
                         item.bind(run.resolve(), self.pin, self.harness.bundle)
                         with self.assertRaises(map_publish.ProvenanceError):
                             map_publish.validate(Path(root).resolve(), item)
+
+    def test_scheduled_plan_and_results_must_match_the_dispatched_declarations(self):
+        for result in ('passed', 'failed', 'couldnt-run'):
+            for field, value in (('checks', ['unknown.fixture']), ('checks', ['history.copy-delete']),
+                                 ('checks', None), ('interactions', ['review.trim-out', 'review.trim-in'])):
+                for change in ('plan', 'results', 'both'):
+                    with (self.subTest(result=result, field=field, value=value, change=change),
+                          tempfile.TemporaryDirectory(dir=self.fixture.base) as root):
+                        work = Path(root).resolve()
+                        run = self.run_folder(work / 'mint-appimage-abcd/run', desktop=self.profiles['mint'],
+                                              result=result)
+                        item = self.scheduled('mint', missing=True)
+                        for side, file, key in [('plan', 'run.json', 'recipes'), ('results', 'results.json', 'results')]:
+                            if change in (side, 'both'):
+                                doc = json.loads((run / file).read_bytes())
+                                doc[key][0][field] = value
+                                (run / file).write_text(json.dumps(doc))
+                        item.archive_sha256 = 'e' * 64
+                        item.bind(run.resolve(), self.pin, self.harness.bundle)
+                        with self.assertRaisesRegex(map_publish.ProvenanceError, 'declarations'):
+                            map_publish.validate(work, item)
+
+    def test_check_only_recipe_keeps_its_declared_key_and_empty_interactions(self):
+        config = dict(desktops=dict(mint=dict(checks=self.profiles['mint'])))
+        name = 'active_monitor.countdown_monitor'
+        item = map_publish.dispatch(config, 'mint', 'appimage', [name], 'v26.1222.9030-nightly')
+        self.assertEqual(item.declarations[name], dict(checks=['two.countdown-monitor'], interactions=[]))
+        with self.assertRaisesRegex(map_publish.ProvenanceError, 'Unknown scheduled recipe'):
+            map_publish.dispatch(config, 'mint', 'appimage', ['unknown.fixture'], 'v26.1222.9030-nightly')
 
     @staticmethod
     def mark_inventory(path, keys, marker):
@@ -229,7 +259,8 @@ class Publish(unittest.TestCase):
         # Keep the fixture commit's code blob. All recipes in this lane share review.py.
         self.assertEqual(name.partition('.')[0], attempt['recipe'].partition('.')[0])
         attempt.update(recipe=name, evidence=name)
-        for file, field, row in [('run.json', 'recipes', dict(name=name)), ('results.json', 'results', attempt)]:
+        planned = dict(name=name, interactions=attempt['interactions'], checks=attempt['checks'])
+        for file, field, row in [('run.json', 'recipes', planned), ('results.json', 'results', attempt)]:
             path = run / file
             doc = json.loads(path.read_bytes())
             doc[field].append(row)
@@ -339,11 +370,14 @@ class Publish(unittest.TestCase):
         # check, which the pinned exporter silently leaves out of both lists.
         desktop = self.profiles['mint']
         run = self.run_folder('work/mint-appimage-abcd/run', desktop=desktop)
-        name = 'review.play'
-        self.append_attempt(run, name, 'failed', checks=['unknown.fixture'])
+        name = 'review.playback'
+        self.append_attempt(run, name, 'failed', interactions=['review.play'], checks=['unknown.fixture'])
         names = ['review.trim', name]
         bad = map_publish.dispatch(dict(desktops=dict(mint=dict(checks=desktop))), 'mint', 'appimage',
                                    names, 'v26.1222.9030-nightly')
+        # Model a pinned driver with a new key the reader does not know yet.
+        # This test still needs to reach reconciliation after admission.
+        bad.declarations[name]['checks'] = ['unknown.fixture']
         bad.announced = True
         bad.archive_sha256 = 'e' * 64
         bad.bind(run.resolve(), self.pin, self.harness.bundle)
@@ -375,10 +409,21 @@ class Publish(unittest.TestCase):
         map_publish.flush(self.queue)
         self.assertEqual(self.remote.call_args_list[0], self.remote.call_args_list[1])
 
+    def test_undeclared_key_refuses_even_a_matching_plan_and_summary_but_preserves_siblings(self):
+        bad = self.scheduled('mint', checks=['history.copy-delete'])
+        good = self.scheduled('debian')
+        failure = self.scheduled('kubuntu', result='failed')
+        map_publish.publish(self.fixture.base / 'work', [bad, good, failure], self.harness)
+        self.assertEqual([bad.rejection, good.rejection, failure.rejection], ['receipt', None, None])
+        doc = self.sent()
+        self.assertEqual([r['desktop'] for r in doc['checks']], [self.profiles['debian']])
+        self.assertEqual([r['desktop'] for r in doc['unexplained']], [self.profiles['kubuntu']])
+
     def test_retry_fact_cannot_cover_an_unknown_failure_in_the_current_record(self):
         old = self.run_folder('old', desktop=self.profiles['mint'], result='failed')
         map_publish.export([old], self.queue)
         dropped = self.scheduled('mint', result='failed', checks=['unknown.fixture'])
+        dropped.declarations['review.trim']['checks'] = ['unknown.fixture']
         sibling = self.scheduled('debian')
         _, found = map_publish.publish(self.fixture.base / 'work', [dropped, sibling], self.harness)
         self.assertEqual(self.remote.call_count, 2)

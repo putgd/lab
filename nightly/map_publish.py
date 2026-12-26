@@ -129,10 +129,18 @@ class Delivery:
 
 def dispatch(config, desktop, package, names, tag):
     """Keep the scheduled target independent of the worker and its receipts."""
+    from tools.lab.surface_driver import run
+
     kind = {'archlinux': 'arch', 'appimage': 'appimage'}.get(package)
     if kind is None:
         kind = config['packages'][package]['format'].lower()
     item = Delivery(names)
+    # The checked-out harness is the scheduled pin. Keep its exact driver
+    # declarations, not the expanded action list used to plan coverage.
+    item.declarations = {r.name: dict(interactions=list(r.interactions), checks=list(r.checks))
+                         for r in run.discover('*') if r.name in item.requested}
+    if set(item.declarations) != set(item.requested):
+        raise ProvenanceError('Unknown scheduled recipe')
     item.target = dict(desktop=config['desktops'][desktop]['checks'], package=kind, tag=tag)
     item.folder = f'{desktop}-{package}-'
     return item
@@ -239,7 +247,10 @@ def validate(work, item):
         # Snapshot the attempt identities from the checked receipts. Never
         # reopen worker files to decide which attempts the publisher delivered.
         item.expected = {}
-        for done in results['results']:
+        for recipe, done in zip(plan['recipes'], results['results'], strict=True):
+            for field, expected in item.declarations[done['recipe']].items():
+                if recipe.get(field) != expected or done.get(field) != expected:
+                    raise ProvenanceError('Map declarations disagree with dispatch')
             source = done.get('source')
             if (done.get('red') or done.get('older') or done.get('breaks')
                     or done.get('result') not in ('passed', 'failed', 'couldnt-run')
