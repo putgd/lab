@@ -405,7 +405,7 @@ def build(source, package, *, private=None, cancelled=None, baseline=None):
         archive = private / f'{package}.tar'
         stage = 'collecting the private build'
         try:
-            collect_build(where, archive, package)
+            collect_build(where, archive, package, cancelled=cancelled)
             stage = 'removing the build job'
             remove(name)
             if baseline is not None:
@@ -507,12 +507,14 @@ class InterruptedTransfer(Failed):
     """The sender stopped before delivering a complete archive."""
 
 
-def collect_build(where, archive, package):
+def collect_build(where, archive, package, *, cancelled=None):
     """Retry only the read of the finished tar, from byte zero in the same pod."""
     command = [*KUBECTL, 'exec', where, '--', 'cat', '/work/private.tar']
     deadline = time.monotonic() + TRANSFER_SECONDS
     with archive.open('xb') as output:
         for attempt in range(2):
+            if cancelled is not None and cancelled.is_set():
+                raise Failed(f'Cancelled {package}.')
             try:
                 private_transfer(command, lambda stream: take_private_build(stream, output, package),
                                  deadline=deadline)
@@ -568,8 +570,9 @@ def private_members(stream, *, build):
             # The second end block and any record padding must all be zero.
             limit = min(remaining, tarfile.RECORDSIZE) if build else tarfile.RECORDSIZE
             tail = stream.read(limit + 1)
-            if build and len(tail) < block and limit >= block and not any(tail):
-                raise InterruptedTransfer('Private build ended before the second tar end block.')
+            if (build and long_name is None and limit >= block and len(tail) <= limit
+                    and (len(tail) < block or len(tail) % block) and not any(tail)):
+                raise InterruptedTransfer('Private build ended during the tar trailer.')
             if long_name is not None or not block <= len(tail) <= limit or len(tail) % block or any(tail):
                 raise Failed('Invalid end of private archive.')
             return
