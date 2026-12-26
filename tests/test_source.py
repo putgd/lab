@@ -508,6 +508,28 @@ class Transfers(unittest.TestCase):
         with patch.object(lab, 'BUILD_BYTES', 1024), self.assertRaises(lab.Failed):
             lab.take_private_build(self.stream(files), io.BytesIO(), 'ubuntu26.04')
 
+    def test_short_private_build_header_member_and_trailer(self):
+        raw = self.stream([self.deb, *self.contents]).getvalue()
+        with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as archive:
+            last = archive.getmembers()[-1]
+            end = last.offset_data + tarfile.BLOCKSIZE
+        for cut in (0, 12, 513, 1024, end + 512, end + 1025):
+            with self.subTest(cut=cut), self.assertRaises(lab.InterruptedTransfer):
+                lab.take_private_build(io.BytesIO(raw[:cut]), io.BytesIO(), 'ubuntu26.04')
+
+    def test_cancelled_transfer_never_reopens_the_pod(self):
+        cancelled = threading.Event()
+
+        def interrupt(*args, **kwargs):
+            cancelled.set()
+            raise lab.InterruptedTransfer('short')
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(lab, 'private_transfer', side_effect=interrupt) as read:
+            for name in ('during', 'before'):
+                with self.assertRaisesRegex(lab.Failed, 'Cancelled'):
+                    lab.collect_build('pod', Path(folder) / name, 'ubuntu26.04', cancelled=cancelled)
+            read.assert_called_once()
+
     def test_results_bound_entries_sizes_and_retain_long_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -82,7 +82,7 @@ class Baselines(unittest.TestCase):
         cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
         directory = Path(tempfile.mkdtemp(dir=self.tmp))
 
-        def transfer(command, consume):
+        def transfer(command, consume, *, deadline):
             info = cache.inputs['build']
             if isinstance(fault, dict):
                 info = dict(info, **fault)
@@ -110,6 +110,58 @@ class Baselines(unittest.TestCase):
             self.assertEqual(original.read_bytes(), copy.read_bytes())
             self.assertNotEqual(original, copy)
             self.start.assert_called_once()
+
+    def test_short_build_retries_same_archive_without_rebuilding(self):
+        cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
+        attempts = []
+
+        def transfer(command, consume, *, deadline):
+            attempts.append((command, deadline))
+            if len(attempts) == 1:
+                # Emit enough member data to flush old bytes well past the end of the good archive.
+                member = tarfile.TarInfo('catalog/partial.png')
+                member.size = 65536
+                consume(io.BytesIO(member.tobuf() + bytes(40000)))
+            else:
+                consume(fixture(cache.inputs['build']))
+
+        with patch.object(lab, 'private_transfer', transfer):
+            archive = lab.build(self.source, DEB, private=self.tmp, baseline=cache)
+        self.start.assert_called_once()
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        expected = io.BytesIO()
+        lab.take_private_build(fixture(cache.inputs['build']), expected, DEB)
+        self.assertEqual(archive.read_bytes(), expected.getvalue())
+        self.assertFalse(cache.slot.exists())
+
+    def test_collection_errors_never_seed_or_leak_private_details(self):
+        def short(command, consume, *, deadline):
+            consume(io.BytesIO(fixture(cache.inputs['build']).read(513)))
+
+        def malformed(command, consume, *, deadline):
+            consume(io.BytesIO(b'X' * 512))
+
+        full = OSError(errno.ENOSPC, 'private detail', '/private/path')
+        for fault, count, message in ((short, 2, 'during a tar member'), (malformed, 1, 'Invalid private archive'),
+                                      (full, 1, r'collecting the private build \(ENOSPC\)')):
+            cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
+            with self.subTest(message=message), tempfile.TemporaryDirectory(dir=self.tmp) as tmp, \
+                    patch.object(lab, 'private_transfer', side_effect=fault) as transfer:
+                with self.assertRaisesRegex(lab.Failed, message) as raised:
+                    lab.build(self.source, DEB, private=Path(tmp), baseline=cache)
+                self.assertNotIn('private detail', str(raised.exception))
+                self.assertNotIn('/private/path', str(raised.exception))
+                self.assertEqual(transfer.call_count, count)
+                self.assertIsNone(cache.pending)
+                self.assertNotIn('artifact', cache.record)
+
+    def test_exhausted_deadline_does_not_start_a_second_transfer(self):
+        with patch.object(lab.time, 'monotonic', side_effect=[0, lab.TRANSFER_SECONDS]), \
+                patch.object(lab, 'private_transfer', side_effect=lab.InterruptedTransfer('short')) as transfer:
+            with self.assertRaisesRegex(lab.Failed, 'timed out'):
+                lab.collect_build('fixture', self.tmp / 'archive', DEB)
+        transfer.assert_called_once()
 
     def test_wrong_identity_checksum_or_partial_render_cannot_seed(self):
         for fault in ('catalog', 'checksum', 'image', 'skip', dict(gitTree='d' * 40),
