@@ -2,14 +2,20 @@
 # Already in a clean source checkout in an ephemeral, credential-free build pod.
 set -euo pipefail
 export LC_ALL=C.UTF-8 LANG=C.UTF-8
+if [[ -n $TARGET || -n $TEST_NAME ]]; then
+  [[ $VERIFY != contracts && $TARGET =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}$ &&
+     $TEST_NAME =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}$ ]] || exit 2
+fi
 case "$VERIFY" in
   contracts)
     echo "== Preparing Python contract dependencies"
-    bash tools/ci/install-packages.sh --no-install-recommends dwz python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr zstd
+    bash tools/ci/install-packages.sh --no-install-recommends dwz psmisc python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr zstd
+    # Permission contracts must run without root’s write override.
+    chown -R putgd-ci:putgd-ci "$PWD"
     failed=0
     for group in release lab proton evidence; do
       echo "== Running $group contracts"
-      if ! python3 tools/ci/contracts.py "$group"; then
+      if ! runuser -u putgd-ci -- python3 tools/ci/contracts.py "$group"; then
         echo "== Failed $group contracts"
         failed=1
       fi

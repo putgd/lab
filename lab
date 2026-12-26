@@ -248,6 +248,12 @@ def follow(name, log, line_seen):
             time.sleep(0.5)
 
 
+def refresh_log(name, log):
+    whole = subprocess.run([*KUBECTL, 'logs', f'job/{name}'], capture_output=True)  # following can miss the last lines
+    if whole.returncode == 0:
+        log.write_bytes(whole.stdout)
+
+
 def tail(log, lines):
     return '\n'.join([line for line in log.read_text().splitlines() if not line.startswith('[')][-lines:])
 
@@ -261,7 +267,8 @@ def verify(source, args):
     log = LOGS / f'{name}.log'
     say(args.suite, f'job {name}, log {log}')
     start(name, 'build', dict(image=build_image(source, profile), package=profile, private=True,
-                              minutes=60, commit=source.commit, base=source.base, verify=args.suite,
+                              minutes=90 if args.suite == "sanitizers" else 60,
+                              commit=source.commit, base=source.base, verify=args.suite,
                               target=args.target, testName=args.test))
     where = pod(name, args.suite)
     run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
@@ -273,6 +280,7 @@ def verify(source, args):
         return False
 
     passed = follow(name, log, progress)
+    refresh_log(name, log)
     say(args.suite, 'passed' if passed else f'failed, see {log}')
     return 0 if passed else 1
 
@@ -327,9 +335,7 @@ def test(desktop, putgd, script, node, title):
     pod(name, what)
     say(what, 'desktop started')
     passed = follow(name, log, lambda line: False)
-    whole = subprocess.run([*KUBECTL, 'logs', f'job/{name}'], capture_output=True)  # following can miss the last lines
-    if whole.returncode == 0:
-        log.write_bytes(whole.stdout)
+    refresh_log(name, log)
     remove(name)
     say(what, ('passed' if passed else 'FAILED') + f', log: {log}\n' + tail(log, 10 if passed else 60))
     return passed

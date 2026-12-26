@@ -138,7 +138,6 @@ class Private(unittest.TestCase):
             with self.assertRaises(lab.Failed):
                 lab.take_private_results(stream, self.work / str(i))
 
-    @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
     def test_test_profiles_use_their_own_ci_image_inputs(self):
         config = json.loads(self.inputs.read_text())
         for profile in ('linux-26.04', 'sanitizers'):
@@ -170,8 +169,10 @@ class Private(unittest.TestCase):
             with patch.object(lab, 'build_image', return_value='image') as image, \
                     patch.object(lab, 'start') as start, patch.object(lab, 'pod', return_value='test'), \
                     patch.object(lab, 'run') as send, patch.object(snap, 'pack', return_value=b'pack'), \
-                    patch.object(lab, 'follow', side_effect=finish), patch.object(lab, 'say'):
+                    patch.object(lab, 'follow', side_effect=finish), patch.object(lab, 'say'), \
+                    patch.object(lab, 'refresh_log') as refresh:
                 self.assertEqual(lab.verify(snap, args), 1)
+                refresh.assert_called_once()
             _, chart, values = start.call_args.args
             self.assertEqual(chart, 'build')
             self.assertTrue(values['private'])
@@ -180,6 +181,7 @@ class Private(unittest.TestCase):
             self.assertEqual(send.call_args.kwargs['input'], b'pack')
             image.assert_called_once_with(snap, 'sanitizers' if suite == 'sanitizers' else 'linux-26.04')
 
+    @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
     def test_rendered_private_jobs_have_no_creds_or_host_cache(self):
         for chart in ('build', 'desktop'):
             def render(private):
