@@ -50,8 +50,10 @@ def api(url, body=None):
         return json.load(reply)
 
 
-def publish(folder, result, local, labels):
+def publish(folder, result, local, labels, evidence_url=None):
     body = summary(result, local, labels)
+    if evidence_url:
+        body += f'\n[Build, driver and retry details]({evidence_url})\n'
     (folder / 'report.md').write_text(body)
     if os.environ.get('NIGHTLY_PUBLISH') != 'yes' or (folder / 'published').exists():
         return
