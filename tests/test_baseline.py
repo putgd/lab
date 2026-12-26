@@ -53,6 +53,19 @@ def fixture(build, package=DEB, fault=None):
     return raw
 
 
+def build_reply(command, consume, raw):
+    """Model the pod replies without passing any commands to a real cluster."""
+    args = command[command.index('--') + 1:]
+    if args[0] == 'sh':
+        metadata = f'{len(raw)}\n{hashlib.sha256(raw).hexdigest()}  -\n'
+        return consume(io.BytesIO(metadata.encode()))
+    if args[0] != 'dd' or 'if=/work/private.tar' not in args:
+        raise AssertionError('Unexpected private build command.')
+    options = dict(arg.split('=', 1) for arg in args[1:])
+    start, count = int(options['skip']), int(options['count'])
+    return consume(io.BytesIO(raw[start:start + count]))
+
+
 class Baselines(unittest.TestCase):
     def setUp(self):
         self.enterContext(redirect_stdout(io.StringIO()))
@@ -82,11 +95,11 @@ class Baselines(unittest.TestCase):
         cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
         directory = Path(tempfile.mkdtemp(dir=self.tmp))
 
-        def transfer(command, consume, *, deadline):
+        def transfer(command, consume, **options):
             info = cache.inputs['build']
             if isinstance(fault, dict):
                 info = dict(info, **fault)
-            consume(fixture(info, package, fault))
+            return build_reply(command, consume, fixture(info, package, fault).getvalue())
 
         with patch.object(lab, 'private_transfer', transfer):
             archive = lab.build(self.source, package, private=directory, baseline=cache)
@@ -111,39 +124,53 @@ class Baselines(unittest.TestCase):
             self.assertNotEqual(original, copy)
             self.start.assert_called_once()
 
-    def test_short_build_retries_same_archive_without_rebuilding(self):
+    def test_short_and_failed_reads_retry_only_the_same_offset_without_rebuilding(self):
         cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
         attempts = []
+        deadlines = set()
 
-        def transfer(command, consume, *, deadline):
-            attempts.append((command, deadline))
-            if len(attempts) == 1:
-                # Emit enough member data to flush old bytes well past the end of the good archive.
-                member = tarfile.TarInfo('catalog/partial.png')
-                member.size = 65536
-                consume(io.BytesIO(member.tobuf() + bytes(40000)))
-            else:
-                consume(fixture(cache.inputs['build']))
+        def transfer(command, consume, *, deadline, cancelled):
+            deadlines.add(deadline)
+            self.assertEqual(command[:len(lab.KUBECTL) + 3], [*lab.KUBECTL, 'exec', 'fixture', '--'])
+            raw = fixture(cache.inputs['build']).getvalue()
+            if 'dd' in command:
+                attempts.append(command)
+                if len(attempts) == 2:
+                    return consume(io.BytesIO(b'short'))
+                if len(attempts) == 3:
+                    consume(io.BytesIO(b'x' * 4096))
+                    raise lab.InterruptedTransfer('nonzero exit')
+            return build_reply(command, consume, raw)
 
-        with patch.object(lab, 'private_transfer', transfer):
+        with patch.object(lab, 'private_transfer', transfer), patch.object(lab, 'BUILD_CHUNK', 4096):
             archive = lab.build(self.source, DEB, private=self.tmp, baseline=cache)
         self.start.assert_called_once()
-        self.assertEqual(len(attempts), 2)
-        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(len(deadlines), 1)
+        self.assertEqual(len(attempts), 5)
+        self.assertEqual(attempts[1:4], [attempts[1]] * 3)
+        for call, offset, count in zip(attempts[::2], (0, 4096, 8192), (4096, 4096, 2048)):
+            self.assertIn(f'skip={offset}', call)
+            self.assertIn(f'count={count}', call)
         expected = io.BytesIO()
         lab.take_private_build(fixture(cache.inputs['build']), expected, DEB)
         self.assertEqual(archive.read_bytes(), expected.getvalue())
         self.assertFalse(cache.slot.exists())
 
     def test_collection_errors_never_seed_or_leak_private_details(self):
-        def short(command, consume, *, deadline):
-            consume(io.BytesIO(fixture(cache.inputs['build']).read(513)))
+        def short(command, consume, **options):
+            if 'dd' in command:
+                return consume(io.BytesIO(b'short'))
+            return build_reply(command, consume, fixture(cache.inputs['build']).getvalue())
 
-        def malformed(command, consume, *, deadline):
-            consume(io.BytesIO(b'X' * 512))
+        def malformed(command, consume, **options):
+            return build_reply(command, consume, b'X' * 512)
+
+        def truncated(command, consume, **options):
+            return build_reply(command, consume, fixture(cache.inputs['build']).read(513))
 
         full = OSError(errno.ENOSPC, 'private detail', '/private/path')
-        for fault, count, message in ((short, 2, 'during a tar member'), (malformed, 1, 'Invalid private archive'),
+        for fault, count, message in ((short, 1 + lab.BUILD_TRIES, 'Short private build chunk'),
+                                      (malformed, 2, 'Invalid private archive'), (truncated, 2, 'during a tar member'),
                                       (full, 1, r'collecting the private build \(ENOSPC\)')):
             cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
             with self.subTest(message=message), tempfile.TemporaryDirectory(dir=self.tmp) as tmp, \
@@ -155,10 +182,15 @@ class Baselines(unittest.TestCase):
                 self.assertEqual(transfer.call_count, count)
                 self.assertIsNone(cache.pending)
                 self.assertNotIn('artifact', cache.record)
+                self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_exhausted_deadline_does_not_start_a_second_transfer(self):
-        with patch.object(lab.time, 'monotonic', side_effect=[0, lab.TRANSFER_SECONDS]), \
-                patch.object(lab, 'private_transfer', side_effect=lab.InterruptedTransfer('short')) as transfer:
+        def late(*args, **kwargs):
+            clock.return_value = lab.TRANSFER_SECONDS
+            raise lab.InterruptedTransfer('short')
+
+        with patch.object(lab.time, 'monotonic', return_value=0) as clock, \
+                patch.object(lab, 'private_transfer', side_effect=late) as transfer:
             with self.assertRaisesRegex(lab.Failed, 'timed out'):
                 lab.collect_build('fixture', self.tmp / 'archive', DEB)
         transfer.assert_called_once()

@@ -59,6 +59,8 @@ jobs = set()  # still to remove from the cluster
 SOURCE_BYTES = 128 * 1024**2
 SOURCE_OBJECTS = 100000
 BUILD_BYTES = 1024**3
+BUILD_CHUNK = 4 * 1024**2
+BUILD_TRIES = 3
 RESULT_BYTES = 4 * 1024**3
 MAX_ENTRIES = 50000
 GPU_NODES = {'intel': ['lab66', 'lab74'], 'amd': ['lab71']}
@@ -508,48 +510,119 @@ class InterruptedTransfer(Failed):
     """The sender stopped before delivering a complete archive."""
 
 
-def collect_build(where, archive, package, *, cancelled=None):
-    """Retry only the read of the finished tar, from byte zero in the same pod."""
-    command = [*KUBECTL, 'exec', where, '--', 'cat', '/work/private.tar']
-    deadline = time.monotonic() + TRANSFER_SECONDS
-    with archive.open('xb') as output:
-        for attempt in range(2):
-            if cancelled is not None and cancelled.is_set():
-                raise Failed(f'Cancelled {package}.')
-            try:
-                private_transfer(command, lambda stream: take_private_build(stream, output, package),
-                                 deadline=deadline)
-                return
-            except InterruptedTransfer as error:
-                if time.monotonic() >= deadline:
-                    raise Failed('Private build transfer timed out.') from error
-                if attempt:
-                    raise
-                say(package, f'{error} Retrying the private build transfer.')
-                output.seek(0)
-                output.truncate()
-
-
-def private_transfer(command, consume, *, deadline=None):
-    """Bound both reads and the final wait. Never wait for a rejected writer to finish."""
-    if deadline is not None and time.monotonic() >= deadline:
+def check_transfer(deadline, cancelled):
+    if cancelled is not None and cancelled.is_set():
+        raise Failed('Cancelled private build transfer.')
+    if time.monotonic() >= deadline:
         raise Failed('Private build transfer timed out.')
+
+
+def fetch_build(where, stream, *, deadline, cancelled=None):
+    """Copy the completed file from one pod into empty private scratch space and verify it."""
+    command = [*KUBECTL, 'exec', where, '--']
+
+    def read(args, limit, offset=None):
+        def bounded(pipe):
+            data = pipe.read(limit + 1)
+            if len(data) > limit:
+                raise Failed('Excess private build transfer data.')
+            if offset is not None and len(data) != limit:
+                raise InterruptedTransfer('Short private build chunk.')
+            return data
+
+        for attempt in range(BUILD_TRIES):
+            check_transfer(deadline, cancelled)
+            try:
+                data = private_transfer([*command, *args], bounded, deadline=deadline, cancelled=cancelled)
+            except InterruptedTransfer:
+                check_transfer(deadline, cancelled)
+                if attempt + 1 == BUILD_TRIES:
+                    raise
+                part = 'metadata' if offset is None else f'chunk at byte {offset}'
+                say('build', f'Retrying private build {part}.')
+            else:
+                check_transfer(deadline, cancelled)
+                return data
+
+    # Check the size before hashing. Only fixed paths and controller integers reach the pod.
+    metadata = read(['sh', '-ec', '''
+        file=/work/private.tar
+        test -f "$file" && test ! -L "$file" || exit 1
+        size=$(stat -c %s "$file")
+        test "$size" -gt 0 && test "$size" -le "$1" || exit 1
+        printf '%s\\n' "$size"
+        exec sha256sum < "$file"
+    ''', 'build', str(BUILD_BYTES)], 128)
+    match = re.fullmatch(rb'([1-9][0-9]{0,9})\n([0-9a-f]{64})  -\n', metadata)
+    if not match or int(match[1]) > BUILD_BYTES:
+        raise Failed('Invalid private build size or checksum.')
+    size = int(match[1])
+    for offset in range(0, size, BUILD_CHUNK):
+        count = min(BUILD_CHUNK, size - offset)
+        data = read(['dd', 'if=/work/private.tar', 'bs=64K', 'iflag=skip_bytes,count_bytes,nofollow,nonblock',
+                     f'skip={offset}', f'count={count}', 'status=none'], count, offset)
+        # Commit bytes only after an exact read and a successful exec exit.
+        if stream.write(data) != count:
+            raise Failed('Incomplete private build write.')
+
+    if stream.seek(0, os.SEEK_END) != size:
+        raise Failed('Private build size mismatch.')
+    stream.seek(0)
+    digest = hashlib.sha256()
+    while block := stream.read(BUILD_CHUNK):
+        check_transfer(deadline, cancelled)
+        digest.update(block)
+    if digest.hexdigest().encode() != match[2]:
+        raise Failed('Private build checksum mismatch.')
+    stream.seek(0)
+    check_transfer(deadline, cancelled)
+
+
+def collect_build(where, archive, package, *, cancelled=None):
+    """Only expose the sanitized archive once both transfer and tar validation succeed."""
+    deadline = time.monotonic() + TRANSFER_SECONDS
+    with tempfile.TemporaryFile(dir=archive.parent) as raw:
+        fetch_build(where, raw, deadline=deadline, cancelled=cancelled)
+        with tempfile.NamedTemporaryFile(dir=archive.parent) as output:
+            take_private_build(raw, output, package)
+            output.flush()
+            check_transfer(deadline, cancelled)
+            os.link(output.name, archive)
+
+
+def private_transfer(command, consume, *, deadline=None, cancelled=None):
+    """Bound both reads and the final wait. Never wait for a rejected writer to finish."""
+    if deadline is None:
+        deadline = time.monotonic() + TRANSFER_SECONDS
+    check_transfer(deadline, cancelled)
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as sender:
-        seconds = TRANSFER_SECONDS if deadline is None else max(0, deadline - time.monotonic())
-        timer = threading.Timer(seconds, sender.kill)
-        timer.start()
+        done = threading.Event()
+
+        def watchdog():
+            while (left := deadline - time.monotonic()) > 0:
+                if cancelled is not None and cancelled.is_set():
+                    break
+                if done.wait(left if cancelled is None else min(left, 0.2)):
+                    return
+            sender.kill()
+
+        guard = threading.Thread(target=watchdog)
         try:
-            consume(sender.stdout)
+            guard.start()
+            result = consume(sender.stdout)
             sender.stdout.close()
             if sender.wait():
                 raise InterruptedTransfer('Private transfer failed or timed out.')
+            return result
         except (EOFError, zlib.error, UnicodeError) as error:
             raise Failed('Invalid private archive.') from error
         finally:
-            timer.cancel()
+            done.set()
             if sender.poll() is None:
                 sender.kill()
+            if guard.is_alive():
+                guard.join()
 
 
 def private_members(stream, *, build):

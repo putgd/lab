@@ -2,6 +2,7 @@
 import argparse
 import concurrent.futures
 import gzip
+import hashlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
 import io
@@ -237,7 +238,7 @@ class Private(unittest.TestCase):
                     patch.object(lab, 'start') as start, patch.object(lab, 'pod', return_value='test'), \
                     patch.object(lab, 'run') as send, patch.object(lab, 'follow', return_value=True), \
                     patch.object(snap, 'pack', return_value=ordinary) as thin, \
-                    patch.object(lab, 'private_transfer'), patch.object(lab, 'remove'):
+                    patch.object(lab, 'collect_build'), patch.object(lab, 'remove'):
                 lab.build(snap, 'ubuntu26.04', private=private)
             values = start.call_args.args[2]
             if private:
@@ -517,6 +518,51 @@ class Transfers(unittest.TestCase):
             with self.subTest(cut=cut), self.assertRaises(lab.InterruptedTransfer):
                 lab.take_private_build(io.BytesIO(raw[:cut]), io.BytesIO(), 'ubuntu26.04')
 
+    def test_real_build_commands_read_unaligned_offsets_and_preserve_existing_output(self):
+        popen = subprocess.Popen
+
+        def local(command, **options):
+            self.assertEqual(command[:len(lab.KUBECTL) + 3], [*lab.KUBECTL, 'exec', 'pod', '--'])
+            args = [arg.replace('/work/private.tar', 'private.tar') for arg in command[command.index('--') + 1:]]
+            self.assertIn(args[0], ('sh', 'dd'))
+            return popen(args, cwd=folder, **options)
+
+        raw = self.stream([self.deb, *self.contents]).getvalue()
+        with tempfile.TemporaryDirectory() as folder, patch.object(subprocess, 'Popen', local), \
+                patch.object(lab, 'BUILD_CHUNK', 4097), patch.object(lab, 'BUILD_BYTES', len(raw)):
+            pod_file, output = Path(folder) / 'private.tar', Path(folder) / 'clean.tar'
+            pod_file.write_bytes(raw)
+            lab.collect_build('pod', output, 'ubuntu26.04')
+            expected = io.BytesIO()
+            lab.take_private_build(io.BytesIO(raw), expected, 'ubuntu26.04')
+            self.assertEqual(output.read_bytes(), expected.getvalue())
+            output.write_bytes(b'existing')
+            with self.assertRaises(FileExistsError):
+                lab.collect_build('pod', output, 'ubuntu26.04')
+            self.assertEqual(output.read_bytes(), b'existing')
+            self.assertEqual(set(Path(folder).iterdir()), {pod_file, output})
+
+    def test_invalid_metadata_or_bytes_never_reach_the_tar_reader(self):
+        sha = hashlib.sha256(b'abc').hexdigest().encode()
+        good = b'3\n' + sha + b'  -\n'
+
+        def transfer(command, consume, **options):
+            return consume(io.BytesIO(metadata if 'sh' in command else payload))
+
+        invalid = [b'', b'0' + good[1:], b'-' + good, b'03' + good[1:], good[:-1], good + b'x',
+                   str(lab.BUILD_BYTES + 1).encode() + good[1:], good.replace(sha, sha[:-1]),
+                   good.replace(sha, b'X' * 64), b'x' * 129]
+        cases = [(data, b'', 1) for data in invalid] + [(good, b'xyz', 2), (good, b'abcd', 2)]
+        for metadata, payload, calls in cases:
+            with self.subTest(metadata=metadata, payload=payload), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(lab, 'private_transfer', side_effect=transfer) as read, \
+                    patch.object(lab, 'take_private_build') as sanitize:
+                with self.assertRaises(lab.Failed):
+                    lab.collect_build('pod', Path(folder) / 'clean.tar', 'ubuntu26.04')
+                self.assertEqual(read.call_count, calls)
+                sanitize.assert_not_called()
+                self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_cancelled_transfer_never_reopens_the_pod(self):
         cancelled = threading.Event()
 
@@ -529,6 +575,19 @@ class Transfers(unittest.TestCase):
                 with self.assertRaisesRegex(lab.Failed, 'Cancelled'):
                     lab.collect_build('pod', Path(folder) / name, 'ubuntu26.04', cancelled=cancelled)
             read.assert_called_once()
+
+    def test_cancellation_stops_a_sender_stalled_after_stdout_closes(self):
+        cancelled = threading.Event()
+        command = [sys.executable, '-c', 'import os, time; os.close(1); time.sleep(8)']
+
+        def consume(pipe):
+            self.assertEqual(pipe.read(1), b'')
+            cancelled.set()
+
+        start = time.monotonic()
+        with self.assertRaises(lab.InterruptedTransfer):
+            lab.private_transfer(command, consume, cancelled=cancelled)
+        self.assertLess(time.monotonic() - start, 4)
 
     def test_results_bound_entries_sizes_and_retain_long_paths(self):
         with tempfile.TemporaryDirectory() as folder:

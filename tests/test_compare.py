@@ -12,9 +12,9 @@ from unittest.mock import patch
 import compare
 from baseline import recipe as build_recipe
 if __package__:
-    from .test_baseline import fixture, IMAGE
+    from .test_baseline import build_reply, fixture, IMAGE
 else:
-    from test_baseline import fixture, IMAGE
+    from test_baseline import build_reply, fixture, IMAGE
 
 lab = compare.lab
 RECIPE = 'history.saved_copy_strip'
@@ -157,9 +157,11 @@ class Pictures(unittest.TestCase):
         original = lab.run
 
         def build(source, package, **kwargs):
-            def transfer(command, consume, *, deadline):
-                started.append(source.identity['kind'])
-                consume(fixture(build_recipe(lab, source, package, IMAGE)['build']))
+            def transfer(command, consume, **options):
+                if 'sh' in command:
+                    started.append(source.identity['kind'])
+                raw = fixture(build_recipe(lab, source, package, IMAGE)['build']).getvalue()
+                return build_reply(command, consume, raw)
 
             def send(*args, **options):
                 if args[0] == 'git':
