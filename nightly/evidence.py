@@ -188,6 +188,8 @@ def compact(result, rows, local):
     if not all(re.fullmatch(SHA, result[key] or '') for key in ('build', 'driver')):
         raise ValueError('Missing source identity')
     clean = {k: result[k] for k in ('release', 'date', 'build', 'driver', 'scheduled')}
+    if 'published_at' in result:
+        clean['published_at'] = report.publication_time(result['published_at'])
     clean.update(desktops=[], providers={})
     expected = [(f'{desktop} ({package})', local) for desktop, package in rows]
     expected.extend((d + ' (appimage)', ['long_recording']) for d in ('kubuntu', 'aurora'))
@@ -236,11 +238,12 @@ def save(path, value):
     temp.replace(path)
 
 
-def canary(root, version, previous, today):
+def canary(root, version, previous, today, expected=None):
     """Keep Imgur daily and the drive checkout weekly between releases. No new pass history."""
     header = re.match(r'# Nightly checks for v([0-9.]+-nightly)\n\nBuild (' + SHA + r')\n', previous)
-    if not header or header[1] != version:
+    if not header or header[1] != version or (expected is not None and header[2] != expected):
         raise ValueError('Cannot identify the previously tested build')
+    print(f'no new nightly, last tested v{version}')
     day = today.isoformat()
     state = root / 'canary.json'
     if f'**v{version}** · {day}T' in previous:
@@ -278,7 +281,7 @@ def keep_failures(root, work, version, result):
                 shutil.copytree(folder, target, symlinks=True)
 
 
-def scheduled(root, version, rows, local, labels, run):
+def scheduled(root, version, rows, local, labels, run, *, expected=None):
     """Finish a pending record before starting a new release. Only the sanitized fields enter the queue."""
     root.mkdir(parents=True, exist_ok=True)
     pending = root / 'pending.json'
@@ -298,7 +301,7 @@ def scheduled(root, version, rows, local, labels, run):
         flush()
     previous = read(record(version))
     if previous is not None:
-        canary(root, version, previous, datetime.datetime.now(datetime.timezone.utc).date())
+        canary(root, version, previous, datetime.datetime.now(datetime.timezone.utc).date(), expected)
         return
     with tempfile.TemporaryDirectory() as work:
         result = run(version, Path(work))
