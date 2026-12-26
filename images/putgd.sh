@@ -87,10 +87,17 @@ EOF
     gh run download "$run" -R "$repo" -n "$artifact" -D "$dir/all"
   else
     gh release download "v$what" -R "$repo" -p "$pattern" -p SHA256SUMS -D "$dir/all"
-    (cd "$dir/all" && sha256sum --quiet --check --ignore-missing SHA256SUMS)
   fi
   files=$(find "$dir/all" -type f \( -name '*.AppImage' -o -name '*.rpm' -o -name '*.deb' -o -name '*.pkg.tar.zst' \))
   [ "$(wc -l <<< "$files")" = 1 ] && [ -n "$files" ] || { echo "$format: expected one package, got: $files" >&2; exit 1; }
+  if [ -z "$run" ]; then
+    # BusyBox has no --ignore-missing. Require one digest for the exact file we will install.
+    local expected actual
+    expected=$(awk -v name="${files##*/}" '$2 == name || $2 == "*" name {print $1}' "$dir/all/SHA256SUMS")
+    actual=$(sha256sum < "$files")
+    [[ $expected =~ ^[a-f0-9]{64}$ && $expected == "${actual%% *}" ]] ||
+      { echo "$format: missing, duplicate or mismatched release checksum" >&2; exit 1; }
+  fi
   mv "$files" "$dir/package/"
   push_folder "$dir" "putgd:$what-$format" >&2
   find "$dir" -depth -delete
