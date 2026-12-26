@@ -176,7 +176,7 @@ The command prints the private manifest path at startup. Wait for it to finish b
 
 ```sh
 read -r -p 'Comparison manifest: ' REPORT
-jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,wallSeconds,overlapBuild,before,after,problem}' "$REPORT"
+jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,privateTransfer,wallSeconds,overlapBuild,before,after,problem}' "$REPORT"
 PAIR=$(dirname "$REPORT")
 if jq -e '.frame and .before.picture and .after.picture' "$REPORT" >/dev/null; then
   sha256sum "$PAIR/before.png" "$PAIR/after.png"
@@ -195,11 +195,17 @@ Read the verdicts and any `problem` fields. Open each available `receipt` relati
 - `1` — At least one check returned `failed` or `couldnt-run` with valid evidence. With `--overlap-build`, `couldnt-run` on either side returns `2` instead. A pair may be unavailable.
 - `2` — Setup, controller or evidence integrity errors take priority over a failed check. Two passes without a pair also return `2`.
 
-**Interrupted transfers.** [Offset recovery](https://github.com/putgd/lab/pull/45) covers only downloads of finished private build archives. The controller allows up to three attempts for the initial size and checksum read and for each interrupted chunk. It resumes at that chunk’s starting byte in the same pod. All reads share a four-minute budget per archive. Invalid metadata, extra bytes, a SHA-256 mismatch or invalid archive contents stop collection. The source, package with catalog, and harness uploads each get one attempt. So does the private result download. A missing required receipt returns `2` even after a logged pass.
+**Interrupted transfers.** By default, [offset recovery](https://github.com/putgd/lab/pull/45) resumes a private build download at the start of the interrupted chunk. With `--compress`, the download restarts at byte zero in the same pod. The controller allows up to three attempts for the initial size and checksum read and three for each chunk or the entire gzip stream. All reads share a four-minute budget per archive. Invalid metadata, extra bytes, a SHA-256 mismatch or invalid archive contents stop collection. The source, package with catalog, and harness uploads each get one attempt. So does the private result download. A missing required receipt returns `2` even after a logged pass.
 
 ### Optional comparison modes
 
 Start with the [comparison harness setup](#set-up-the-comparison-harness). The examples assume the Kubuntu folder check. For a different local recipe, change or omit `--frame`. For another desktop, update the package filename in the published baseline prompt to match its native asset.
+
+**Compress private transfers.** Add `--compress` to the [basic command](#run-a-basic-comparison) or any other `compare.py` example. Each private build sends the package and full UI catalog to the controller with gzip level 1. The controller also compresses desktop uploads, including verified cache hits. Published baselines, source and harness uploads, and result downloads stay unchanged.
+
+The controller checks the expanded size and SHA-256, then validates and repacks the archive. The desktop checks the compressed upload’s SHA-256 before extraction. These checks verify transfer integrity. They cannot establish that the build is trustworthy.
+
+The manifest records `privateTransfer` as `gzip-1` when requested. Compression leaves compilation and desktop checks unchanged. Compare logged byte counts and transfer times for otherwise identical runs with the same cache state. Use `before.elapsedSeconds` and `after.elapsedSeconds` for each side. Only `--overlap-build` also reports `wallSeconds` for the pair.
 
 **Rebuild both sides.** When dependencies change, add `--cold` to the [basic command](#run-a-basic-comparison) to rebuild both sides without caching. Omit `--published-nightly`, `--package-sha256`, `--trusted-compiler`, `--compiler-seed`, `--overlap-build` and `--edit`.
 
@@ -213,7 +219,7 @@ Start with the [comparison harness setup](#set-up-the-comparison-harness). The e
 )
 ```
 
-Without `--compiler-seed`, the first branch build starts with an empty compiler cache. Both archive downloads support offset recovery. Omit `--edit` for one pair. With it, the controller offers one more build only if each check returned `passed` or `failed` and the first comparison did not exit `2`.
+Without `--compiler-seed`, the first branch build starts with an empty compiler cache. Omit `--edit` for one pair. With it, the controller offers one more build only if each check returned `passed` or `failed` and the first comparison did not exit `2`.
 
 1. At the prompt, type `stop` and press Enter to keep the first result. To continue, make and review the edit, including staged, unstaged and nonignored new files. Type `rebuild` and press Enter within ten minutes. An invalid command, EOF or timeout returns `2`. The 75-minute overall limit and 60-minute compiler pod limit still apply while you edit.
 2. Leave the authorized files unchanged until the run finishes. Keep the same checkout, branch, HEAD, nightly ref, harness and builder. The second comparison uses the same baseline. The command returns the higher of the two exit codes.
