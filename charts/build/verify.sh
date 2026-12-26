@@ -9,17 +9,180 @@ fi
 case "$VERIFY" in
   contracts)
     echo "== Preparing Python contract dependencies"
-    bash tools/ci/install-packages.sh --no-install-recommends dwz psmisc python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr zstd
+    failed=0
+    unset PUTGD_MAP_HARNESS PYTHONPATH
+    export GIT_NO_LAZY_FETCH=1 PYTHONDONTWRITEBYTECODE=1
+    umask 022
+    packages=(dwz psmisc python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr zstd)
+    runner=tools/ci/contracts.py
+    stage=tools/ci/harness_tree.py
+    helper=tools/lab/surface_map/harness.py
+    # Registry-only releases have the old helper but no staged contracts.
+    pinned=false
+    if [[ -f $stage || -f tools/maintenance/harness.py ]] || grep -q -- '--harness' "$runner"; then
+      pinned=true
+      if [[ -f tools/maintenance/harness.py ]]; then helper=tools/maintenance/harness.py; fi
+      packages+=(curl ffmpeg fontconfig fonts-liberation gnu-coreutils nodejs python3-gi qemu-utils)
+    fi
+    bash tools/ci/install-packages.sh --no-install-recommends "${packages[@]}" || failed=1
+    if $pinned; then
+      # test_surface_release_checks needs headless Chrome. Ubuntu's Chromium is a snap.
+      # Select only Google's active primary key and its signing subkeys from the
+      # downloaded bundle (https://www.google.com/linuxrepositories/).
+      # The CI image's /etc/apt is mode 0700. The _apt verifier needs to
+      # traverse the public key's path, just as it does for Ubuntu's keyring.
+      root=${PUTGD_VERIFY_ROOT:-}
+      apt_root=$root/etc/apt
+      key=$root/usr/share/keyrings/putgd-chrome.asc
+      source_file=$apt_root/sources.list.d/putgd-chrome.sources
+      install_chrome() {
+        mkdir -p "$root/usr/share/keyrings" || return 1
+        curl -fsSL --proto '=https' --retry 3 --max-time 30 --retry-max-time 90 -o "$key" \
+          https://dl.google.com/linux/linux_signing_key.pub || return 1
+        cat > "$source_file" <<EOF || return 1
+Types: deb
+URIs: https://dl.google.com/linux/chrome/deb/
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: $key EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+EOF
+        PUTGD_PKG_ATTEMPTS=3 PUTGD_PKG_BACKOFF=5 PUTGD_PKG_TIMEOUT=180 PUTGD_PKG_STALL=90 \
+          bash tools/ci/install-packages.sh --no-install-recommends google-chrome-stable
+      }
+      if ! install_chrome; then
+        echo "== Failed to install Chrome for surface contracts"
+        failed=1
+      fi
+      # Chrome's postinstall can add a second source in this disposable image.
+      for file in "$key" "$source_file" "$apt_root"/sources.list.d/google-chrome.{list,sources}; do
+        if [[ -f $file ]]; then rm -- "$file" || failed=1; fi
+      done
+      tmp=$(mktemp -d /tmp/pg.XXXXXX)
+      chown putgd-ci:putgd-ci "$tmp"
+      pin=$tmp/test-harness
+    fi
     # Permission contracts must run without root’s write override.
     chown -R putgd-ci:putgd-ci "$PWD"
-    failed=0
-    for group in release lab proton evidence; do
+    run=(runuser -u putgd-ci --)
+    check() {
+      local group=$1
+      shift
       echo "== Running $group contracts"
-      if ! runuser -u putgd-ci -- python3 tools/ci/contracts.py "$group"; then
+      if ! "${run[@]}" "$@"; then
         echo "== Failed $group contracts"
         failed=1
       fi
-    done
+    }
+    check release python3 "$runner" release
+    if ! $pinned; then
+      check lab python3 "$runner" lab
+    elif [[ ! -f $stage || ! -f $helper ]] || ! "${run[@]}" python3 -I -B -S "$helper" "$pin"; then
+      echo "== Cannot stage lab and surface contracts with this source's harness pin"
+      failed=1
+    else
+      check lab python3 -B "$runner" lab --harness "$pin"
+      # The recorder fixture copies sleep as putgd-record. Ubuntu's multicall
+      # executable rejects that name. Use the standalone GNU binary here only.
+      if ! gnu_sleep=$(command -v gnusleep) || ! "${run[@]}" mkdir "$tmp/bin" ||
+         ! "${run[@]}" ln -s "$gnu_sleep" "$tmp/bin/sleep"; then
+        echo "== Cannot prepare GNU sleep for recorder contracts"
+        failed=1
+      fi
+      surface_env=(env CI=true PATH="$tmp/bin:$PATH")
+      check surface "${surface_env[@]}" python3 -B "$runner" surface --harness "$pin"
+      check provenance env PUTGD_MAP_HARNESS="$pin" python3 -B -m pytest -v -p no:cacheprovider \
+        tests/desktop/test_surface_harness.py \
+        tests/desktop/test_surface_live_evidence.py::GatePinProvenance \
+        tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
+        --junitxml=build/contracts/desktop-provenance.xml
+      check desktop "${surface_env[@]}" python3 -B - "$pin" <<'PYTHON'
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from xml.etree import ElementTree
+from tools.ci import contracts, harness_tree
+
+# Both unittest and pytest can exit zero on skips. Match their summary lines,
+# including pytest counts such as "11 passed, 1 subtests skipped".
+skip_summary = re.compile(
+    r'^(?:OK \(skipped=\d+|'
+    r'(?:=+ )?(?:\d+ \w+(?: \w+)*, )*\d+ (?:subtests? )?skipped\b)'
+)
+
+# The staged groups use the pin's copies except for the desktop map tests.
+# Keep exercising new or edited suites on the app too, with its offline driver.
+pin = Path(sys.argv[1])
+harness_tree.harness.verify(pin)
+failed = False
+for suite in sorted(Path('tests/desktop').glob('test_*.py')):
+    if suite.name == 'test_surface_harness.py' or str(suite) in harness_tree.MAP_TESTS:
+        continue
+    if (pin / suite).is_file() and suite.read_bytes() == (pin / suite).read_bytes():
+        continue
+    print('== Running desktop copy of', suite, flush=True)
+    # unittest writes its summary to stderr. Keep streaming both channels.
+    with subprocess.Popen(contracts.suite_command(str(suite)), stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors='replace') as process:
+        for line in process.stdout:
+            print(line, end='', flush=True)
+            if skip_summary.match(line):
+                print('Skipped desktop contracts in', suite, flush=True)
+                failed = True
+    if process.returncode:
+        failed = True
+
+
+def check_lab(path):
+    # A successful maintenance-only lab report must never stand in for the pin.
+    rows = json.loads(path.read_text())['suites']
+    ran = set()
+    for row in rows:
+        command = row['command']
+        if not isinstance(command, list) or not command or not isinstance(command[-1], str):
+            raise ValueError('Invalid lab suite command')
+        ran.add(command[-1])
+    expected = {s for s in contracts.suites('lab', pin) if s.startswith('tests/desktop/')}
+    if not expected or expected - ran:
+        raise ValueError(f'Missing pinned lab contracts: {sorted(expected - ran)}')
+
+
+def check_log(path):
+    # The lab JSON has suite exit codes only.
+    skipped = []
+    with path.open() as log:
+        empty = True
+        for line in log:
+            if line.strip():
+                empty = False
+            if skip_summary.match(line):
+                skipped.append(line.rstrip())
+        if empty:
+            raise ValueError('Empty lab log')
+    if skipped:
+        raise ValueError('Skipped lab contracts: ' + ', '.join(skipped))
+
+
+def check_junit(path):
+    cases = ElementTree.parse(path).findall('.//testcase')
+    if not cases or any(case.find('skipped') is not None for case in cases):
+        raise ValueError('Empty or skipped contracts')
+
+
+for name, validate in [('lab-contracts.json', check_lab), ('lab-contracts.log', check_log),
+                       ('surface-tests.xml', check_junit), ('desktop-provenance.xml', check_junit)]:
+    try:
+        validate(Path('build/contracts') / name)
+    except (OSError, ValueError, LookupError, TypeError, ElementTree.ParseError) as error:
+        print(f'== Invalid or missing {name}: {error}')
+        failed = True
+sys.exit(failed)
+PYTHON
+    fi
+    check proton python3 "$runner" proton
+    check evidence python3 "$runner" evidence
     exit "$failed" ;;
   unit) preset=dev; scale=3 ;;
   sanitizers) preset=clang-asan; scale=5 ;;
