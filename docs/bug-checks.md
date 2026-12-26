@@ -142,7 +142,7 @@ Private source checks require a native package the lab builds. For an AppImage, 
 
 ## Compare nightly and a branch
 
-Run this **instead of** the single desktop command. Keep the app branch unchanged. The controller uses your local `origin/nightly` as **before**, then snapshots and builds your branch for **after**. Each side runs the same recipe in a fresh session with the same harness, desktop profile, desktop worker and package format. Kubernetes schedules builds separately.
+Run this **instead of** the single desktop command. Keep the app branch unchanged. A fetch in any linked worktree can update `origin/nightly` and invalidate a published comparison. Use a separate clone when other jobs may fetch during the run. By default, the controller uses your local `origin/nightly` as **before**, then snapshots and builds your branch for **after**. Each side runs the same recipe in a fresh session with the same harness, desktop profile, desktop worker and package format. Kubernetes schedules builds separately.
 
 ### Set up the comparison harness
 
@@ -176,12 +176,12 @@ The command prints the private manifest path at startup. Wait for it to finish b
 
 ```sh
 read -r -p 'Comparison manifest: ' REPORT
-jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,before,after,problem}' "$REPORT"
+jq '{baseline,nightlyTip,firstParentBehind,branchBase,branchBaseFirstParentBehind,branchBaseFirstParentAhead,branchBaseProblem,publishedTag,harness,desktop,desktopImage,package,node,recipe,frame,wallSeconds,overlapBuild,before,after,problem}' "$REPORT"
 PAIR=$(dirname "$REPORT")
 if jq -e '.frame and .before.picture and .after.picture' "$REPORT" >/dev/null; then
   sha256sum "$PAIR/before.png" "$PAIR/after.png"
 else
-  jq '{problem, before: (.before | if . then {result,reported,problem} else null end), after: (.after | if . then {result,reported,problem} else null end)}' "$REPORT"
+  jq '{problem, wallSeconds, overlapBuild, before: (.before | if . then {result,reported,problem} else null end), after: (.after | if . then {result,reported,problem} else null end)}' "$REPORT"
 fi
 ```
 
@@ -192,7 +192,7 @@ Check `before.cache`. A `hit` skips only the baseline build. The controller can 
 Read the verdicts and any `problem` fields. Open each available `receipt` relative to the manifest directory. If baseline verification stopped the run, the branch side may be absent.
 
 - `0` — Both checks passed and the controller saved a pair. Inspect it to judge the change.
-- `1` — At least one check returned `failed` or `couldnt-run` with valid evidence. A pair may be unavailable.
+- `1` — At least one check returned `failed` or `couldnt-run` with valid evidence. With `--overlap-build`, `couldnt-run` on either side returns `2` instead. A pair may be unavailable.
 - `2` — Setup, controller or evidence integrity errors take priority over a failed check. Two passes without a pair also return `2`.
 
 **Interrupted transfers.** [Offset recovery](https://github.com/putgd/lab/pull/45) covers only downloads of finished private build archives. The controller allows up to three attempts for the initial size and checksum read and for each interrupted chunk. It resumes at that chunk’s starting byte in the same pod. All reads share a four-minute budget per archive. Invalid metadata, extra bytes, a SHA-256 mismatch or invalid archive contents stop collection. The source, package with catalog, and harness uploads each get one attempt. So does the private result download. A missing required receipt returns `2` even after a logged pass.
@@ -201,7 +201,7 @@ Read the verdicts and any `problem` fields. Open each available `receipt` relati
 
 Start with the [comparison harness setup](#set-up-the-comparison-harness). The examples assume the Kubuntu folder check. For a different local recipe, change or omit `--frame`. For another desktop, update the package filename in the published baseline prompt to match its native asset.
 
-**Rebuild both sides.** When dependencies change, add `--cold` to the [basic command](#run-a-basic-comparison) to rebuild both sides without caching. Omit `--published-nightly`, `--package-sha256`, `--trusted-compiler`, `--compiler-seed` and `--edit`.
+**Rebuild both sides.** When dependencies change, add `--cold` to the [basic command](#run-a-basic-comparison) to rebuild both sides without caching. Omit `--published-nightly`, `--package-sha256`, `--trusted-compiler`, `--compiler-seed`, `--overlap-build` and `--edit`.
 
 **Compare one more edit.** Use this only for a reviewed development branch whose code and build steps you trust. Keep the reviewed app worktree unchanged from launch until the edit prompt. Each snapshot’s commit must differ from both the baseline and the local `origin/nightly` tip. Use a digest-pinned builder and a branch other than `main` or `nightly`. Detached HEAD is ineligible. Run in the foreground.
 
@@ -217,7 +217,7 @@ Without `--compiler-seed`, the first branch build starts with an empty compiler 
 
 1. At the prompt, type `stop` and press Enter to keep the first result. To continue, make and review the edit, including staged, unstaged and nonignored new files. Type `rebuild` and press Enter within ten minutes. An invalid command, EOF or timeout returns `2`. The 75-minute overall limit and 60-minute compiler pod limit still apply while you edit.
 2. Leave the authorized files unchanged until the run finishes. Keep the same checkout, branch, HEAD, nightly ref, harness and builder. The second comparison uses the same baseline. The command returns the higher of the two exit codes.
-3. Compare `manifest.json` and `edit/manifest.json`. Check that `after.snapshot.tree` changed as intended and `after.compiler.podUid` stayed the same. Look for cache hits in the log named by `after.compiler.log` under each manifest’s `after/` directory.
+3. Compare `manifest.json` and `edit/manifest.json`. Check that `after.snapshot.tree` changed as intended and `after.compiler.podUid` stayed the same. Look for cache hits in the log named by `after.compiler.log` under each manifest’s `after/` directory. With `--overlap-build`, resolve the log path from the manifest directory instead.
 
 **Use a compiler seed.** Only trusted native `ubuntu26.04` DEB builds can use this option. To refresh the seed, the lab operator fetches `origin/nightly` in the app checkout and runs `python3 -B "$LAB/prepare_seed.py" --source "$APP"`. It builds only the public merged nightly tip on `lab66`. Each successful preparation replaces the single development archive (at most 2 GiB). Private builds cannot write to it.
 
@@ -241,7 +241,13 @@ Both **before** and **after** still run the same check in fresh desktop sessions
 
 The controller rejects a version that is no longer the nearest tag. To allow a second edit, add `--trusted-compiler --edit` to this invocation. Check `publishedTag` and `baseline`. The `firstParentBehind` count measures the distance to `nightlyTip`. For the tested branch, read `branchBase` and `branchBaseFirstParentBehind`. If the tag is newer than that fork, read `branchBaseFirstParentAhead` instead. Either gap can explain a difference. If `branchBaseProblem` is present or the snapshot is missing, treat the distance as unknown.
 
-`before.cache` records the selection only. Check `before.result` and any errors, match `before.artifact.file` and `before.artifact.packageSha256` to the trusted package, and inspect the catalog and release hashes in `before.publishedProof`. A baseline verification error stops the run before the branch build. Both sides’ results stay private.
+`before.cache` records the selection only. Check `before.result` and any errors, match `before.artifact.file` and `before.artifact.packageSha256` to the trusted package, and inspect the catalog and release hashes in `before.publishedProof`. By default, the branch build waits for baseline verification. Both sides’ results stay private.
+
+**Overlap the branch build with the published check.** Only use this option if you trust the branch and its build steps. Add `--trusted-compiler --compiler-seed "$SEED_SHA256" --node lab71 --overlap-build` to the published Kubuntu command above. You must specify `lab71` explicitly. This authorizes upload and compilation of the reviewed snapshot on `lab66` before the controller verifies the published desktop. With `--edit`, review all changes again, including new files. Typing `rebuild` authorizes only that snapshot and starts a fresh published check.
+
+The desktops run one at a time on `lab71`. Only a verified `passed` or `failed` baseline lets the controller collect the branch archive. Otherwise it discards the build and returns `2`. If the build fails, the archive is invalid or the inputs have changed, the controller returns `2` without starting the branch desktop. Inspect `overlapBuild.status` even if `after` is absent.
+
+Use `wallSeconds` for each pair. Adding the two `elapsedSeconds` values counts shared time twice. `after.packageSeconds` and `overlapBuild.secondsToValidatedArchive` measure the same interval from build preparation through archive validation, including any wait for baseline verification.
 
 ## Compare both scrolling bugs
 
