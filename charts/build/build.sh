@@ -22,8 +22,15 @@ git config --global gc.autoDetach false
 git config --global advice.detachedHead false
 git config --global core.checkStat minimal # a copied folder has new inodes, but the same files
 git config --global core.trustctime false
-mkdir -p "/cache/$PACKAGE"
-exec 9> "/cache/$PACKAGE/lock"
+if [[ ${COMPILER_SESSION:-} == worktree ]]; then
+  [[ $PRIVATE == true && -z $VERIFY && -z $TAG && -z $BASE && $IMAGE =~ @sha256:[0-9a-f]{64}$ ]] || exit 2
+  [[ $COMMIT =~ ^[0-9a-f]{40}$ && $SOURCE_TREE =~ ^[0-9a-f]{40}$ && $COMMIT_COUNT =~ ^[1-9][0-9]*$ ]] || exit 2
+  [[ ! -e $src && ! -e /work/source.pack && ! -e /work/private.tar ]] || exit 2
+  cat > /work/source.pack
+else
+  mkdir -p "/cache/$PACKAGE"
+  exec 9> "/cache/$PACKAGE/lock"
+fi
 
 if [[ $PRIVATE == true ]]; then
   git init --quiet "$src"
@@ -64,6 +71,21 @@ git clean -fdq
 if [[ -n $VERIFY ]]; then
   [[ $PRIVATE == true ]] || exit 2
   exec bash /lab/verify.sh
+fi
+
+if [[ ${COMPILER_SESSION:-} == worktree ]]; then
+  [[ $(git rev-parse HEAD) == "$COMMIT" && $(git rev-parse HEAD^{tree}) == "$SOURCE_TREE" ]] || exit 2
+  # Require the declared size, including headroom above ccache's advisory target.
+  [[ $(stat -f -c %T /compiler) == tmpfs ]] || exit 2
+  read -r blocks size < <(stat -f -c '%b %S' /compiler)
+  (( blocks * size == 2 * 1024**3 )) || exit 2
+  unset "${!CCACHE_@}"
+  export CCACHE_CONFIGPATH=/dev/null CCACHE_DIR=/compiler CCACHE_UMASK=0077
+  export CCACHE_MAXSIZE=1536MiB CCACHE_MAXFILES=50000 CCACHE_COMPILERCHECK=content CCACHE_NODIRECT=1
+  export CCACHE_TEMPDIR=/compiler/tmp
+  mkdir -m 700 "$CCACHE_TEMPDIR"
+  export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+  ccache --zero-stats
 fi
 
 # made NAME KEY: was this made from the same inputs? remember NAME KEY: it is now.
@@ -145,6 +167,12 @@ if problem:
   mkdir /work/putgd
   (cd build/release-packages && cp SHA256SUMS build-info.json ./*."${FORMAT,,}" /work/putgd/)
   tar -C /work -cf /work/private.tar putgd catalog
+  if [[ ${COMPILER_SESSION:-} == worktree ]]; then
+    ccache --show-stats
+    cd /work
+    drop "$src" "$CCACHE_TEMPDIR"
+    exit 0
+  fi
   step "Private build ready"
   sleep 600 # the controller deletes this job after taking the archive
   exit 1

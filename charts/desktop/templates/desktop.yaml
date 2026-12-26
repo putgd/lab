@@ -6,6 +6,9 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ .Release.Name }}
+  {{- with .Values.sessionOwner }}
+  annotations: { lab.put.gd/session: {{ . | quote }} }
+  {{- end }}
 data:
   run: {{ .Values.test | toJson }}
   settings.json: {{ .Values.settings | toJson | quote }}
@@ -38,6 +41,9 @@ kind: Deployment
 metadata:
   name: {{ .Release.Name }}
   labels: {{ $labels | toJson }}
+  {{- with .Values.sessionOwner }}
+  annotations: { lab.put.gd/session: {{ . | quote }} }
+  {{- end }}
 spec:
   {{- if .Values.test }}
   backoffLimit: 0
