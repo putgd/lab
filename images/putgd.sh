@@ -24,7 +24,7 @@ fi
 push_folder() {
   if command -v crane >/dev/null; then # in the nightly, which has no way to a worker
     tar -czf "$1/layer.tar.gz" -C "$1/package" .
-    crane append --insecure -f "$1/layer.tar.gz" -t "192.168.68.72:30500/$2"
+    crane append --oci-empty-base --insecure -f "$1/layer.tar.gz" -t "192.168.68.72:30500/$2"
   else
     printf 'FROM scratch\nCOPY package/ /\n' > "$1/Containerfile"
     tar -c -C "$1" Containerfile package | build_and_push "$2"
@@ -87,10 +87,17 @@ EOF
     gh run download "$run" -R "$repo" -n "$artifact" -D "$dir/all"
   else
     gh release download "v$what" -R "$repo" -p "$pattern" -p SHA256SUMS -D "$dir/all"
-    (cd "$dir/all" && sha256sum --quiet --check --ignore-missing SHA256SUMS)
   fi
   files=$(find "$dir/all" -type f \( -name '*.AppImage' -o -name '*.rpm' -o -name '*.deb' -o -name '*.pkg.tar.zst' \))
   [ "$(wc -l <<< "$files")" = 1 ] && [ -n "$files" ] || { echo "$format: expected one package, got: $files" >&2; exit 1; }
+  if [ -z "$run" ]; then
+    # BusyBox has no --ignore-missing. Require one digest for the exact file we will install.
+    local expected actual
+    expected=$(awk -v name="${files##*/}" '$2 == name || $2 == "*" name {print $1}' "$dir/all/SHA256SUMS")
+    actual=$(sha256sum < "$files")
+    [[ $expected =~ ^[a-f0-9]{64}$ && $expected == "${actual%% *}" ]] ||
+      { echo "$format: missing, duplicate or mismatched release checksum" >&2; exit 1; }
+  fi
   mv "$files" "$dir/package/"
   push_folder "$dir" "putgd:$what-$format" >&2
   find "$dir" -depth -delete
