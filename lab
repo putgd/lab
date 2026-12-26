@@ -23,6 +23,7 @@ import argparse
 import concurrent.futures
 from contextlib import contextmanager
 import datetime
+import errno
 import functools
 import gzip
 import hashlib
@@ -402,12 +403,17 @@ def build(source, package, *, private=None, cancelled=None, baseline=None):
         raise Failed(f'{package} did not build. The whole log is {log}\n\n{tail(log, 60)}')
     if private is not None:
         archive = private / f'{package}.tar'
-        with archive.open('xb') as output:
-            private_transfer([*KUBECTL, 'exec', where, '--', 'cat', '/work/private.tar'],
-                             lambda stream: take_private_build(stream, output, package))
-        remove(name)
-        if baseline is not None:
-            baseline.built(archive, name)
+        stage = 'collecting the private build'
+        try:
+            collect_build(where, archive, package)
+            stage = 'removing the build job'
+            remove(name)
+            if baseline is not None:
+                stage = 'verifying the private baseline'
+                baseline.built(archive, name)
+        except OSError as error:
+            code = errno.errorcode.get(error.errno, 'OSError')
+            raise Failed(f'I/O error while {stage} ({code}).') from error
         return archive
     jobs.discard(name)  # it still saves its folder for the next build, and removes itself
     return tag
@@ -497,17 +503,44 @@ def private_checks(harness, args, temporary, pool, *, baseline=None, timings=Non
                                      gpu=getattr(args, 'gpu', None), archive=archives[packages[d]], identity=identity), packages)
 
 
-def private_transfer(command, consume):
+class InterruptedTransfer(Failed):
+    """The sender stopped before delivering a complete archive."""
+
+
+def collect_build(where, archive, package):
+    """Retry only the read of the finished tar, from byte zero in the same pod."""
+    command = [*KUBECTL, 'exec', where, '--', 'cat', '/work/private.tar']
+    deadline = time.monotonic() + TRANSFER_SECONDS
+    with archive.open('xb') as output:
+        for attempt in range(2):
+            try:
+                private_transfer(command, lambda stream: take_private_build(stream, output, package),
+                                 deadline=deadline)
+                return
+            except InterruptedTransfer as error:
+                if time.monotonic() >= deadline:
+                    raise Failed('Private build transfer timed out.') from error
+                if attempt:
+                    raise
+                say(package, f'{error} Retrying the private build transfer.')
+                output.seek(0)
+                output.truncate()
+
+
+def private_transfer(command, consume, *, deadline=None):
     """Bound both reads and the final wait. Never wait for a rejected writer to finish."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise Failed('Private build transfer timed out.')
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as sender:
-        timer = threading.Timer(TRANSFER_SECONDS, sender.kill)
+        seconds = TRANSFER_SECONDS if deadline is None else max(0, deadline - time.monotonic())
+        timer = threading.Timer(seconds, sender.kill)
         timer.start()
         try:
             consume(sender.stdout)
             sender.stdout.close()
             if sender.wait():
-                raise Failed('Private transfer failed or timed out.')
+                raise InterruptedTransfer('Private transfer failed or timed out.')
         except (EOFError, zlib.error, UnicodeError) as error:
             raise Failed('Invalid private archive.') from error
         finally:
@@ -529,10 +562,14 @@ def private_members(stream, *, build):
             if remaining < 0:
                 raise Failed('Private build exceeds the transfer limit.')
         header = stream.read(block)
+        if build and len(header) < block:
+            raise InterruptedTransfer('Private build ended during a tar header.')
         if header == bytes(block):
             # The second end block and any record padding must all be zero.
             limit = min(remaining, tarfile.RECORDSIZE) if build else tarfile.RECORDSIZE
             tail = stream.read(limit + 1)
+            if build and len(tail) < block and limit >= block and not any(tail):
+                raise InterruptedTransfer('Private build ended before the second tar end block.')
             if long_name is not None or not block <= len(tail) <= limit or len(tail) % block or any(tail):
                 raise Failed('Invalid end of private archive.')
             return
@@ -558,6 +595,19 @@ def private_members(stream, *, build):
         stream.read(padding)
 
 
+class BuildMemberReader:
+    """Report a short member before tarfile turns it into a generic OSError."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def read(self, size):
+        data = self.stream.read(size)
+        if len(data) < size:
+            raise InterruptedTransfer('Private build ended during a tar member.')
+        return data
+
+
 def take_private_build(stream, output, package):
     """Read only plain tar headers. Rebuild them so GNU tar never interprets pod-supplied metadata."""
     directories = {'putgd', 'catalog', 'catalog/large-text', 'catalog/widths', 'catalog/widths-large-text'}
@@ -569,6 +619,7 @@ def take_private_build(stream, output, package):
         native = re.compile(rf'putgd/putgd-{version}-1\.fc{package.removeprefix("fedora")}\.x86_64\.rpm')
     seen = set()
     found = False
+    contents = BuildMemberReader(stream)
     with tarfile.open(fileobj=output, mode='w|', format=tarfile.USTAR_FORMAT) as archive:
         for entry in private_members(stream, build=True):
             name = entry.name
@@ -594,7 +645,7 @@ def take_private_build(stream, output, package):
             clean.size = entry.size
             if entry.isdir():
                 clean.type, clean.mode = tarfile.DIRTYPE, 0o755
-            archive.addfile(clean, stream)
+            archive.addfile(clean, contents)
     if not found or not required <= seen:
         raise Failed('Incomplete private build.')
 

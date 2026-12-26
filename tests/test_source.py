@@ -508,6 +508,15 @@ class Transfers(unittest.TestCase):
         with patch.object(lab, 'BUILD_BYTES', 1024), self.assertRaises(lab.Failed):
             lab.take_private_build(self.stream(files), io.BytesIO(), 'ubuntu26.04')
 
+    def test_short_private_build_header_member_and_trailer(self):
+        raw = self.stream([self.deb, *self.contents]).getvalue()
+        with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as archive:
+            last = archive.getmembers()[-1]
+            end = last.offset_data + tarfile.BLOCKSIZE
+        for cut in (0, 12, 513, 1024, end + 512):
+            with self.subTest(cut=cut), self.assertRaises(lab.InterruptedTransfer):
+                lab.take_private_build(io.BytesIO(raw[:cut]), io.BytesIO(), 'ubuntu26.04')
+
     def test_results_bound_entries_sizes_and_retain_long_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

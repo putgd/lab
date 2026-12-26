@@ -381,6 +381,8 @@ def compare(args, root):
         save()
         print(side, record['result'], record.get('problem', ''), flush=True)
     try:
+        if any(report[side]['result'] == 'error' for side in SIDES):
+            raise NoMatch('Cannot pair pictures because a check ended in error.')
         pair(root, report, candidates, args.frame)
         print(f"Matched {report['before']['frame']} and {report['after']['frame']} in {root}/before.png and {root}/after.png")
     except (lab.Failed, OSError) as error:

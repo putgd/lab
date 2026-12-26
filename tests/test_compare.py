@@ -157,7 +157,7 @@ class Pictures(unittest.TestCase):
         original = lab.run
 
         def build(source, package, **kwargs):
-            def transfer(command, consume):
+            def transfer(command, consume, *, deadline):
                 started.append(source.identity['kind'])
                 consume(fixture(build_recipe(lab, source, package, IMAGE)['build']))
 
@@ -423,6 +423,7 @@ class Pictures(unittest.TestCase):
         self.assertEqual(report['before']['result'], 'error')
         self.assertEqual(report['before']['problem'], 'build failed')
         self.assertEqual(report['after']['result'], 'passed')
+        self.assertNotIn('--frame', report['problem'])
         self.assertFalse((root / 'after.png').exists())
 
     def test_changed_harness_stops_second_build(self):
