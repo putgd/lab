@@ -234,6 +234,11 @@ touch ready"""
         run(*command, 'sh', '-ec', script, stdin=stream, timeout=600)
 
 
+def fingerprint(text):
+    """Match the private receipt against the exact public release text."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def attest(folder, recipe, rows):
     plan = read(folder / 'private-plan.json')
     require(recipe in TRIALS and [r['recipe'] for r in rows] == [recipe]
@@ -264,7 +269,7 @@ def attest(folder, recipe, rows):
             and before['sha256'] == OLD['pins'][OLD['name']] and installed['before'] == before
             and restart['before'] == pending and installed['disk']['sha256'] == after['sha256'] == target
             and installed['channel'] == 'nightly'
-            and installed['signature'] == {'trustedComment': f"put.gd {NEW['tag']} nightly"},
+            and installed['trustedCommentSha256'] == fingerprint(f"put.gd {NEW['tag']} nightly"),
             'Missing signed replacement evidence')
     for key in ('pid', 'runtime', 'mount', 'mountId', 'inode'):
         require(before[key] == pending[key] and before[key] != after[key], 'Stale restart witness')
@@ -276,15 +281,18 @@ def attest(folder, recipe, rows):
                 'Installed image changed across restart')
     size = NEW['sizes'][NEW['name']]
     requests = installed['requests']
-    require(all([file, False, 200] in requests for file in ('nightly.json', SUMS, SIG, NEW['name'] + '.zsync')),
+    metadata = {fingerprint(file) for file in ('nightly.json', SUMS, SIG, NEW['name'] + '.zsync')}
+    image = fingerprint(NEW['name'])
+    require(all([key, False, 200] in requests for key in metadata)
+            and all(key in metadata or key == image for key, _, _ in requests),
             'Missing update metadata requests')
-    traffic = [(partial, code) for name, partial, code in requests if name == NEW['name']]
+    traffic = [(partial, code) for key, partial, code in requests if key == image]
     if recipe == 'appimage_update.zsync':
-        require(installed['method'] == 'zsync' and 0 < installed['downloadedBytes'] * 2 < size
+        require(installed['method'] == 'zsync' and 0 < installed['receivedBytes'] * 2 < size
                 and installed['reusedBytes'] > 0 and set(traffic) == {(True, 206)}, 'Missing zsync transfer')
     else:
-        require(installed['method'] == 'download' and installed['fallback'] == 'range_refused'
-                and installed['downloadedBytes'] >= size and traffic[:1] == [(True, 200)]
+        require(installed['method'] == 'whole' and installed['fallback'] == 'range_refused'
+                and installed['receivedBytes'] >= size and traffic[:1] == [(True, 200)]
                 and (False, 200) in traffic[1:], 'Missing full transfer')
     frames = read(out / 'frame-masks.json')['frames']
     for label in ('offered', 'installing', 'installed', 'updated'):

@@ -241,14 +241,18 @@ class Trial(unittest.TestCase):
             requests = [[k, False, 200] for k in ('nightly.json', pair.SUMS, pair.SIG, name + '.zsync')]
             whole = recipe.endswith('.whole')
             requests += [[name, True, 200], [name, False, 200]] if whole else [[name, True, 206]]
+            requests = [[sha(file.encode()), partial, code] for file, partial, code in requests]
             installed = dict(before=before, disk=disk, channel='nightly', requests=requests,
-                             signature=dict(trustedComment=f"put.gd {pair.NEW['tag']} nightly"),
-                             method='download' if whole else 'zsync', reusedBytes=0 if whole else 12,
-                             downloadedBytes=pair.NEW['sizes'][name] if whole else 3,
+                             trustedCommentSha256=sha(f"put.gd {pair.NEW['tag']} nightly".encode()),
+                             method='whole' if whole else 'zsync', reusedBytes=0 if whole else 12,
+                             receivedBytes=pair.NEW['sizes'][name] if whole else 3,
                              fallback='range_refused' if whole else None)
             write('installed', installed)
             pair.attest(self.root, recipe, rows)
-            for change in [dict(requests=requests[:-1]), dict(signature={}), dict(disk=dict(disk, sha256='0' * 64))]:
+            for change in [dict(requests=requests[:-1]), dict(requests=requests[1:]),
+                           dict(requests=requests + [['0' * 64, False, 200]]),
+                           dict(trustedCommentSha256='0' * 64), dict(disk=dict(disk, sha256='0' * 64)),
+                           dict(receivedBytes=0), dict(method='zsync' if whole else 'whole')]:
                 write('installed', dict(installed, **change))
                 with self.assertRaises(ValueError):
                     pair.attest(self.root, recipe, rows)
