@@ -50,6 +50,8 @@ jobs = set()  # still to remove from the cluster
 BUILD_BYTES = 1024**3
 RESULT_BYTES = 4 * 1024**3
 MAX_ENTRIES = 50000
+GPU_NODES = {'intel': ['lab66', 'lab74'], 'amd': ['lab71']}
+GPU_IDS = {'intel': '0x8086', 'amd': '0x1002'}
 TRANSFER_SECONDS = 240  # the desktop waits five minutes for collection
 
 
@@ -357,7 +359,7 @@ def private_checks(harness, args, temporary, pool):
         remove(*jobs.intersection(siblings))
         raise
     return pool.map(lambda d: checks(harness, d, None, recipes[d], packages[d], args.node, args.minutes, args.red,
-                                     archive=archives[packages[d]], identity=source.identity), packages)
+                                     gpu=getattr(args, 'gpu', None), archive=archives[packages[d]], identity=source.identity), packages)
 
 
 def private_transfer(command, consume):
@@ -535,7 +537,32 @@ def check_private_receipt(folder, settings, results):
         raise Failed(f'Inconsistent private run receipt in {folder}.')
 
 
-def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, archive=None, identity=None):
+def gpu_nodes(gpu, node):
+    """Placement is a hint about the hardware. The desktop must also prove which device it opened."""
+    if gpu not in GPU_NODES or (node and node not in GPU_NODES[gpu]):
+        raise Failed(f'No worker matches --gpu {gpu} and --node {node}.')
+    return [node] if node else GPU_NODES[gpu]
+
+
+def check_gpu_receipt(runs, gpu, where):
+    plans = list(runs.glob('*/run.json'))
+    if len(plans) != 1:
+        raise Failed(f'Expected one GPU check run in {runs}.')
+    path = plans[0].with_name('gpu.json')
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise Failed(f'Missing or unsafe GPU receipt in {runs}.')
+        if path.stat().st_size > 4096:
+            raise Failed(f'Oversized GPU receipt in {runs}.')
+        receipt = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError) as error:
+        raise Failed(f'Unreadable GPU receipt in {runs}.') from error
+    if receipt != dict(requested=gpu, vendor=gpu, vendorId=GPU_IDS[gpu],
+                       renderNode='/dev/dri/renderD128', pod=where):
+        raise Failed(f'Expected {gpu} on {where} in {path}.')
+
+
+def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None, identity=None):
     """Run the independent harness on a published release or a private package and catalog."""
     config, name = CONFIG['desktops'][desktop], f'checks-{RUN}-{secrets.token_hex(2)}'
     folder = LOGS / f'{desktop}-{package}-{secrets.token_hex(2)}'
@@ -543,16 +570,25 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     settings = {'profile': config['checks'], 'recipes': recipes, 'red': red}
     values = {'image': config['image'], 'test': (LAB / 'tests/checks.py').read_text(), 'node': node,
               'minutes': minutes, 'settings': settings}
+    if gpu is not None:
+        values['gpuNodes'] = gpu_nodes(gpu, node)
+        settings['gpu'] = gpu
+    if archive is not None or gpu is not None:
+        settings['resultsId'] = secrets.token_hex(16)
     if archive is None:
         values.update(putgd=f'putgd:{version}-{package}', catalog=f'putgd:{version}-catalog',
                       title=f'{recipes} on {desktop}, {version}')
     else:
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
-        settings['resultsId'] = secrets.token_hex(16)
         (folder / 'source.json').write_text(json.dumps(settings, indent=2) + '\n')
         values.update(private=True, title=f'Private checks on {desktop}')
     start(name, 'desktop', values)
     where = pod(name, desktop)
+    if gpu is not None:
+        worker = run(*KUBECTL, 'get', 'pod', where, '-o', 'jsonpath={.spec.nodeName}').decode()
+        if worker not in values['gpuNodes']:
+            raise Failed(f'Unexpected worker for {gpu}: {worker}.')
+        say(desktop, f'checking {gpu} on {worker} ({where})')
     if archive is not None:
         with archive.open('rb') as data:
             run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-ec',
@@ -563,7 +599,7 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         input=source.bundle)
     results = []
     received = False
-    prefix = 'RESULTS ' if archive is None else f"RESULTS {settings['resultsId']} "
+    prefix = 'RESULTS ' if 'resultsId' not in settings else f"RESULTS {settings['resultsId']} "
 
     def step(line):
         nonlocal received
@@ -572,17 +608,19 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         if line.startswith(prefix):
             # Stream out and unpack before signalling results-taken, so the container stays alive until the stream finishes.
             command = [*as_lab, 'tar -cz -C ~/work/map-suite/runs .']
-            if archive is not None:
+            if 'resultsId' in settings:
                 if received:
-                    raise Failed(f'Duplicate private results from {desktop}.')
+                    raise Failed(f'Duplicate results from {desktop}.')
                 received = True
                 try:
                     results.extend(private_rows(json.loads(line[len(prefix):])))
                 except (ValueError, RecursionError) as error:
-                    raise Failed(f'Malformed private results from {desktop}.') from error
-                private_transfer(command, lambda stream: take_private_results(stream, folder / 'runs'))
+                    raise Failed(f'Malformed results from {desktop}.') from error
             else:
                 results.extend(json.loads(line[len(prefix):]))
+            if archive is not None:
+                private_transfer(command, lambda stream: take_private_results(stream, folder / 'runs'))
+            else:
                 with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE) as sender:
                     extract = subprocess.run(['tar', '-xz', '-C', folder], stdin=sender.stdout, capture_output=True)
@@ -597,6 +635,10 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     remove(name)
     if not passed and all(r['result'] == 'passed' for r in results):   # it ended before its last check, or could not start
         results.append({'recipe': recipes, 'result': 'couldnt-run', 'seconds': 0, 'reason': tail(folder / 'log.txt', 5)})
+    if gpu is not None and (received or passed):
+        if not received or not results:
+            raise Failed(f'Missing GPU check results from {desktop}.')
+        check_gpu_receipt(folder / 'runs' if archive is not None else folder, gpu, where)
     if archive is not None and passed:
         check_private_receipt(folder, settings, results)
     say(desktop, f'{sum(r["result"] == "passed" for r in results)} of {len(results)} passed, all of it is in {folder}')
@@ -632,9 +674,12 @@ def main():
                           help='default: each of these')
     checking.add_argument('--package', help="another package than the desktop's own, for example appimage")
     checking.add_argument('--node', default='', help='the machine for the desktops')
+    checking.add_argument('--gpu', choices=GPU_NODES, help='require this GPU vendor on each desktop')
     checking.add_argument('--minutes', type=int, default=60, help='how long they may take (60)')
     arguments = parser.parse_args()
     if arguments.command == 'checks':
+        if arguments.gpu is not None:
+            gpu_nodes(arguments.gpu, arguments.node)
         if arguments.source and arguments.red:
             parser.error('--red requires a published version')
         if bool(arguments.source) == bool(arguments.version):
@@ -659,7 +704,8 @@ def main():
             else:
                 desktops = arguments.desktop or [d for d, c in CONFIG['desktops'].items() if 'checks' in c]
                 every = pool.map(lambda d: checks(source, d, arguments.version, arguments.recipes, arguments.package or
-                                                  CONFIG['desktops'][d].get('checksPackage') or CONFIG['desktops'][d]['package'], arguments.node, arguments.minutes, arguments.red), desktops)
+                                                  CONFIG['desktops'][d].get('checksPackage') or CONFIG['desktops'][d]['package'],
+                                                  arguments.node, arguments.minutes, arguments.red, gpu=arguments.gpu), desktops)
             every = [result for results in every for result in results]
             say('result', f'{sum(r["result"] == "passed" for r in every)} of {len(every)} passed')
             return 0 if every and all(r['result'] == 'passed' for r in every) else 1
