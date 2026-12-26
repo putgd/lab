@@ -468,8 +468,8 @@ def frames(harness, args, report, side, directory, rows):
     terminal = read(out / 'terminal.json')
     if side == 'after' and inventory_mode(args):
         import inventory_proof
-        inventory_proof.verify(lab, harness, settings, record['artifact'], plan, receipt, terminal)
-    elif 'inventory' in settings or any('inventorySha256' in r for r in (plan, receipt['environment'], terminal)):
+        inventory_proof.verify(lab, harness, settings, record['artifact'], plan, done, receipt, terminal)
+    elif 'inventory' in settings or any('inventorySha256' in r for r in (plan, done, receipt['environment'], terminal)):
         raise lab.Failed('Unexpected inventory in a full comparison.')
     read(out / 'coverage.json')
     # Use the pinned driver's terminal audit, including scan and receipt digests.

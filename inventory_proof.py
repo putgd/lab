@@ -34,9 +34,9 @@ def admission(lab, harness, settings, artifact):
     return dict(proof=proof, sha256=hashlib.sha256(encode(proof)).hexdigest())
 
 
-def verify(lab, harness, settings, artifact, plan, receipt, terminal):
+def verify(lab, harness, settings, artifact, plan, done, receipt, terminal):
     expected = admission(lab, harness, settings, artifact)
     if (encode(settings.get('inventory')) != encode(expected)
             or any(record.get('inventorySha256') != expected['sha256']
-                   for record in (plan, receipt['environment'], terminal))):
+                   for record in (plan, done, receipt['environment'], terminal))):
         raise lab.Failed('The desktop did not attest the selected private inventory.')

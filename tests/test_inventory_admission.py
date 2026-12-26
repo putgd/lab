@@ -123,7 +123,7 @@ class InventoryAdmission(unittest.TestCase):
                         host='container', destination='local')
         row = dict(recipe=recipe, result='passed', seconds=1, reason='synthetic', folder=str(folder))
         result = {key: value for key, value in row.items() if key != 'folder'}
-        result.update(evidence=recipe, source=dict(commit=HARNESS, changed=[]))
+        result.update(evidence=recipe, source=dict(commit=HARNESS, changed=[]), inventorySha256=proof['sha256'])
         run = folder / 'runs' / 'single'
         out = run / 'recipes' / recipe
         out.mkdir(parents=True)
@@ -138,7 +138,15 @@ class InventoryAdmission(unittest.TestCase):
                 out / 'terminal.json': terminal, out / 'coverage.json': {}, out / 'frame-masks.json': {'frames': {}}}
         for path, doc in docs.items():
             path.write_text(json.dumps(doc))
-        return [row], {run / 'run.json': plan, out / 'receipt.json': receipt, out / 'terminal.json': terminal}
+        return [row], {path: doc for path, doc in docs.items() if path.name in
+                       ('run.json', 'results.json', 'receipt.json', 'terminal.json')}
+
+    def attestation(self, path, doc):
+        if path.name == 'receipt.json':
+            return doc['environment']
+        if path.name == 'results.json':
+            return doc['results'][0]
+        return doc
 
     def test_deb_and_rpm_send_and_verify_the_candidate_proof(self):
         harness_list = ''.join(f'{path} {self.harness_files[path]}\n' for path in ('a.py', 'z.py'))
@@ -212,7 +220,7 @@ class InventoryAdmission(unittest.TestCase):
                         wrong = deepcopy(doc[key])
                         wrong['proof']['inventoryTreeSha256'] = WRONG
                     else:
-                        parent = doc['environment'] if path.name == 'receipt.json' else doc
+                        parent = self.attestation(path, doc)
                         key, wrong = 'inventorySha256', WRONG
                     if missing:
                         del parent[key]
@@ -241,7 +249,7 @@ class InventoryAdmission(unittest.TestCase):
         del settings['inventory']
         (folder / 'source.json').write_text(json.dumps(settings))
         for path, doc in docs.items():
-            target = doc['environment'] if path.name == 'receipt.json' else doc
+            target = self.attestation(path, doc)
             del target['inventorySha256']
             path.write_text(json.dumps(doc))
         observed = compare.frames(self.harness, args, report, 'before', directory, rows)
