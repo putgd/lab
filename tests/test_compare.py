@@ -4,11 +4,17 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import compare
+from baseline import recipe as build_recipe
+if __package__:
+    from .test_baseline import fixture, IMAGE
+else:
+    from test_baseline import fixture, IMAGE
 
 lab = compare.lab
 RECIPE = 'settings_folders.config_file'
@@ -47,6 +53,8 @@ class Pictures(unittest.TestCase):
         self.enterContext(contextlib.chdir(self.harness))
         self.enterContext(patch.object(lab, 'LOGS', self.base / 'logs'))
         self.enterContext(patch.object(lab, 'RUN', 'fixture'))
+        self.real_build = lab.build
+        self.read_archive = False
         self.build = self.enterContext(patch.object(lab, 'build', return_value=self.base / 'package'))
         self.enterContext(patch.object(lab, 'checks', self.desktop))
         self.calls = []
@@ -61,8 +69,8 @@ class Pictures(unittest.TestCase):
 
     def desktop(self, harness, desktop, version, recipe, package, node, minutes, red, *, archive, identity, gpu=None):
         self.assertIsNone(gpu)
-        self.assertEqual((harness.commit, desktop, version, recipe, package, node, red, archive),
-                         (self.pin, self.desktop_id, None, RECIPE, lab.CONFIG['desktops'][self.desktop_id]['package'], 'lab71', False, self.base / 'package'))
+        self.assertEqual((harness.commit, desktop, version, recipe, package, node, red),
+                         (self.pin, self.desktop_id, None, RECIPE, lab.CONFIG['desktops'][self.desktop_id]['package'], 'lab71', False))
         self.calls.append((lab.RUN, lab.LOGS, identity['kind']))
         folder = lab.LOGS / 'fresh'
         run = folder / 'runs/only'
@@ -86,7 +94,12 @@ class Pictures(unittest.TestCase):
             masks[name] = dict(sha256=hashlib.sha256(data).hexdigest(), visible_pixels=True)
         write(out / 'frame-masks.json', dict(frames=masks))
         fields = dict(build=identity['commit'], desktop=profile, package=native, host='container', destination='local')
-        observed = dict(gitCommit=identity['commit'], dirty=False)
+        observed = dict(gitCommit=identity['commit'], gitTree=identity['tree'], dirty=False, schemaVersion=1)
+        if self.read_archive:
+            with tarfile.open(archive, 'r:') as bundle:
+                observed = json.load(bundle.extractfile('putgd/build-info.json'))
+        else:
+            self.assertEqual(archive, self.base / 'package')
         export = dict(published=True, scanned_before_copy=True, copy_scan_passed=True)
         write(out / 'receipt.json', dict(environment=dict(fields, observed_build=observed, coverage_export=export),
                                          secret_scan=dict(passed=True),
@@ -112,6 +125,8 @@ class Pictures(unittest.TestCase):
         self.assertNotEqual(self.calls[0][0], self.calls[1][0])
         self.assertEqual([c[1:] for c in self.calls], [(root / 'before', 'commit'), (root / 'after', 'worktree')])
         self.assertTrue(all(c.kwargs['private'] for c in self.build.call_args_list))
+        self.assertEqual(self.build.call_args_list[0].kwargs['baseline'].commit, self.baseline)
+        self.assertNotIn('baseline', self.build.call_args_list[1].kwargs)
         self.assertEqual(report['before']['source']['commit'], self.baseline)
         self.assertTrue(report['after']['source']['dirty'])
         self.assertNotEqual(report['before']['source']['tree'], report['after']['source']['tree'])
@@ -122,6 +137,56 @@ class Pictures(unittest.TestCase):
             for key in 'settings', 'plan', 'results', 'receipt', 'original', 'picture':
                 self.assertTrue((root / report[side][key]).is_file())
             self.assertEqual((root / side).stat().st_mode & 0o777, 0o700)
+
+    def test_second_comparison_reuses_only_before_and_runs_both_desktops(self):
+        started = []
+        original = lab.run
+
+        def build(source, package, **kwargs):
+            def transfer(command, consume):
+                started.append(source.identity['kind'])
+                consume(fixture(build_recipe(lab, source, package, IMAGE)['build']))
+
+            def send(*args, **options):
+                if args[0] == 'git':
+                    return original(*args, **options)
+                self.assertEqual(args[0], 'kubectl')
+
+            with patch.object(lab, 'build_image', return_value=IMAGE), patch.object(lab, 'start'), \
+                    patch.object(lab, 'pod', return_value='test'), patch.object(lab, 'follow', return_value=True), \
+                    patch.object(lab, 'run', send), patch.object(lab, 'private_transfer', transfer), patch.object(lab, 'remove'):
+                return self.real_build(source, package, **kwargs)
+
+        self.build.side_effect = build
+        self.read_archive = True
+        _, first = self.compare(0)
+        _, second = self.compare(0)
+        self.assertEqual(started, ['commit', 'worktree', 'worktree'])
+        self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree'] * 2)
+        self.assertTrue(first['before']['stored'])
+        self.assertEqual(second['before']['cache'], 'hit')
+        self.assertEqual(first['before']['origin'], second['before']['origin'])
+        self.assertNotIn('cache', second['after'])
+        for side in compare.SIDES:
+            self.assertGreaterEqual(second[side]['packageSeconds'], 0)
+            self.assertEqual(second[side]['recipeSeconds'], 1)
+
+    def test_an_unverified_install_cannot_store_a_baseline(self):
+        def mismatch(source, package, **kwargs):
+            if 'baseline' in kwargs:
+                build = dict(gitCommit=source.commit, gitTree=source.tree, dirty=False, schemaVersion=1)
+                kwargs['baseline'].record['artifact'] = dict(build=build | change)
+            return self.base / 'package'
+
+        self.build.side_effect = mismatch
+        # A boolean and an integer compare equal in Python but differ in a build receipt.
+        for change in (dict(gitCommit='a' * 40), dict(schemaVersion=True)):
+            with self.subTest(change=change), patch.object(compare.Baseline, 'store') as store:
+                _, report = self.compare(2)
+                store.assert_not_called()
+                self.assertEqual(report['before']['result'], 'error')
+                self.assertEqual(report['before']['problem'], 'Installed build differs from the private baseline.')
+                self.assertEqual(report['after']['result'], 'passed')
 
     def test_explicit_frame_does_not_hide_failure(self):
         self.result = 'failed'

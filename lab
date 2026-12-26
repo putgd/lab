@@ -192,17 +192,21 @@ class Source:
 
 # Registries
 
-def has_image(url, token=None):
+def image_digest(url, token=None):
     request = urllib.request.Request(url, method='HEAD', headers={'Accept': MANIFESTS})
     if token:
         request.add_header('Authorization', f'Bearer {token}')
     try:
-        with urllib.request.urlopen(request, timeout=20):
-            return True
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.headers.get('Docker-Content-Digest', '')
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            return False
+            return None
         raise Failed(f'{url}: {error}') from error
+
+
+def has_image(url, token=None):
+    return image_digest(url, token) is not None
 
 
 def image_tags(source, package):
@@ -220,12 +224,16 @@ def image_tags(source, package):
         yield f'{name}-{year}w{week:02d}-{digest}'
 
 
-def build_image(source, package):
+def build_image(source, package, *, pin=False):
     with urllib.request.urlopen(f'https://ghcr.io/token?scope=repository:{CI_IMAGES}:pull', timeout=20) as reply:
         token = json.load(reply)['token']
     for tag in image_tags(source, package):
-        if has_image(f'https://ghcr.io/v2/{CI_IMAGES}/manifests/{tag}', token):
-            return f'ghcr.io/{CI_IMAGES}:{tag}'
+        digest = image_digest(f'https://ghcr.io/v2/{CI_IMAGES}/manifests/{tag}', token)
+        if digest is not None:
+            image = f'ghcr.io/{CI_IMAGES}:{tag}'
+            if pin and re.fullmatch('sha256:[0-9a-f]{64}', digest):
+                return f'{image}@{digest}'
+            return image
     raise Failed(f'GitHub has no build image for {package} with your build dependencies. CI makes it when you push.')
 
 
@@ -345,10 +353,18 @@ def verify(source, args):
     return 0 if passed else 1
 
 
-def build(source, package, *, private=None, cancelled=None):
+def build(source, package, *, private=None, cancelled=None, baseline=None):
     """Return a registry tag for normal builds or a temporary package and catalog archive for private ones."""
     settings = CONFIG['packages'][package]
-    image = build_image(source, package)
+    if baseline is not None:
+        if private is None:
+            raise Failed('Baseline reuse requires a private comparison.')
+        image = build_image(source, package, pin=True)
+        cached = baseline.restore(source, package, image, private)
+        if cached is not None:
+            return cached
+    else:
+        image = build_image(source, package)
     if private is None:
         recipe = [source.tree, image, settings, (LAB / 'charts/build/build.sh').read_text()]
         tag = f'dev/putgd:{hashlib.sha256(json.dumps(recipe).encode()).hexdigest()[:12]}-{package}'
@@ -382,6 +398,8 @@ def build(source, package, *, private=None, cancelled=None):
             private_transfer([*KUBECTL, 'exec', where, '--', 'cat', '/work/private.tar'],
                              lambda stream: take_private_build(stream, output, package))
         remove(name)
+        if baseline is not None:
+            baseline.built(archive, name)
         return archive
     jobs.discard(name)  # it still saves its folder for the next build, and removes itself
     return tag
@@ -429,7 +447,7 @@ def private_recipes(harness, profile, selection, identity):
     return ','.join(names)
 
 
-def private_checks(harness, args, temporary, pool):
+def private_checks(harness, args, temporary, pool, *, baseline=None, timings=None):
     desktops = CONFIG['desktops']
     chosen = args.desktop or [d for d, c in desktops.items() if c.get('checks') and c['package'] in CONFIG['packages']]
     packages = {d: desktops[d]['package'] for d in chosen}
@@ -440,7 +458,13 @@ def private_checks(harness, args, temporary, pool):
     # Prepare once before the package jobs run concurrently.
     say('source', f'{len(source.private_input[1])} bytes per package')
     cancelled = threading.Event()
-    builds = {pool.submit(build, source, p, private=temporary, cancelled=cancelled): p
+    builder = build
+    if baseline is not None:
+        if len(packages) != 1 or args.pr is not None or not args.commit or args.red:
+            raise Failed('Expected a single private comparison baseline.')
+        builder = functools.partial(build, baseline=baseline)
+    started = time.monotonic()
+    builds = {pool.submit(builder, source, p, private=temporary, cancelled=cancelled): p
               for p in dict.fromkeys(packages.values())}
     archives = {}
     try:
@@ -455,6 +479,8 @@ def private_checks(harness, args, temporary, pool):
         siblings = {f'build-{RUN}-{p}' for p in builds.values()}
         remove(*jobs.intersection(siblings))
         raise
+    if timings is not None:
+        timings['packageSeconds'] = round(time.monotonic() - started, 3)
     return pool.map(lambda d: checks(harness, d, None, recipes[d], packages[d], args.node, args.minutes, args.red,
                                      gpu=getattr(args, 'gpu', None), archive=archives[packages[d]], identity=source.identity), packages)
 
