@@ -86,14 +86,16 @@ class ProvenanceError(ValueError):
     pass
 
 
+def receipt_bytes(path):
+    if (path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1
+            or path.stat().st_size > 16 * 1024**2):
+        raise ProvenanceError('Unsafe map receipt')
+    return path.read_bytes()
+
+
 def proof(run):
-    hashes = {}
-    for path in (run / 'run.json', run / 'results.json', *run.glob('recipes/*/terminal.json')):
-        if (path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1
-                or path.stat().st_size > 16 * 1024**2):
-            raise ProvenanceError('Unsafe map receipt')
-        hashes[path.relative_to(run)] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return hashes
+    paths = (run / 'run.json', run / 'results.json', *run.glob('recipes/*/terminal.json'))
+    return {path.relative_to(run): hashlib.sha256(receipt_bytes(path)).hexdigest() for path in paths}
 
 
 class Delivery:
@@ -155,20 +157,33 @@ def legacy_export(runs, queue, pins):
     return export(runs, queue)
 
 
-def receipt(path, collection, key):
-    def unique(pairs):
+def public_document(path, error):
+    # The decoder calls this for every object, including those inside lists.
+    # Even a null inventory pin marks a private trial.
+    def public_fields(pairs):
         fields = dict(pairs)
+        if 'inventorySha256' in fields:
+            raise ProvenanceError('Private inventory in map receipt')
         if len(fields) != len(pairs):
             raise ValueError('Duplicate receipt field')
         return fields
 
     try:
-        document = json.loads(path.read_bytes(), object_pairs_hook=unique)
-        rows = document[collection]
-        if isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get(key), str) for row in rows):
-            return document, [row[key] for row in rows]
-    except (OSError, ValueError, LookupError, TypeError, RecursionError):
+        document = json.loads(receipt_bytes(path), object_pairs_hook=public_fields)
+        if isinstance(document, dict):
+            return document
+    except ProvenanceError:
+        raise
+    except (OSError, ValueError, RuntimeError):
         pass
+    raise ProvenanceError(error)
+
+
+def receipt(path, collection, key):
+    document = public_document(path, 'Invalid map recipe list')
+    rows = document.get(collection)
+    if isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get(key), str) for row in rows):
+        return document, [row[key] for row in rows]
     raise ProvenanceError('Invalid map recipe list')
 
 
@@ -184,6 +199,12 @@ def validate(work, item):
     results, attempted = receipt(run / 'results.json', 'results', 'recipe')
     if sorted(planned) != sorted(item.requested) or planned != attempted:
         raise ProvenanceError('Map recipes disagree with dispatch')
+    # A blocker can leave partial evidence. Inspect all present metadata
+    # before the exporter can silently omit an attempt or a run.
+    for pattern in ('result.json', 'recipes/*/result.json', 'recipes/*/terminal.json',
+                    'recipes/*/receipt.json', 'recipes/*/coverage.json'):
+        for path in run.glob(pattern):
+            public_document(path, 'Invalid map driver receipt')
     if item.target is not None and (
             run.parent.parent != work or not re.fullmatch(re.escape(item.folder) + '[a-f0-9]{4}', run.parent.name)
             or any(plan.get(k) != v for k, v in item.target.items())
