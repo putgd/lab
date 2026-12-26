@@ -37,6 +37,31 @@ def export(folder, offset=None):
     return dict(size=size, sha256=digest.hexdigest())
 
 
+def leave_overview_corner():
+    # The extension can be ACTIVE before the new session accepts RFB connections.
+    # Only retry a refused connection. Never replay input or ignore a broken handshake.
+    sys.path.insert(0, os.getcwd())
+    from tools.lab import rfb
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            screen = rfb.RFB(5900)
+            break
+        except ConnectionRefusedError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.3)
+    # GNOME's overview barrier can stop the first jump away from the corner.
+    for x in 900, 960:
+        screen.pointer(x, 540)
+        time.sleep(0.2)
+
+
+if sys.argv[1:] == ['--gnome-pointer']:
+    leave_overview_corner()
+    sys.exit()
+
+
 if sys.argv[1:2] == ['--export']:
     export(pathlib.Path.cwd(), int(sys.argv[2]))
     sys.exit()
@@ -77,9 +102,7 @@ Gio.Settings.sync()"""], check=True)
     subprocess.run(['gnome-session-quit', '--logout', '--no-prompt'], check=True)
     wait('The next login', lambda: ready.exists() and ready.stat().st_size and output('pgrep', '-x', 'gnome-shell') != before
          and 'ACTIVE' in output('gnome-extensions', 'info', WITNESS), 90)
-    # The pointer starts in the corner that opens GNOME's overview. The barrier there stops the first jump away in one direction.
-    subprocess.run([sys.executable, '-c', 'import time; from tools.lab import rfb; screen = rfb.RFB(5900)\n'
-                    'for x in 900, 960: screen.pointer(x, 540); time.sleep(0.2)'], cwd=REPO, check=True)
+    subprocess.run([sys.executable, '-I', __file__, '--gnome-pointer'], cwd=REPO, check=True, timeout=30)
 
 
 wait("The harness", (HOME / 'repo-sent').exists, 120)
