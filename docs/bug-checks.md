@@ -66,6 +66,30 @@ RECIPE=settings_folders.config_file
 
 Only an exact local recipe or a comma-separated list of distinct local IDs is allowed for private builds. Check each profile independently. If a recipe doesn't cover the issue, add a focused check in the harness. A different passing interaction cannot close the bug.
 
+## Run a gated check by name
+
+A gated check stays out of the automatic rotation. Read its requirements first. Private branch checks accept only local recipes. The following checks use a published nightly in a fresh container and a simulated update feed. They need no live destination. Do not use a provider or destructive test this way.
+
+Use a separate checkout for the update recipes if the earlier harness pin predates [the update checks](https://github.com/putgd/test-harness/pull/12). The example fixes the harness and build to a tested pair. Substitute a newer verified pair if the images have expired.
+
+```sh
+UPDATES=$(mktemp -d)
+git -C "$HARNESS" worktree add --detach "$UPDATES/harness" 766d0d166469e69097fe6b4223c8be55adbf8843
+cd "$UPDATES/harness"
+VERSION=26.1225.11794-nightly
+"$LAB/lab" checks "$VERSION" update_browser.update_links,update_browser.update_notification \
+  --desktop kubuntu --package appimage --minutes 75
+```
+
+Use `--desktop gnome44` for Fedora 44 GNOME. The test opens the release and download links and clicks the update banner. Check each result independently. It does not establish unattended delivery after a day.
+
+For the native Arch package, use the lab version with [Omarchy repository setup](https://github.com/putgd/lab/pull/30). Check that the displayed command matches the clipboard. Never run the update command in the test.
+
+```sh
+"$LAB/lab" checks "$VERSION" update_buttons.open_updater --desktop omarchy --package archlinux
+cd "$HARNESS"
+```
+
 ## Build and run the branch
 
 Stay in the harness checkout. This single command builds your app snapshot and matching UI catalog in the cluster, transfers them privately and installs the package in a new desktop. It does not publish the package. The desktop deadline starts separately from the build.
