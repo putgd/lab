@@ -7,6 +7,7 @@ The second check snapshots --source when it starts, including nonignored new fil
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
@@ -30,6 +31,7 @@ loader.exec_module(lab)
 FRAME = re.compile(r'([0-9]{2,6})-([a-zA-Z0-9_.-]{1,80})\.png')
 NATIVE = {'DEB': 'deb', 'RPM': 'rpm'}
 SIDES = ('before', 'after')
+THEME = 'dark'
 
 
 def options(argv):
@@ -41,7 +43,8 @@ def options(argv):
     p.add_argument('--recipe', required=True, help='one exact local recipe ID')
     p.add_argument('--node', choices=['lab66', 'lab71', 'lab74'], default='lab71',
                    help='worker for both desktops (default lab71)')
-    p.add_argument('--frame', help='exact filename, e.g. 01-folder.png (default first shared action)')
+    p.add_argument('--frame', help='exact shared filename, e.g. 01-folder.png (default last picture of a failed '
+                                   'interaction and its counterpart, otherwise first shared action)')
     args = p.parse_args(argv)
     if args.recipe == 'auto' or not re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*', args.recipe):
         p.error('choose one exact local recipe ID')
@@ -68,7 +71,8 @@ def check(harness, args, package, commit, directory, record):
         baseline = Baseline(lab, directory.parent.parent / 'private-baselines', commit, harness.commit, record)
     try:
         with tempfile.TemporaryDirectory(prefix='putgd-lab-') as tmp, ThreadPoolExecutor(1) as pool:
-            rows, = lab.private_checks(harness, request, Path(tmp), pool, baseline=baseline, timings=record)
+            rows, = lab.private_checks(harness, request, Path(tmp), pool, baseline=baseline, timings=record,
+                                       comparison_theme=THEME)
             yield rows
             # Only retain a build once the installed package and driver evidence have passed inspection.
             if baseline is not None and record['result'] in ('passed', 'failed'):
@@ -81,6 +85,21 @@ def read(path):
     if path.resolve() != path or not path.is_file() or path.stat().st_size > 16 * 1024**2:
         raise lab.Failed('Missing or unsafe receipt.')
     return json.loads(path.read_bytes())
+
+
+@dataclass(frozen=True)
+class Picture:
+    path: Path
+    digest: str
+    moment: tuple  # label, window and catalog reference
+    appearance: dict | None
+
+
+@dataclass
+class Run:
+    pictures: dict
+    interactions: dict
+    steps: list
 
 
 def frames(harness, args, report, side, directory, rows):
@@ -137,12 +156,28 @@ def frames(harness, args, report, side, directory, rows):
             terminal['exit_code'] != 0 or env.get('blocked') or env.get('cleanup_errors')
             or any(entry.get('functional') != 'passed' for entry in receipt['interactions'])):
         raise lab.Failed('The driver did not confirm the reported pass.')
+    comparison = env.get('comparison', {})
+    if source.get('comparisonTheme') != THEME or comparison.get('theme') != THEME:
+        raise lab.Failed('Missing or incorrect comparison theme. Use a harness with comparison support.')
+    record['theme'] = comparison['theme']
+    appearances = {}
+    for observed_frame in comparison['frames']:
+        path = observed_frame['path']
+        if path in appearances:
+            raise lab.Failed('Ambiguous frame theme.')
+        appearances[path] = observed_frame
     masks = read(out / 'frame-masks.json')['frames']
-    found = {}
+    found, interactions = {}, {}
     for entry in receipt['interactions']:
         if entry['recipe'] != args.recipe:
             raise lab.Failed('Wrong recipe in driver receipt.')
+        interaction = entry.get('interaction')
+        if interaction in interactions:
+            raise lab.Failed('Ambiguous interaction.')
+        names = []
         for frame in entry.get('frames', []):
+            # An unavailable last frame must not silently select an earlier picture.
+            names.append(None)
             name = Path(frame['path']).name
             match = FRAME.fullmatch(name)
             if not match or frame['path'] != f'frames/{args.recipe}/{name}':
@@ -154,30 +189,97 @@ def frames(harness, args, report, side, directory, rows):
             label = frame['label']
             if match[2] != (re.sub('[^a-zA-Z0-9_.-]', '_', label)[:80] or 'frame'):
                 raise lab.Failed('Frame label mismatch.')
-            value = (label, path, info['sha256'])
+            moment = (label, frame.get('window'), frame.get('reference'))
+            proof = appearances.get(frame['path'])
+            if proof and proof['sha256'] != info['sha256']:
+                raise lab.Failed('Frame hash differs from the theme receipt.')
+            appearance = dict(theme=proof['theme'], source=proof['source']) if proof else None
+            value = Picture(path, info['sha256'], moment, appearance)
             if found.setdefault(name, value) != value:
                 raise lab.Failed('Ambiguous frame.')
+            names[-1] = name
+        interactions[interaction] = (entry['functional'], names)
+    steps = comparison['steps']
+    if not isinstance(steps, list):
+        raise lab.Failed('Invalid comparison steps.')
+    for step in steps:
+        if not re.fullmatch('[a-f0-9]{64}', step['step']) or step['result'] not in ('shown', 'missed'):
+            raise lab.Failed('Invalid comparison step.')
+        if step['path'] is not None and step['path'] != f"frames/{args.recipe}/{Path(step['path']).name}":
+            raise lab.Failed('Unexpected step picture path.')
     record['receipt'] = str((out / 'receipt.json').relative_to(directory.parent))
-    return found
+    return Run(found, interactions, steps)
 
 
 class NoMatch(lab.Failed):
     pass
 
 
-def pair(root, report, candidates, requested):
+def failure_pair(failed, passed):
+    # If the passing recipe continued, its final picture belongs to a later
+    # assertion. Use the frame the driver recorded for this assertion instead.
+    earlier = None
+    if failed.steps and failed.steps[-1]['result'] == 'missed':
+        matches = [s for s in passed.steps if s['result'] == 'shown' and s['step'] == failed.steps[-1]['step']]
+        if len(matches) != 1:
+            raise NoMatch('No unique passing observation for the failed step. Choose an exact --frame.')
+        if matches[0] != passed.steps[-1]:
+            if not matches[0]['path']:
+                raise NoMatch('No picture for the corresponding step. Choose an exact --frame.')
+            earlier = Path(matches[0]['path']).name
+
+    # The driver may repeat the same frames under several interaction IDs.
+    pairs = set()
+    for key, (result, names) in failed.interactions.items():
+        if result != 'failed':
+            continue
+        _, other = passed.interactions.get(key, (None, []))
+        a = names[-1] if names else None
+        b = other[-1] if other else None
+        if earlier:
+            b = earlier if earlier in other else None
+        if not a or not b:
+            raise NoMatch('No matching audited picture for the failed interaction. Choose an exact --frame.')
+        left, right = failed.pictures[a].moment, passed.pictures[b].moment
+        if left[1:] != right[1:] or (not earlier and left[0] != right[0]):
+            raise NoMatch('The pictures show different steps or windows. Choose an exact --frame.')
+        pairs.add((a, b))
+    if len(pairs) != 1:
+        raise NoMatch('No unique picture pair for the failed interaction. Choose an exact --frame.')
+    return pairs.pop()
+
+
+def select(report, candidates, requested):
     before, after = candidates
-    common = [name for name in before.keys() & after.keys() if before[name][0] == after[name][0]]
     if requested is None:
-        actions = [name for name in common if before[name][0] not in ('before', 'after')]
+        results = tuple(report[side]['result'] for side in SIDES)
+        if results == ('failed', 'passed'):
+            return failure_pair(before, after)
+        if results == ('passed', 'failed'):
+            failed, passed = failure_pair(after, before)
+            return passed, failed
+        if 'failed' in results and results.count('failed') == 1:
+            raise NoMatch('No completed counterpart for the failed check.')
+    common = [name for name in before.pictures.keys() & after.pictures.keys()
+              if before.pictures[name].moment == after.pictures[name].moment]
+    if requested is None:
+        actions = [name for name in common if before.pictures[name].moment[0] not in ('before', 'after')]
         requested = min(actions, key=lambda name: (int(FRAME.fullmatch(name)[1]), name), default=None)
     if requested not in common:
         raise NoMatch('No matching audited action. Use --frame to choose an exact shared filename.')
+    return requested, requested
+
+
+def pair(root, report, candidates, requested):
+    names = select(report, candidates, requested)
+    pictures = [run.pictures[name] for run, name in zip(candidates, names)]
     # Verify both byte copies before exposing either. Never change the original receipts.
     with tempfile.TemporaryDirectory(dir=root) as tmp:
-        for side, choices in zip(SIDES, candidates):
-            _, path, digest = choices[requested]
+        for side, frame in zip(SIDES, pictures):
+            path, digest = frame.path, frame.digest
             try:
+                if frame.appearance not in (dict(theme=THEME, source='ui.viewState'), dict(theme=THEME, source='settings')):
+                    raise lab.Failed(f'Cannot verify the {THEME} theme for {side} {path.name}.')
                 if path.resolve() != path or not path.is_file() or not 0 < path.stat().st_size <= 64 * 1024**2:
                     raise lab.Failed('Unsafe or missing frame.')
                 checksum = hashlib.sha256()
@@ -195,12 +297,15 @@ def pair(root, report, candidates, requested):
             except (OSError, lab.Failed):
                 report[side]['result'] = 'error'
                 raise
-        for side, choices in zip(SIDES, candidates):
-            _, path, digest = choices[requested]
+        if pictures[0].appearance != pictures[1].appearance:
+            raise lab.Failed('Only one picture has a running UI to confirm the theme.')
+        for side, frame in zip(SIDES, pictures):
+            path, digest = frame.path, frame.digest
             picture = root / (side + '.png')
             os.link(Path(tmp) / side, picture)
-            report[side].update(picture=picture.name, original=str(path.relative_to(root)), sha256=digest)
-    report['frame'] = requested
+            report[side].update(picture=picture.name, original=str(path.relative_to(root)), sha256=digest,
+                                frame=path.name, appearance=frame.appearance)
+    report['frame'] = names[0] if names[0] == names[1] else dict(zip(SIDES, names))
 
 
 def compare(args, root):
@@ -212,7 +317,7 @@ def compare(args, root):
     base = lab.git('rev-parse', '--verify', 'refs/remotes/origin/nightly^{commit}', cwd=args.source)
     package = lab.CONFIG['desktops'][args.desktop]['package']
     report = dict(private=True, baseline=base, harness=harness.commit, desktop=args.desktop,
-                  package=package, node=args.node, recipe=args.recipe, requested=args.frame)
+                  package=package, node=args.node, recipe=args.recipe, requested=args.frame, theme=THEME)
     manifest = root / 'manifest.json'
 
     def save():
@@ -246,13 +351,13 @@ def compare(args, root):
                 record['problem'] = 'Missing or malformed evidence.'
             else:
                 record['problem'] = f'Could not start or collect the check ({type(error).__name__}).'
-            choices = {}
+            choices = Run({}, {}, [])
         candidates.append(choices)
         save()
         print(side, record['result'], record.get('problem', ''), flush=True)
     try:
         pair(root, report, candidates, args.frame)
-        print(f"Matched {report['frame']} in {root}/before.png and {root}/after.png")
+        print(f"Matched {report['before']['frame']} and {report['after']['frame']} in {root}/before.png and {root}/after.png")
     except (lab.Failed, OSError) as error:
         if not isinstance(error, NoMatch):
             report['integrity_error'] = True

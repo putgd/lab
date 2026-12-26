@@ -447,7 +447,7 @@ def private_recipes(harness, profile, selection, identity):
     return ','.join(names)
 
 
-def private_checks(harness, args, temporary, pool, *, baseline=None, timings=None):
+def private_checks(harness, args, temporary, pool, *, baseline=None, timings=None, comparison_theme=None):
     desktops = CONFIG['desktops']
     chosen = args.desktop or [d for d, c in desktops.items() if c.get('checks') and c['package'] in CONFIG['packages']]
     packages = {d: desktops[d]['package'] for d in chosen}
@@ -481,8 +481,12 @@ def private_checks(harness, args, temporary, pool, *, baseline=None, timings=Non
         raise
     if timings is not None:
         timings['packageSeconds'] = round(time.monotonic() - started, 3)
+    identity = source.identity
+    if comparison_theme is not None:
+        # Only the desktop gets this request. It does not change the package or its cache key.
+        identity = dict(identity, comparisonTheme=comparison_theme)
     return pool.map(lambda d: checks(harness, d, None, recipes[d], packages[d], args.node, args.minutes, args.red,
-                                     gpu=getattr(args, 'gpu', None), archive=archives[packages[d]], identity=source.identity), packages)
+                                     gpu=getattr(args, 'gpu', None), archive=archives[packages[d]], identity=identity), packages)
 
 
 def private_transfer(command, consume):
