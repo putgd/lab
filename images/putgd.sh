@@ -98,6 +98,12 @@ EOF
     [[ $expected =~ ^[a-f0-9]{64}$ && $expected == "${actual%% *}" ]] ||
       { echo "$format: missing, duplicate or mismatched release checksum" >&2; exit 1; }
   fi
+  # A restrictive download umask otherwise leaves root as the only reader in the image.
+  # Keep the enclosing temporary directory private.
+  if [ "$format" = archlinux ]; then
+    chmod 0755 "$dir/package"
+    chmod 0644 "$files"
+  fi
   mv "$files" "$dir/package/"
   push_folder "$dir" "putgd:$what-$format" >&2
   find "$dir" -depth -delete
