@@ -3,6 +3,7 @@ format: ""      # RPM or DEB
 options: ""     # its CMake options
 image: ""       # put.gd's own build image, the same one its CI uses
 commit: ""      # the Git commit to build. The lab command sends it as a Git pack.
+commitCount: "" # expected full-history count for a private build
 base: ""        # a commit on GitHub that the pack builds on
 tag: ""         # where the package goes, for example dev/putgd:0123456789ab-fedora45
 repository: https://github.com/putgd/put.gd-desktop.git

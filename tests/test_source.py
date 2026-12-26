@@ -125,6 +125,124 @@ class Private(unittest.TestCase):
     def git(self, *args):
         return lab.git(*args, cwd=self.desktop)
 
+    def checkout(self, snap, *, private=True, count=None):
+        # Exercise the chart's actual checkout commands, stopping before any build.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        script = (lab.LAB / 'charts/build/build.sh').read_text().split('if [[ -n $VERIFY', 1)[0]
+        script = script.replace('/work/', str(root) + '/').replace('/cache/', str(root) + '/cache/')
+        env = dict(HOME=str(root), PACKAGE='example', COMMIT=snap.commit, PRIVATE=str(private).lower(),
+                   GIT_CONFIG_NOSYSTEM='1', GIT_TRACE=str(root / 'trace'))
+        if private:
+            expected, pack = snap.private_input
+            env.update(COMMIT_COUNT=str(expected if count is None else count), GIT_ALLOW_PROTOCOL='')
+        else:
+            pack = snap.pack()
+            env.update(REPOSITORY=str(self.desktop), BASE=snap.base)
+        (root / 'source.pack').write_bytes(pack)
+        subprocess.run(['bash', '-c', script], cwd=root, env=env, check=True, capture_output=True)
+        repo = root / 'src'
+        if private:
+            self.assertNotRegex((root / 'trace').read_text(), r'git (clone|fetch) ')
+            self.assertEqual(lab.git('rev-parse', '--is-shallow-repository', cwd=repo), 'true')
+            self.assertEqual(lab.git('rev-list', '--count', 'HEAD', cwd=repo), str(expected))
+            self.assertEqual(lab.git('tag', cwd=repo), '')
+            lab.git('fsck', '--no-progress', cwd=repo)
+        self.assertEqual(lab.git('rev-parse', 'HEAD', cwd=repo), snap.commit)
+        self.assertEqual(lab.git('rev-parse', 'HEAD^{tree}', cwd=repo), snap.tree)
+        self.assertEqual(lab.git('show', '-s', '--format=%ct', 'HEAD', cwd=repo),
+                         lab.git('show', '-s', '--format=%ct', snap.commit, cwd=snap.root, env=snap.env))
+        self.assertEqual(lab.git('status', '--porcelain', cwd=repo), '')
+        return repo
+
+    def test_private_pack_contains_only_selected_files_and_needed_metadata(self):
+        old = self.desktop / 'removed'
+        old.write_text('only in history')
+        self.git('add', 'removed')
+        self.git('commit', '-qm', 'public')
+        self.git('update-ref', 'refs/remotes/origin/nightly', 'HEAD')
+        self.git('tag', '-a', 'local-only', '-m', 'not for the job')
+        side = self.git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'unrelated')
+        self.git('branch', 'unrelated', side)
+        old.unlink()
+        (self.desktop / 'ignored').write_text('private')
+        (self.desktop / 'added').write_text('new file')
+        (self.desktop / 'staged').touch()
+        self.git('add', 'staged')
+        snap = lab.Source(self.work, self.desktop)
+        repo = self.checkout(snap)
+        self.assertEqual(snap.private_input[0], 3)
+        self.assertEqual((repo / 'added').read_text(), 'new file')
+        self.assertTrue((repo / 'staged').is_file())
+        self.assertFalse((repo / 'ignored').exists() or (repo / 'removed').exists())
+        # Enumerate even unreachable pack entries and reject any extra blob or tag.
+        stored = lab.git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)', cwd=repo)
+        trees = self.git('rev-list', '--objects', '--no-object-names', '--filter=blob:none', 'HEAD^{tree}')
+        selected = lab.git('rev-list', '--objects', '--no-object-names', 'HEAD^{tree}', cwd=repo)
+        self.assertEqual(set(stored.splitlines()), set(trees.splitlines() + selected.splitlines()
+                                                       + [snap.commit] + self.git('rev-list', 'HEAD').splitlines()))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.checkout(snap, count=1)
+
+    def test_private_merge_keeps_full_count_and_both_parent_trees(self):
+        left = self.git('commit-tree', 'HEAD^{tree}', '-p', self.head, '-m', 'left')
+        self.inputs.write_text('different')
+        self.git('commit', '-qam', 'right')
+        merge = self.git('commit-tree', 'HEAD^{tree}', '-p', left, '-p', 'HEAD', '-m', 'merge')
+        self.git('update-ref', 'refs/remotes/origin/nightly', merge)
+        snap = lab.Source(self.work, self.desktop, merge)
+        self.assertEqual(snap.private_input[0], 4)
+        self.checkout(snap)
+
+    def test_private_rejects_unpublished_ancestry_shallow_source_and_credentials(self):
+        self.git('commit', '-qm', 'local ancestor', '--allow-empty')
+        self.git('commit', '-qm', 'selected', '--allow-empty')
+        snap = lab.Source(self.work, self.desktop, self.git('rev-parse', 'HEAD'))
+        with self.assertRaisesRegex(lab.Failed, 'public ancestry'):
+            _ = snap.private_input
+        self.git('update-ref', 'refs/remotes/origin/nightly', 'HEAD')
+        (self.desktop / '.git/shallow').write_text(self.head + '\n')
+        with self.assertRaisesRegex(lab.Failed, 'full commit count'):
+            _ = snap.private_input
+        (self.desktop / '.git/shallow').unlink()
+        (self.desktop / 'tools/credentials.txt').touch()
+        with self.assertRaisesRegex(lab.Failed, 'credentials.txt'):
+            _ = lab.Source(self.work, self.desktop).private_input
+
+    def test_pack_limits_only_apply_to_private_jobs(self):
+        (self.desktop / 'added').touch()
+        snap = lab.Source(self.work, self.desktop)
+        with patch.object(lab, 'SOURCE_OBJECTS', 1), self.assertRaisesRegex(lab.Failed, 'Too many'):
+            _ = snap.private_input
+        with patch.object(lab, 'SOURCE_BYTES', 1):
+            with self.assertRaisesRegex(lab.Failed, 'size limit'):
+                _ = snap.private_input
+            repo = self.checkout(snap, private=False)
+            self.assertEqual(lab.git('rev-parse', '--is-shallow-repository', cwd=repo), 'false')
+            self.assertEqual(lab.git('remote', cwd=repo), 'origin')
+
+    def test_package_uses_standalone_input_only_for_private_jobs(self):
+        snap = lab.Source(self.work, self.desktop)
+        count, pack = snap.private_input
+        ordinary = snap.pack()
+        for private in (self.work, None):
+            with patch.object(lab, 'build_image', return_value='image'), patch.object(lab, 'has_image', return_value=False), \
+                    patch.object(lab, 'start') as start, patch.object(lab, 'pod', return_value='test'), \
+                    patch.object(lab, 'run') as send, patch.object(lab, 'follow', return_value=True), \
+                    patch.object(snap, 'pack', return_value=ordinary) as thin, \
+                    patch.object(lab, 'private_transfer'), patch.object(lab, 'remove'):
+                lab.build(snap, 'ubuntu26.04', private=private)
+            values = start.call_args.args[2]
+            if private:
+                thin.assert_not_called()
+                self.assertEqual(values['commitCount'], count)
+                self.assertNotIn('base', values)
+                self.assertIs(send.call_args.kwargs['input'], pack)
+            else:
+                thin.assert_called_once_with()
+                self.assertEqual(values['base'], snap.base)
+                self.assertNotIn('commitCount', values)
+                self.assertEqual(send.call_args.kwargs['input'], ordinary)
+
     def test_snapshot_includes_new_and_staged_but_not_ignored_files(self):
         (self.desktop / 'ignored').touch()
         (self.desktop / 'staged').touch()
@@ -158,19 +276,27 @@ class Private(unittest.TestCase):
             lab.Source(self.work, self.desktop, '--upload-pack')
 
     def test_pr_fetch_uses_temporary_objects_and_exact_head(self):
-        self.git('update-ref', 'refs/pull/42/head', self.head)
-        self.git('commit', '-qm', 'later', '--allow-empty')
+        remote = self.root / 'public'
+        self.git('clone', '-q', '--no-local', '.', str(remote))
+        (remote / 'only-in-pr').touch()
+        lab.git('add', '.', cwd=remote)
+        lab.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '-qm', 'PR', cwd=remote)
+        tip = lab.git('rev-parse', 'HEAD', cwd=remote)
+        lab.git('update-ref', 'refs/pull/42/head', tip, cwd=remote)
         original = lab.git
 
         def local(*args, **kwargs):
             if args[0] == 'fetch':
                 self.assertEqual(args[2:], ('https://github.com/putgd/put.gd-desktop.git', 'refs/pull/42/head'))
-                args = (*args[:2], str(self.desktop), args[3])
+                args = (*args[:2], str(remote), args[3])
             return original(*args, **kwargs)
         with patch.object(lab, 'git', local):
             snap = lab.Source(self.work, self.desktop, pr=42)
-        self.assertEqual((snap.identity['pr'], snap.commit), (42, self.head))
+        self.assertEqual((snap.identity['pr'], snap.commit), (42, tip))
         self.assertFalse((self.desktop / '.git/FETCH_HEAD').exists())
+        with self.assertRaises(lab.Failed):
+            self.git('cat-file', '-e', tip)
+        self.assertTrue((self.checkout(snap) / 'only-in-pr').is_file())
         self.assertTrue(snap.pack().startswith(b'PACK'))
 
     def test_cli_builds_once_for_shared_package_and_propagates_failures(self):
@@ -236,6 +362,8 @@ class Private(unittest.TestCase):
 
     def test_verify_keeps_source_private_and_waits_for_the_pod_exit(self):
         snap = lab.Source(self.work, self.desktop)
+        count, pack = snap.private_input
+
         def finish(name, log, seen):
             self.assertFalse(seen('== Ready'))
             self.assertFalse(seen('== Private build ready'))
@@ -244,7 +372,7 @@ class Private(unittest.TestCase):
             args = argparse.Namespace(suite=suite, target='', test='')
             with patch.object(lab, 'build_image', return_value='image') as image, \
                     patch.object(lab, 'start') as start, patch.object(lab, 'pod', return_value='test'), \
-                    patch.object(lab, 'run') as send, patch.object(snap, 'pack', return_value=b'pack'), \
+                    patch.object(lab, 'run') as send, \
                     patch.object(lab, 'follow', side_effect=finish), patch.object(lab, 'say'), \
                     patch.object(lab, 'refresh_log') as refresh:
                 self.assertEqual(lab.verify(snap, args), 1)
@@ -254,7 +382,9 @@ class Private(unittest.TestCase):
             self.assertTrue(values['private'])
             self.assertEqual(values['verify'], suite)
             self.assertEqual(values['commit'], self.head)
-            self.assertEqual(send.call_args.kwargs['input'], b'pack')
+            self.assertEqual(values['commitCount'], count)
+            self.assertNotIn('base', values)
+            self.assertIs(send.call_args.kwargs['input'], pack)
             image.assert_called_once_with(snap, 'sanitizers' if suite == 'sanitizers' else 'linux-26.04')
 
     @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
@@ -262,7 +392,7 @@ class Private(unittest.TestCase):
         for chart in ('build', 'desktop'):
             def render(private):
                 return subprocess.check_output(['helm', 'template', 'trial', lab.LAB / 'charts' / chart, '--set',
-                                                f'image=example,test=driver,private={private}'], text=True).split('kind: Job')[-1]
+                                                f'image=example,test=driver,private={private},commitCount=123'], text=True).split('kind: Job')[-1]
             job = render('true')
             self.assertIn('automountServiceAccountToken: false', job)
             self.assertNotRegex(job, 'secret:|secretName:|hostPath:|mountPath: /login|/crane')
@@ -276,6 +406,8 @@ class Private(unittest.TestCase):
                     self.assertIn('fieldPath: spec.nodeName', init)
                     self.assertIn('/lab/space.sh, /work, /cache', init)
                     self.assertNotRegex(init, '/login|/crane')
+                self.assertIn('name: COMMIT_COUNT, value: "123"', job)
+                self.assertNotIn('name: COMMIT_COUNT', ordinary)
 
     def test_receipt_binds_exact_recipes_harness_and_app(self):
         private = dict(commit=self.head, harness='b' * 40, dirty=False)

@@ -22,6 +22,7 @@ compiled, installed or tested on this computer.
 import argparse
 import concurrent.futures
 import datetime
+import functools
 import gzip
 import hashlib
 import io
@@ -52,6 +53,8 @@ LOGS = pathlib.Path.home() / '.cache/putgd-lab' / f'{datetime.datetime.now():%Y%
 MANIFESTS = 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, ' \
             'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
 jobs = set()  # still to remove from the cluster
+SOURCE_BYTES = 128 * 1024**2
+SOURCE_OBJECTS = 100000
 BUILD_BYTES = 1024**3
 RESULT_BYTES = 4 * 1024**3
 MAX_ENTRIES = 50000
@@ -136,6 +139,46 @@ class Source:
 
     def blob(self, path):
         return run('git', 'cat-file', 'blob', f'{self.commit}:{path}', cwd=self.root, env=self.env)
+
+    @functools.cached_property
+    def private_input(self):
+        """One standalone pack per selection, shared by all its private builds."""
+        options = dict(cwd=self.root, env=self.env | {'GIT_NO_LAZY_FETCH': '1'})
+        if git('rev-parse', '--is-shallow-repository', **options) != 'false':
+            raise Failed('Private builds need the full commit count. Choose a checkout with complete history.')
+        # The selected head (plus a possible working-folder commit) is explicit.
+        # Never send messages from earlier unpublished commits. A PR was fetched
+        # directly from the public repository, including its parents.
+        if 'pr' not in self.identity and git('rev-list', '-1', self.identity['head'] + '^@',
+                                            '--not', '--remotes=origin', **options):
+            raise Failed('Private builds need public ancestry. Fetch the origin branches or select a public PR.')
+        paths = run('git', 'ls-tree', '-rz', '--name-only', self.tree, **options)
+        if any(path.rsplit(b'/', 1)[-1] == b'credentials.txt' for path in paths.split(b'\0')):
+            raise Failed('The selected source includes credentials.txt.')
+
+        # GenerateBuildInfo.cmake counts all reachable commits. Even git show
+        # -s --format=%ct reads the immediate parent trees. No historical
+        # blobs, tags, other tips or checkout configuration belong in this pack.
+        commits = run('git', 'rev-list', f'--max-count={SOURCE_OBJECTS + 1}', self.commit, **options).splitlines()
+        objects = set(commits)
+        objects.update(run('git', 'rev-list', '--objects', '--no-object-names', self.tree, **options).splitlines())
+        parents = git('rev-parse', self.commit + '^@', **options).splitlines()
+        if parents:
+            objects.update(run('git', 'rev-list', '--objects', '--no-object-names', '--filter=blob:none',
+                               *(parent + '^{tree}' for parent in parents), **options).splitlines())
+        if len(objects) > SOURCE_OBJECTS:
+            raise Failed('Too many objects in the private source.')
+        ids = b'\n'.join(sorted(objects)) + b'\n'
+        sizes = run('git', 'cat-file', '--batch-check=%(objectsize)', input=ids, **options).splitlines()
+        if len(sizes) != len(objects) or not all(size.isdigit() for size in sizes):
+            raise Failed('Incomplete private source.')
+        if sum(map(int, sizes)) > SOURCE_BYTES:
+            raise Failed(f'Private source exceeds the unpacked size limit of {SOURCE_BYTES} bytes.')
+        # Without --revs, pack-objects takes exactly this list, even for merges.
+        pack = run('git', 'pack-objects', '--stdout', '-q', '--threads=2', input=ids, **options)
+        if len(pack) > SOURCE_BYTES:
+            raise Failed(f'Private source exceeds the transfer limit of {SOURCE_BYTES} bytes.')
+        return len(commits), pack
 
     def pack(self):
         """Everything GitHub does not have."""
@@ -278,13 +321,14 @@ def verify(source, args):
     name = f'verify-{RUN}-{args.suite}'
     log = LOGS / f'{name}.log'
     say(args.suite, f'job {name}, log {log}')
+    count, pack = source.private_input
     start(name, 'build', dict(image=build_image(source, profile), package=profile, private=True,
                               minutes=90 if args.suite == "sanitizers" else 60,
-                              commit=source.commit, base=source.base, verify=args.suite,
+                              commit=source.commit, commitCount=count, verify=args.suite,
                               target=args.target, testName=args.test))
     where = pod(name, args.suite)
     run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
-        input=source.pack())
+        input=pack)
 
     def progress(line):
         if line.startswith('== '):
@@ -308,15 +352,17 @@ def build(source, package, *, private=None, cancelled=None):
             say(package, f'these exact files are built already: {tag}')
             return tag
     else:
+        count, pack = source.private_input
         tag = ''  # no cache lookup, registry login or push in a private job
     name, log = f'build-{RUN}-{package}', LOGS / f'build-{package}.log'
     if cancelled is not None and cancelled.is_set():
         raise Failed(f'Cancelled {package}.')
     start(name, 'build', {**settings, 'package': package, 'image': image, 'tag': tag, 'commit': source.commit,
-                          'base': source.base, **({'private': True, 'minutes': 60} if private is not None else {})})
+                          **({'private': True, 'minutes': 60, 'commitCount': count} if private is not None
+                             else {'base': source.base})})
     where = pod(name, package, cancelled)
     run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-c', 'cat > /work/sending && mv /work/sending /work/source.pack',
-        input=source.pack())
+        input=pack if private is not None else source.pack())
 
     def step(line):
         if line.startswith('== '):
@@ -387,6 +433,8 @@ def private_checks(harness, args, temporary, pool):
         raise Failed('Private builds require a desktop with its own supported native package.')
     source = Source(temporary, args.source, args.commit, args.pr)
     recipes = {d: private_recipes(harness, desktops[d]['checks'], args.recipes, source.identity) for d in packages}
+    # Prepare once before the package jobs run concurrently.
+    say('source', f'{len(source.private_input[1])} bytes per package')
     cancelled = threading.Event()
     builds = {pool.submit(build, source, p, private=temporary, cancelled=cancelled): p
               for p in dict.fromkeys(packages.values())}
