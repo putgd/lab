@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import compare
+from charts.desktop import comparison
 from baseline import recipe as build_recipe
 if __package__:
     from .test_baseline import build_reply, fixture, IMAGE
@@ -70,7 +71,8 @@ class Pictures(unittest.TestCase):
         lab.git('commit', '-qm', 'fixture', cwd=repo)
         return lab.git('rev-parse', 'HEAD', cwd=repo)
 
-    def desktop(self, harness, desktop, version, recipe, package, node, minutes, red, *, archive, identity, gpu=None):
+    def desktop(self, harness, desktop, version, recipe, package, node, minutes, red, *, archive=None, identity,
+                gpu=None, comparison=None, session=None):
         self.assertIsNone(gpu)
         self.assertEqual((harness.commit, desktop, version, recipe, package, node, red),
                          (self.pin, self.desktop_id, None, RECIPE, lab.CONFIG['desktops'][self.desktop_id]['package'], 'lab71', False))
@@ -104,9 +106,26 @@ class Pictures(unittest.TestCase):
         write(out / 'frame-masks.json', dict(frames=masks))
         fields = dict(build=identity['commit'], desktop=profile, package=native, host='container', destination='local')
         observed = dict(gitCommit=identity['commit'], gitTree=identity['tree'], dirty=False, schemaVersion=1)
-        if self.read_archive:
+        if comparison:
+            self.assertIsNone(archive)
+            observed = comparison['build']
+            proof = dict(catalogBuild=comparison['catalogBuild'], releaseBuildsSha256='a'*64,
+                         catalogManifestSha256='b'*64, sumsSha256='c'*64)
+            for path in (folder / 'source.json', run / 'run.json'):
+                doc = compare.read(path)
+                doc.update(publishedNightly=comparison)
+                if path.name == 'run.json':
+                    doc.update(sha256=comparison['packageSha256'], publishedProof=proof,
+                               mode='container', host='container')
+                write(path, doc)
+            self.published_change(run)
+        elif self.read_archive:
             with tarfile.open(archive, 'r:') as bundle:
                 observed = json.load(bundle.extractfile('putgd/build-info.json'))
+            if session is not None:
+                path = run / 'run.json'
+                write(path, dict(compare.read(path), sha256=hashlib.sha256(b'private fixture').hexdigest(),
+                                 host='container', mode='container'))
         else:
             self.assertEqual(archive, self.base / 'package')
         export = dict(published=True, scanned_before_copy=True, copy_scan_passed=True)
@@ -186,6 +205,154 @@ class Pictures(unittest.TestCase):
         for side in compare.SIDES:
             self.assertGreaterEqual(second[side]['packageSeconds'], 0)
             self.assertEqual(second[side]['recipeSeconds'], 1)
+        _, cold = self.compare(0, '--cold')
+        self.assertEqual(started[-2:], ['commit', 'worktree'])
+        self.assertEqual(cold['before']['cache'], 'cold')
+        self.assertNotIn('stored', cold['before'])
+        self.assertIn('artifact', cold['before'])
+
+    def nightly(self):
+        source = lab.Source(self.base, self.app, self.baseline)
+        dev = compare.git_build(lab, source, 1)
+        version = dev['baseVersion'] + '-nightly'
+        lab.git('tag', 'v' + version, self.baseline, cwd=self.app)
+        self.published_change = lambda run: None
+        return ['--published-nightly', version, '--package-sha256', 'e' * 64]
+
+    def test_opt_in_uses_nearest_published_tag_without_disguising_it_as_the_tip(self):
+        flags = self.nightly()
+        tip = self.commit(self.app)
+        lab.git('update-ref', 'refs/remotes/origin/nightly', tip, cwd=self.app)
+        _, report = self.compare(0, *flags)
+        self.assertEqual((report['baseline'], report['nightlyTip'], report['firstParentBehind']),
+                         (self.baseline, tip, 1))
+        self.assertEqual(report['before']['artifact']['packageSha256'], flags[-1])
+        self.assertEqual(report['before']['publishedProof']['catalogManifestSha256'], 'b' * 64)
+        self.assertEqual(report['before']['packageSeconds'], 0)
+        self.build.assert_called_once()
+        self.assertEqual(self.build.call_args.args[0].identity['kind'], 'worktree')
+        _, ordinary = self.compare(0)
+        self.assertEqual(ordinary['baseline'], tip)
+        self.assertNotIn('publishedTag', ordinary)
+        lab.git('tag', 'v26.1226.9000-nightly', tip, cwd=self.app)
+        with self.assertRaisesRegex(lab.Failed, 'nearest'):
+            self.compare(0, *flags)
+
+    def test_nightly_mismatch_never_falls_back_or_runs_branch(self):
+        flags = self.nightly()
+        for field, bad in [('sha256', 'a' * 64), ('publishedProof', {}), ('publishedNightly', {}),
+                           ('host', 'guest'), ('privateSource', {}), ('asset', 'other.deb')]:
+            def change(run):
+                path = run / 'run.json'
+                write(path, dict(compare.read(path), **{field: bad}))
+            self.published_change = change
+            with self.subTest(field=field):
+                root, report = self.compare(2, *flags)
+                self.assertEqual(report['before']['result'], 'error')
+                self.assertNotIn('after', report)
+                self.assertFalse((root / 'before.png').exists())
+        self.build.assert_not_called()
+
+    def test_compiler_keeps_only_authorized_edit_in_same_pod_and_rechecks_every_desktop(self):
+        flags = self.nightly()
+        lab.git('symbolic-ref', 'HEAD', 'refs/heads/fix', cwd=self.app)
+        lab.git('update-ref', 'refs/heads/fix', self.baseline, cwd=self.app)
+        args = compare.options(['--source', str(self.app), '--desktop', 'kubuntu', '--recipe', RECIPE,
+                                *flags, '--trusted-compiler', '--edit'])
+        self.read_archive = True
+        compiler = compare.Compiler()
+        self.enterContext(patch.object(compiler.jobs, 'start'))
+        self.enterContext(patch.object(compiler.jobs, 'remove'))
+        image = self.enterContext(patch.object(lab, 'build_image', return_value=IMAGE))
+        container = self.enterContext(patch.object(lab, 'session_container', return_value=('pod', 'uid')))
+
+        def build(source, package, builder, stage, pod, work, *, record):
+            expected = build_recipe(lab, source, package, builder)['build']
+            record['artifact'] = dict(build=expected, packageSha256=hashlib.sha256(b'private fixture').hexdigest())
+            archive = work / 'private.tar'
+            archive.write_bytes(fixture(expected).getvalue())
+            return archive
+
+        built = self.enterContext(patch.object(lab, 'session_build', side_effect=build))
+
+        def check(expected):
+            root = Path(tempfile.mkdtemp(dir=self.base))
+            self.assertEqual(compare.compare(args, root, compiler), expected)
+            return compare.read(root / 'manifest.json')['after']
+
+        first = check(0)
+        self.assertEqual(first['compiler']['stage'], 'seed')
+        self.assertEqual(first['compiler']['podUid'], 'uid')
+        (self.app / 'new').write_text('reviewed edit')
+        compiler.authorize_edit(args)
+        (self.app / 'new').write_text('unreviewed change')
+        self.assertEqual(check(2)['result'], 'error')
+        (self.app / 'new').write_text('reviewed edit')
+        image.return_value = IMAGE.replace('d'*64, 'e'*64)
+        self.assertEqual(check(2)['result'], 'error')
+        built.assert_called_once()
+        image.return_value = IMAGE
+        second = check(0)
+        self.assertNotEqual(first['source']['tree'], second['source']['tree'])
+        self.assertEqual(second['compiler']['stage'], 'build')
+        compiler.jobs.start.assert_called_once()
+        self.assertTrue(compiler.jobs.start.call_args.args[2]['compilerSession'])
+        self.assertTrue(compiler.jobs.start.call_args.args[2]['private'])
+        container.assert_called_with(compiler.name, 'build', ('pod', 'uid'))
+        compiler.jobs.remove.assert_called_once_with(compiler.name)
+        self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree', 'commit', 'commit', 'commit', 'worktree'])
+        self.build.assert_not_called()
+
+
+    def test_guard_options(self):
+        flags = self.nightly()
+        for extra in [flags[:2], flags[2:], flags + ['--cold'], ['--edit'], ['--cold', '--trusted-compiler'],
+                      flags[:3] + ['X' * 64], flags[:1] + ['latest'] + flags[2:]]:
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                self.compare(0, *extra)
+        self.build.assert_not_called()
+
+    def test_mounted_asset_and_installed_release_must_match_same_catalog_source(self):
+        mount = self.base / 'mounted'
+        mount.mkdir()
+        package = mount / 'putgd-26.1225.123-nightly-ubuntu26.04-x86_64.deb'
+        package.write_bytes(b'fixture')
+        checksum = comparison.digest(package)
+        build = dict(gitCommit='a'*40, gitTree='b'*40, version='26.1225.123-nightly',
+                     packageVersion='26.1225.123~nightly', dirty=False)
+        dev = dict(build, version='26.1225.123-dev+gaaaaaaaaaaaa')
+        pin = dict(packageSha256=checksum, file=package.name, format='DEB', package='ubuntu26.04',
+                   build=build, catalogBuild=dev, catalogScope=compare.SCOPE)
+        comparison.verify_mount(pin, mount)
+        with self.assertRaises(ValueError):
+            comparison.verify_mount(dict(pin, packageSha256='c'*64), mount)
+        (mount / 'SHA256SUMS').write_text('fixture')
+        with self.assertRaises(ValueError):
+            comparison.verify_mount(pin, mount)
+        installed = self.base / 'installed'
+        write(installed, build)
+        native = dict(name='putgd', format='DEB', architecture='amd64', size=7, sha256=checksum,
+                      version=build['packageVersion'])
+        receipt = dict(manifest=build, package=native)
+        release = dict(gitCommit='a'*40, gitTree='b'*40, tag='v' + build['version'], version=build['version'],
+                       packageVersion=build['packageVersion'], channel='nightly', prerelease=True)
+        write(mount / 'release-builds.json', dict(release=release, receipts={pin['package']: receipt}))
+        catalog = self.base / 'catalog'
+        doc = dict(kind='synthetic-ui-catalog', scope=compare.SCOPE, platform='offscreen', build=dev,
+                   images=['ui.png'], captures=[dict(file='ui.png')], sourceReads=0, skippedCaptures=[])
+        write(catalog / 'manifest.json', doc)
+        (catalog / 'ui.png').write_bytes(PNG)
+        comparison.verify_release(pin, package, installed, catalog)
+        for changes in (dict(build=dict(dev, dirty=0)), dict(build=dict(dev, gitTree='f'*40)),
+                        dict(images=['../installed']), dict(skippedCaptures=['ui'])):
+            write(catalog / 'manifest.json', dict(doc, **changes))
+            with self.assertRaises(ValueError):
+                comparison.verify_release(pin, package, installed, catalog)
+        write(catalog / 'manifest.json', doc)
+        write(installed, dev)
+        with self.assertRaises(ValueError):
+            comparison.verify_release(pin, package, installed, catalog)
+
 
     def test_an_unverified_install_cannot_store_a_baseline(self):
         def mismatch(source, package, **kwargs):

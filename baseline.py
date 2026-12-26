@@ -48,16 +48,19 @@ def controller_digest(lab):
     return hashlib.sha256(encode(hashes)).hexdigest()
 
 
-def recipe(lab, source, package, image):
-    """Identify the actual private job, including the Git-derived CalVer and immutable builder."""
-    count, _ = source.private_input
+def git_build(lab, source, count):
     stamp = lab.git('show', '-s', '--format=%ct', source.commit, cwd=source.root, env=source.env)
     day = datetime.datetime.fromtimestamp(int(stamp), datetime.timezone.utc)
     base = f'{day.year - 2000}.{day.month * 100 + day.day}.{count}'
     suffix = 'dev+g' + source.commit[:12]
-    build = dict(schemaVersion=1, gitCommit=source.commit, gitTree=source.tree, dirty=False,
-                 sourceProvenance='git', commitCount=count, baseVersion=base,
-                 version=base + '-' + suffix, packageVersion=base + '~' + suffix)
+    return dict(schemaVersion=1, gitCommit=source.commit, gitTree=source.tree, dirty=False,
+                sourceProvenance='git', commitCount=count, baseVersion=base,
+                version=base + '-' + suffix, packageVersion=base + '~' + suffix)
+
+
+def recipe(lab, source, package, image):
+    """Identify the actual private job, including the Git-derived CalVer and immutable builder."""
+    build = git_build(lab, source, source.private_input[0])
     return dict(schema=1, build=build, package=package, settings=dict(lab.CONFIG['packages'][package]),
                 image=image, controllerAndChartSha256=controller_digest(lab))
 
@@ -125,9 +128,10 @@ def new_archive(path, cleanup):
 
 
 class Baseline:
-    def __init__(self, lab, directory, commit, harness, record):
+    def __init__(self, lab, directory, commit, harness, record, *, cold=False):
         self.lab, self.directory, self.commit, self.harness = lab, directory, commit, harness
         self.record = record
+        self.cold = cold
         self.pending = None
         self.slot = None
 
@@ -146,6 +150,9 @@ class Baseline:
             return None
         self.inputs = recipe(lab, source, package, image)
         self.record['inputs'] = self.inputs
+        if self.cold:
+            self.status('cold')
+            return None
         path = temporary / 'restored.tar'
         try:
             parent = self.directory.parent.lstat()
@@ -210,7 +217,7 @@ class Baseline:
         return path
 
     def built(self, archive, job):
-        if self.slot is None:
+        if self.slot is None and not (self.cold and 'inputs' in self.record):
             return
         try:
             artifact = inspect_build(self.lab, archive, self.inputs)
@@ -218,7 +225,8 @@ class Baseline:
             raise self.lab.Failed('Private baseline package or catalog failed verification.') from error
         origin = dict(job=job, harness=self.harness, created=int(time.time()))
         self.record.update(artifact=artifact, origin=origin)
-        self.pending = archive
+        if not self.cold:
+            self.pending = archive
 
     def store(self):
         if self.pending is None:

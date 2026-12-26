@@ -995,8 +995,19 @@ def acknowledge(as_lab):
 
 
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
-           identity=None, session=None, trial=None, delivery=None):
+           identity=None, session=None, trial=None, delivery=None, comparison=None):
     """Run the independent harness on a published release or a private package and catalog."""
+    private = archive is not None or comparison is not None
+    if comparison is not None:
+        if (any(v is not None for v in (archive, version, trial, delivery, gpu, session)) or red
+                or identity['kind'] != 'commit' or identity['dirty'] is not False
+                or identity['commit'] != comparison['build']['gitCommit']
+                or identity['tree'] != comparison['build']['gitTree']
+                or identity['comparisonTheme'] != 'dark' or CONFIG['desktops'][desktop]['package'] != package
+                or comparison['package'] != package
+                or private_recipes(source, CONFIG['desktops'][desktop]['checks'], recipes, identity) != recipes
+                or ',' in recipes):
+            raise Failed('Expected a single private nightly comparison.')
     if trial is not None:
         import appimage_trial as pair
         if (desktop != 'kubuntu' or package != 'appimage' or version != pair.OLD['build']['version']
@@ -1013,7 +1024,7 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     if gpu is not None:
         values['gpuNodes'] = gpu_nodes(gpu, node)
         settings['gpu'] = gpu
-    if archive is None:
+    if not private:
         # Leave time for log delivery and acknowledgement. The pod's --minutes limit still applies.
         settings['collectionSeconds'] = EXPORT_SECONDS + ACK_TRIES * ACK_SECONDS + 60
         if trial is not None:
@@ -1024,6 +1035,10 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                           title=f'{recipes} on {desktop}, {version}')
     else:
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
+        if comparison is not None:
+            settings['publishedNightly'] = comparison
+            nightly = comparison['build']['version']
+            values.update(putgd=f'putgd:{nightly}-{package}', catalog=f'putgd:{nightly}-catalog')
         (folder / 'source.json').write_text(json.dumps(settings, indent=2) + '\n')
         values.update(private=True, title=f'Private checks on {desktop}')
     if session is None:
@@ -1067,7 +1082,7 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                 reply = json.loads(line[len(prefix):])
             except (ValueError, RecursionError) as error:
                 raise Failed(f'Malformed results from {desktop}.') from error
-            if archive is not None:
+            if private:
                 command = [*as_lab, 'tar -cz -C ~/work/map-suite/runs .']
                 results.extend(result_rows(reply))
                 private_transfer(command, lambda stream: take_private_results(stream, folder / 'runs'))
@@ -1087,7 +1102,7 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                     raise Failed(f'copying results from {desktop} failed: {error}') from error
                 results.extend(rows)
 
-    if archive is None:
+    if not private:
         try:
             # The nightly exporter searches LOGS recursively, including hidden folders.
             with tempfile.TemporaryDirectory(prefix='.collect-', dir=LOGS.parent) as temporary:
@@ -1256,7 +1271,7 @@ def session_container(name, stage, expected):
     raise Failed(f'Compiler container {stage} did not start within fifteen minutes: {reason}')
 
 
-def session_build(source, package, image, stage, where, directory):
+def session_build(source, package, image, stage, where, directory, *, record=None):
     """No retry on a lost exec stream. Each container gets exactly one private source pack."""
     import baseline
 
@@ -1279,12 +1294,25 @@ def session_build(source, package, image, stage, where, directory):
                          lambda stream: take_private_build(stream, output, package))
     # Reuse the exact archive validator only. No baseline lookup, write or provenance.
     try:
-        baseline.inspect_build(lab, archive, inputs)
+        artifact = baseline.inspect_build(lab, archive, inputs)
     except (ValueError, TypeError, LookupError, RecursionError, OverflowError) as error:
         raise Failed(f'Invalid package or catalog from {stage}.') from error
+    if record is not None:
+        record.update(inputs=inputs, artifact=artifact)
     say(stage, f'validated {source.commit} after {time.monotonic() - started:.1f} s')
     run(*command, '--', 'touch', '/work/collected')
     return archive
+
+
+def trusted_selection(source, package):
+    branch = git('symbolic-ref', 'HEAD', cwd=source.root)
+    if (source.identity['kind'] != 'worktree' or source.commit == source.base
+            or not branch.startswith('refs/heads/') or branch in ('refs/heads/main', 'refs/heads/nightly')):
+        raise Failed('Use a trusted development branch distinct from the baseline.')
+    image = build_image(source, package, pin=True)
+    if not re.search(r'@sha256:[0-9a-f]{64}$', image):
+        raise Failed('Compiler sessions require a pinned build image.')
+    return source.root, branch, source.identity['head'], source.base, image
 
 
 def trusted_session(args, directory):
@@ -1307,19 +1335,13 @@ def trusted_session(args, directory):
             work = directory / stage
             work.mkdir(mode=0o700)
             source = Source(work, args.source)
-            branch = git('symbolic-ref', 'HEAD', cwd=source.root)
-            if (source.identity['kind'] != 'worktree' or source.commit == source.base
-                    or not branch.startswith('refs/heads/') or branch in ('refs/heads/main', 'refs/heads/nightly')):
-                raise Failed('Use a trusted development branch distinct from the baseline.')
             if (git('rev-parse', 'HEAD', cwd=harness.root) != harness.commit
                     or git('status', '--porcelain', '--untracked-files=all', cwd=harness.root)):
                 raise Failed('Keep the same clean harness throughout the session.')
             recipe = private_recipes(harness, desktop['checks'], args.recipe, source.identity)
             say(stage, f'{len(source.private_input[1])} bytes of private source')
-            image = build_image(source, package, pin=True)
-            if not re.search(r'@sha256:[0-9a-f]{64}$', image):
-                raise Failed('Compiler sessions require a pinned build image.')
-            selection = source.root, branch, source.identity['head'], source.base, image
+            selection = trusted_selection(source, package)
+            image = selection[-1]
             if stage == 'seed':
                 initial = selection
                 say('session', f'{name} using {image}')

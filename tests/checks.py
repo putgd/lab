@@ -171,6 +171,8 @@ subprocess.run([sys.executable, '-c',
 command = [sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'],
            '--package', kind, '--recipes', settings['recipes'], '--parked', '--in-a-row', '99',
            *extra, *(['--red'] if settings.get('red') else [])]
+if private and 'publishedNightly' in settings:
+    command = [sys.executable, '-I', '/lab-test/comparison.py', 'run']
 if private or 'gpu' in settings or 'updates' in settings:
     # A check can echo arbitrary desktop text. Only this driver can end the run with a RESULTS line.
     with subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
