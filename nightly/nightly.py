@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The nightly: put.gd's own checks for the newest nightly release, on every desktop listed under "nightly" in lab.json.
 
-    nightly/nightly.py [VERSION]        in a put.gd checkout, for example with 26.1224.11720-nightly
+    nightly/nightly.py [VERSION]        in a test-harness checkout, for example with 26.1224.11720-nightly
 
 What doesn't pass gets a second try on a fresh desktop. put.gd's own nightly_desktops.py reads the receipts and makes the
 table. Scheduled runs keep a public summary. Private trials keep their own results in $NIGHTLY/VERSION.
@@ -15,7 +15,6 @@ import pathlib
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 
@@ -81,6 +80,9 @@ def providers(version, commit):
 
 
 def main():
+    if os.environ.get('E2E_TIER'):
+        import matrix
+        return matrix.main(lab, newest, putgd)
     version = sys.argv[1] if len(sys.argv) > 1 else newest()
     if not re.fullmatch(r'\d+\.\d+\.\d+-nightly', version):
         raise ValueError('Invalid nightly version')
@@ -115,8 +117,8 @@ def run(version, folder):
     if missing:
         subprocess.run([LAB / 'images/putgd.sh', version, *missing], check=True)
     result = {'scheduled': len(sys.argv) == 1, 'release': f'v{version}', 'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
-    with tempfile.TemporaryDirectory() as temporary, concurrent.futures.ThreadPoolExecutor(len(rows)) as pool:
-        source = lab.Source(pathlib.Path(temporary))
+    with concurrent.futures.ThreadPoolExecutor(len(rows)) as pool:
+        source = lab.Harness()
         result['driver'] = source.commit
         result['desktops'] = list(pool.map(lambda r: row(source, version, *r), rows))
         # Both tests load the processor. Start them after the suite, one on each GPU vendor.

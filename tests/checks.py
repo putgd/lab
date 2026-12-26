@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs put.gd's own desktop checks here: tools/lab/map_suite in its repository. `lab checks` starts this.
+"""Runs the pinned test-harness on an isolated desktop. `lab checks` starts this.
 
 lab sends put.gd's tools as /home/lab/repo and takes the folder of results at the end. The last line has them in short.
 """
@@ -80,7 +80,7 @@ subprocess.run([sys.executable, '-c',
                 '    subprocess.run(["sh", "-e"], input=script, text=True, check=True)\n',
                 settings['profile']], cwd=REPO, check=True)
 subprocess.run([sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'], '--package', kind,
-                '--recipes', settings['recipes'], '--parked', '--in-a-row', '99'], cwd=REPO, stderr=subprocess.STDOUT)
+                '--recipes', settings['recipes'], '--parked', '--in-a-row', '99', *(['--red'] if settings.get('red') else [])], cwd=REPO, stderr=subprocess.STDOUT)
 runs = list((SUITE / 'runs').glob('*/results.json'))
 results = json.loads(runs[0].read_text())['results'] if runs else []
 planned = len(json.loads((runs[0].parent / 'run.json').read_text())['recipes']) if runs else 0

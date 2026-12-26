@@ -2,14 +2,11 @@
 set -euo pipefail
 cd "$(mktemp -d)"
 git clone -q --depth 1 --branch "${LAB_REF:-main}" https://github.com/putgd/lab
-# The controller needs the driver and the files lab.checks sends to the guests.
-# Avoid fetching release history and the rest of the documentation on every run.
-git clone -q --depth 1 --branch nightly --no-checkout --filter=blob:none https://github.com/putgd/put.gd-desktop
-cd put.gd-desktop
-ref=${PUTGD_REF:-nightly}
-if [[ $ref != nightly ]]; then
-  git fetch -q --depth 1 --filter=blob:none origin "refs/heads/$ref:refs/remotes/origin/$ref"
-fi
-git sparse-checkout set tools tests schemas src docs/automation docs/user integrations config packaging
-git checkout -q "origin/$ref"
+# The controller runs with publishing access. Only fetch the exact reviewed driver.
+revision=$(cat lab/nightly/harness.rev)
+[[ $revision =~ ^[a-f0-9]{40}$ ]]
+git init -q test-harness
+cd test-harness
+git fetch -q --no-tags --depth 1 https://github.com/putgd/test-harness.git "$revision"
+git checkout -q --detach "$revision"
 exec python3 -B ../lab/nightly/nightly.py "$@"
