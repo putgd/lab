@@ -6,6 +6,7 @@ The second check snapshots --source when it starts, including nonignored new fil
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
@@ -20,6 +21,8 @@ import tarfile
 import tempfile
 
 sys.dont_write_bytecode = True
+from baseline import Baseline
+
 loader = SourceFileLoader('lab', str(Path(__file__).resolve().with_name('lab')))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
 loader.exec_module(lab)
@@ -53,16 +56,23 @@ def pinned(commit):
         raise lab.Failed('Keep the test-harness checkout clean and at the same commit.')
 
 
-def check(harness, args, package, commit, directory):
+@contextmanager
+def check(harness, args, package, commit, directory, record):
     """The private branch of lab checks --source, with fresh job names and output per invocation."""
     directory.mkdir(mode=0o700)
     lab.RUN, lab.LOGS = secrets.token_hex(6), directory
     request = argparse.Namespace(source=args.source, commit=commit, pr=None, recipes=args.recipe,
                                  desktop=[args.desktop], package=package, node=args.node, minutes=60, red=False)
+    baseline = None
+    if commit is not None:
+        baseline = Baseline(lab, directory.parent.parent / 'private-baselines', commit, harness.commit, record)
     try:
         with tempfile.TemporaryDirectory(prefix='putgd-lab-') as tmp, ThreadPoolExecutor(1) as pool:
-            rows, = lab.private_checks(harness, request, Path(tmp), pool)
-            return rows
+            rows, = lab.private_checks(harness, request, Path(tmp), pool, baseline=baseline, timings=record)
+            yield rows
+            # Only retain a build once the installed package and driver evidence have passed inspection.
+            if baseline is not None and record['result'] in ('passed', 'failed'):
+                baseline.store()
     finally:
         lab.remove(*list(lab.jobs))
 
@@ -114,6 +124,9 @@ def frames(harness, args, report, side, directory, rows):
         raise lab.Failed('Driver terminal audit failed.') from error
     env = receipt['environment']
     observed = env['observed_build']
+    if 'artifact' in record and (observed != record['artifact']['build']
+                                 or source['tree'] != observed['gitTree']):
+        raise lab.Failed('Installed build differs from the private baseline.')
     identity = dict(build=source['commit'], desktop=profile, package=plan['package'], host='container', destination='local')
     if (observed['gitCommit'] != source['commit'] or observed['dirty'] is not False or env.get('red_run')
             or any(item.get(k) != v for item in [env, *receipt['interactions']] for k, v in identity.items())):
@@ -217,12 +230,13 @@ def compare(args, root):
         save()
         try:
             pinned(harness.commit)
-            rows = check(harness, args, package, commit, root / side)
-            if len(rows) != 1:
-                raise lab.Failed('Expected one check result.')
-            record['reported'] = rows[0]['result']
-            choices = frames(harness, args, report, side, root / side, rows)
-            record['result'] = record['reported']
+            with check(harness, args, package, commit, root / side, record) as rows:
+                if len(rows) != 1:
+                    raise lab.Failed('Expected one check result.')
+                record['reported'] = rows[0]['result']
+                record['recipeSeconds'] = rows[0]['seconds']
+                choices = frames(harness, args, report, side, root / side, rows)
+                record['result'] = record['reported']
         except (lab.Failed, OSError, ValueError, LookupError, TypeError, AttributeError,
                 RecursionError, tarfile.TarError) as error:
             record['result'] = 'error'

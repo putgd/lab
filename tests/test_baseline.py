@@ -1,0 +1,209 @@
+"""Offline comparison cache tests, using synthetic native packages and catalog data."""
+from contextlib import redirect_stdout
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import baseline
+import compare
+
+lab = compare.lab
+COMMIT = 'a' * 40
+TREE = 'b' * 40
+PIN = 'c' * 40
+IMAGE = 'ghcr.io/putgd/putgd-ci:native-example@sha256:' + 'd' * 64
+PNG = b'\x89PNG\r\n\x1a\nfixture'
+DEB = 'ubuntu26.04'
+
+
+def fixture(build, package=DEB, fault=None):
+    version = build['packageVersion']
+    name = f'putgd_{version}_amd64.deb' if package == DEB else f'putgd-{version}-1.fc45.x86_64.rpm'
+    data = b'private fixture'
+    sha = hashlib.sha256(data).hexdigest()
+    catalog = dict(kind='synthetic-ui-catalog', platform='offscreen', build=build,
+                   sourceReads=0, scope=baseline.SCOPE, images=['a.png'],
+                   captures=[dict(file='a.png')], skippedCaptures=[])
+    if fault == 'catalog':
+        catalog['build'] = dict(build, gitTree='f' * 40)
+    if fault == 'image':
+        catalog['captures'] = [dict(file='missing.png')]
+    if fault == 'skip':
+        catalog['skippedCaptures'] = [dict(state='omitted')]
+    files = {'putgd/' + name: data + (b'!' if fault == 'checksum' else b''),
+             'putgd/SHA256SUMS': f'{sha}  {name}\n'.encode(),
+             'putgd/build-info.json': json.dumps(build).encode(),
+             'catalog/manifest.json': json.dumps(catalog).encode(),
+             'catalog/a.png': PNG}
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode='w', format=tarfile.GNU_FORMAT) as tar:
+        for name, content in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(content)
+            tar.addfile(entry, io.BytesIO(content))
+    raw.seek(0)
+    return raw
+
+
+class Baselines(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.tmp / 'private-baselines'
+        self.source = SimpleNamespace(commit=COMMIT, base=COMMIT, tree=TREE, root=self.tmp, env={},
+                                      private_input=(123, b'pack'), identity=dict(kind='commit', head=COMMIT,
+                                      commit=COMMIT, tree=TREE, dirty=False))
+        self.enterContext(patch.object(lab, 'git', return_value='1767225600'))
+        self.enterContext(patch.object(lab, 'RUN', '1' * 12))
+        self.resolve = lab.build_image
+        self.enterContext(patch.object(lab, 'build_image', return_value=IMAGE))
+        self.start = self.enterContext(patch.object(lab, 'start'))
+        self.enterContext(patch.object(lab, 'pod', return_value='fixture'))
+        self.enterContext(patch.object(lab, 'run'))
+        self.enterContext(patch.object(lab, 'follow', return_value=True))
+        self.enterContext(patch.object(lab, 'remove'))
+        self.enterContext(patch.object(lab, 'has_image', side_effect=AssertionError('public package lookup')))
+
+    def lookup(self, package=DEB, image=IMAGE):
+        cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
+        directory = Path(tempfile.mkdtemp(dir=self.tmp))
+        result = cache.restore(self.source, package, image, directory)
+        return cache, result
+
+    def build(self, package=DEB, fault=None):
+        cache = baseline.Baseline(lab, self.root, COMMIT, PIN, {})
+        directory = Path(tempfile.mkdtemp(dir=self.tmp))
+
+        def transfer(command, consume):
+            info = cache.inputs['build']
+            if isinstance(fault, dict):
+                info = dict(info, **fault)
+            consume(fixture(info, package, fault))
+
+        with patch.object(lab, 'private_transfer', transfer):
+            archive = lab.build(self.source, package, private=directory, baseline=cache)
+        return cache, archive
+
+    def test_cold_then_hit_only_after_audit(self):
+        for package in (DEB, 'fedora45'):
+            self.start.reset_mock()
+            cold, original = self.build(package)
+            self.assertEqual(cold.record['cache'], 'miss')
+            self.assertEqual(cold.inputs['build']['baseVersion'], '26.101.123')
+            self.assertEqual(self.start.call_args.args[2]['image'], IMAGE)
+            self.assertFalse(cold.slot.exists())
+            cold.store()
+            self.assertTrue(cold.record['stored'])
+            self.assertEqual(cold.slot.stat().st_mode & 0o777, 0o600)
+            warm, copy = self.build(package)
+            self.assertEqual(warm.record['cache'], 'hit')
+            self.assertEqual(warm.record['origin'], cold.record['origin'])
+            self.assertEqual(warm.record['artifact'], cold.record['artifact'])
+            self.assertEqual(original.read_bytes(), copy.read_bytes())
+            self.assertNotEqual(original, copy)
+            self.start.assert_called_once()
+
+    def test_wrong_identity_checksum_or_partial_render_cannot_seed(self):
+        for fault in ('catalog', 'checksum', 'image', 'skip', dict(gitTree='d' * 40),
+                      dict(gitCommit=COMMIT[:12] + 'e'*28), dict(dirty=True),
+                      dict(commitCount=124), dict(sourceProvenance='supplied')):
+            with self.subTest(fault=fault), self.assertRaises(lab.Failed):
+                self.build(fault=fault)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_changed_inputs_and_expiry(self):
+        cache, _ = self.build()
+        cache.store()
+        self.assertIsNone(self.lookup(image=IMAGE[:-1] + 'e')[1])
+        self.assertIsNone(self.lookup(image='mutable:tag')[1])
+        with patch.dict(lab.CONFIG['packages'][DEB], options='different'):
+            self.assertIsNone(self.lookup()[1])
+        with patch.object(baseline, 'controller_digest', return_value='f' * 64):
+            self.assertIsNone(self.lookup()[1])
+        other = 'e' * 40
+        with patch.object(self.source, 'commit', other), patch.object(self.source, 'base', other), \
+                patch.dict(self.source.identity, head=other, commit=other):
+            same_tree = baseline.Baseline(lab, self.root, other, PIN, {})
+            self.assertIsNone(same_tree.restore(self.source, DEB, IMAGE, self.tmp))
+            self.assertEqual(same_tree.record['cache'], 'miss-inputs')
+        with patch.object(self.source, 'private_input', (124, b'other')):
+            self.assertIsNone(self.lookup()[1])
+        with patch.object(self.source, 'tree', 'f' * 40), patch.dict(self.source.identity, tree='f' * 40):
+            self.assertIsNone(self.lookup()[1])
+        with patch.object(baseline.time, 'time', return_value=cache.record['origin']['created'] + baseline.MAX_AGE):
+            self.assertEqual(self.lookup()[0].record['cache'], 'miss-expired')
+        for kind in ('pr', 'worktree'):
+            with patch.dict(self.source.identity, kind=kind), self.assertRaises(lab.Failed):
+                self.lookup()
+        with patch.object(self.source, 'base', 'f' * 40), self.assertRaises(lab.Failed):
+            self.lookup()
+
+    def test_corruption_rebuilds_and_replaces_one_slot(self):
+        cache, _ = self.build()
+        cache.store()
+        raw = cache.slot.read_bytes()
+        for damaged in (b'incomplete', raw[:-512], raw.replace(PNG, PNG[:-1] + b'!'),
+                        raw.replace(b'private fixture', b'PRIVATE fixture'), raw + b'\0' * 512):
+            cache.slot.write_bytes(damaged)
+            self.assertEqual(self.lookup()[0].record['cache'], 'miss-invalid')
+        replacement, _ = self.build()
+        replacement.store()
+        self.assertEqual(self.lookup()[0].record['cache'], 'hit')
+        self.assertEqual(list(self.root.iterdir()), [cache.slot])
+
+    def test_cache_contention_and_changed_chart_preserve_previous_entry(self):
+        first, _ = self.build()
+        second, _ = self.build()
+        first.store()
+        fd = os.open(self.root, os.O_DIRECTORY)
+        try:
+            baseline.fcntl.flock(fd, baseline.fcntl.LOCK_EX)
+            second.store()
+            self.assertFalse(second.record['stored'])
+        finally:
+            os.close(fd)
+        with patch.object(baseline, 'controller_digest', return_value='changed'):
+            second.store()
+            self.assertFalse(second.record['stored'])
+        self.assertEqual(self.lookup()[0].record['cache'], 'hit')
+
+    def test_rechecks_package_even_with_an_updated_archive_hash(self):
+        cache, _ = self.build()
+        cache.store()
+        line, body = cache.slot.read_bytes().split(b'\n', 1)
+        header = json.loads(line.split(b' ', 1)[1])
+        body = body.replace(b'private fixture', b'PRIVATE fixture')
+        header['artifact']['archiveSha256'] = hashlib.sha256(body).hexdigest()
+        raw = baseline.encode(header) + b'\n'
+        cache.slot.write_bytes(hashlib.sha256(raw).hexdigest().encode() + b' ' + raw + body)
+        self.assertEqual(self.lookup()[0].record['cache'], 'miss-invalid')
+
+    def test_unsafe_permissions_and_links_do_not_get_used_or_overwritten(self):
+        cache, _ = self.build()
+        cache.store()
+        cache.slot.chmod(0o644)
+        self.assertEqual(self.lookup()[0].record['cache'], 'bypass-unsafe-file')
+        target = cache.slot.rename(self.tmp / 'outside')
+        cache.slot.symlink_to(target)
+        blocked, _ = self.build()
+        blocked.store()
+        self.assertTrue(cache.slot.is_symlink())
+        self.root.chmod(0o755)
+        self.assertEqual(self.lookup()[0].record['cache'], 'bypass-unsafe-directory')
+
+    def test_image_resolution_pins_only_a_valid_digest(self):
+        # Call the real resolver outside the build mock.
+        with patch.object(lab.urllib.request, 'urlopen', side_effect=lambda *a, **kw: io.BytesIO(b'{"token":""}')), \
+                patch.object(lab, 'image_tags', return_value=['native-example']), \
+                patch.object(lab, 'image_digest', return_value=IMAGE.split('@')[1]) as digest:
+            self.assertEqual(self.resolve(self.source, DEB, pin=True), IMAGE)
+            self.assertEqual(self.resolve(self.source, DEB), IMAGE.split('@')[0])
+            digest.return_value = 'bad'
+            self.assertEqual(self.resolve(self.source, DEB, pin=True), IMAGE.split('@')[0])
