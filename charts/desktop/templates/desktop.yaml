@@ -1,4 +1,15 @@
 {{- $labels := dict "app" .Release.Name "lab.put.gd/run" "desktop" }}
+{{- $scratch := "" }}
+{{- $mib := 0 }}
+{{- if and .Values.test (hasPrefix "checks-" .Release.Name) (not .Values.private) (not .Values.settings.privateSource) (not .Values.settings.gpu) (eq .Values.settings.profile "kubuntu-kde-wayland") (hasSuffix "-ubuntu26.04" .Values.putgd) }}
+  {{- if has .Values.settings.recipes (list "events.disk_full_import" "events.disk_full_record") }}
+    {{- $scratch = "quota" }}
+    {{- $mib = 16 }}
+  {{- else if eq .Values.settings.recipes "upload_estimate.upload_estimate" }}
+    {{- $scratch = "media" }}
+    {{- $mib = 1792 }}
+  {{- end }}
+{{- end }}
 {{- $archChecks := and .Values.test (hasPrefix "checks-" .Release.Name) (hasSuffix "-archlinux" .Values.putgd) }}
 {{- $archRepo := and $archChecks (eq .Values.settings.profile "omarchy-hyprland-wayland") (hasSuffix "-nightly-archlinux" .Values.putgd) }}
 {{- if .Values.test }}
@@ -120,7 +131,8 @@ spec:
           {{- end }}
           ports: [{ name: vnc, containerPort: 5900 }]
           resources:
-            requests: { cpu: "1", memory: 2Gi, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }
+            # Memory-backed scratch counts against the unchanged desktop limit.
+            requests: { cpu: "1", memory: {{ if $scratch }}{{ add 2048 $mib }}Mi{{ else }}2Gi{{ end }}, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }
             limits: { memory: 6Gi, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }
           securityContext:
             # For systemd, for GNOME Shell, and for an X server that reads its programs' pictures from their shared memory.
@@ -131,6 +143,9 @@ spec:
             periodSeconds: 3
           volumeMounts:
             - { name: shm, mountPath: /dev/shm }
+            {{- if $scratch }}
+            - { name: {{ $scratch }}, mountPath: /putgd-{{ $scratch }} }
+            {{- end }}
             - { name: marks, mountPath: /etc/putgd/version-count-off, subPath: version-count-off }
             {{- if $archChecks }}
             - { name: staged-arch, mountPath: /putgd, readOnly: true }
@@ -149,6 +164,9 @@ spec:
       volumes:
         # Tests may keep put.gd's files here, and put.gd refuses a disk with less than 1 GiB free.
         - { name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }
+        {{- if $scratch }}
+        - { name: {{ $scratch }}, emptyDir: { medium: Memory, sizeLimit: {{ $mib }}Mi } }
+        {{- end }}
         # While this file exists, put.gd doesn't add the computer to its public count of users.
         - { name: marks, downwardAPI: { items: [{ path: version-count-off, fieldRef: { fieldPath: metadata.name } }] } }
         {{- if $archChecks }}
