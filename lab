@@ -1362,23 +1362,34 @@ def session_container(name, stage, expected):
     raise Failed(f'Compiler container {stage} did not start within fifteen minutes: {reason}')
 
 
+def session_command(source, stage, where):
+    return [*KUBECTL, 'exec', where, '-c', stage, '-i', '--', 'env', 'COMPILER_SESSION=worktree',
+            f'COMMIT={source.commit}', f'COMMIT_COUNT={source.private_input[0]}', f'SOURCE_TREE={source.tree}',
+            'bash', '/lab/build.sh']
+
+
 def session_build(source, package, image, stage, where, directory, *, record=None):
     """Send the source once. Only reads of the completed archive may retry."""
     import baseline
 
     lab = sys.modules[__name__]
     inputs = baseline.recipe(lab, source, package, image)
-    count, pack = source.private_input
-    command = [*KUBECTL, 'exec', where, '-c', stage]
+    command = session_command(source, stage, where)
     log = LOGS / f'{stage}-{package}.log'
     started = time.monotonic()
     say(stage, f'building {source.commit} in {where}, log {log}')
     with log.open('xb') as output:
-        built = subprocess.run([*command, '-i', '--', 'env', 'COMPILER_SESSION=worktree',
-                                f'COMMIT={source.commit}', f'COMMIT_COUNT={count}', f'SOURCE_TREE={source.tree}',
-                                'bash', '/lab/build.sh'], input=pack, stdout=output, stderr=subprocess.STDOUT)
+        built = subprocess.run(command, input=source.private_input[1], stdout=output, stderr=subprocess.STDOUT)
     if built.returncode:
         raise Failed(f'Compiler session failed during {stage}. See {log}.')
+    return session_collect(inputs, stage, where, directory, started, record)
+
+
+def session_collect(inputs, stage, where, directory, started, record):
+    import baseline
+
+    lab = sys.modules[__name__]
+    package = inputs['package']
     archive = directory / f'{stage}.tar'
     collect_build(where, archive, package, container=stage)
     # Reuse the exact archive validator only. No baseline lookup, write or provenance.
@@ -1388,8 +1399,8 @@ def session_build(source, package, image, stage, where, directory, *, record=Non
         raise Failed(f'Invalid package or catalog from {stage}.') from error
     if record is not None:
         record.update(inputs=inputs, artifact=artifact)
-    say(stage, f'validated {source.commit} after {time.monotonic() - started:.1f} s')
-    run(*command, '--', 'touch', '/work/collected')
+    say(stage, f"validated {inputs['build']['gitCommit']} after {time.monotonic() - started:.1f} s")
+    run(*KUBECTL, 'exec', where, '-c', stage, '--', 'touch', '/work/collected')
     return archive
 
 

@@ -357,6 +357,364 @@ class Pictures(unittest.TestCase):
         built = self.enterContext(patch.object(lab, 'session_build', side_effect=build))
         return compiler, image, container, built
 
+    def test_trusted_build_waits_for_the_identity_observed_by_the_published_driver(self):
+        flags = self.nightly()
+        compiler, image, container, built = self.fake_compiler()
+
+        def desktop(*args, **kwargs):
+            rows = self.desktop(*args, **kwargs)
+            if kwargs.get('comparison'):
+                # Everything through publishedProof matches. The driver saw another build.
+                out = Path(rows[0]['folder']) / 'runs/only/recipes' / RECIPE
+                receipt = compare.read(out / 'receipt.json')
+                receipt['environment']['observed_build']['gitCommit'] = '0' * 40
+                write(out / 'receipt.json', receipt)
+                terminal = compare.read(out / 'terminal.json')
+                terminal['files']['receipt.json'] = hashlib.sha256((out / 'receipt.json').read_bytes()).hexdigest()
+                write(out / 'terminal.json', terminal)
+            return rows
+
+        with patch.object(lab, 'checks', desktop), patch.object(lab.Source, 'snapshot') as snapshot:
+            for result in ('passed', 'failed'):
+                for extra in ([], ['--compiler-seed', 'a' * 64]):
+                    with self.subTest(result=result, seed=bool(extra)):
+                        self.baseline_result = result
+                        args = compare.options(['--source', str(self.app), '--desktop', 'kubuntu',
+                                                '--recipe', RECIPE, '--trusted-compiler', *flags, *extra])
+                        root = Path(tempfile.mkdtemp(dir=self.base))
+                        self.assertEqual(compare.compare(args, root, compiler), 2)
+                        report = compare.read(root / 'manifest.json')
+                        self.assertEqual(report['before']['reported'], result)
+                        self.assertEqual(report['before']['result'], 'error')
+                        self.assertIn('Installed build differs', report['before']['problem'])
+                        self.assertNotIn('after', report)
+                        self.assertFalse((root / 'after').exists())
+                        self.assertFalse((root / 'before.png').exists())
+        for operation in (snapshot, image, compiler.jobs.start, container, built, self.build):
+            operation.assert_not_called()
+
+    def test_verified_failure_allows_seed_but_an_unverified_repeat_blocks_the_edit(self):
+        flags = self.nightly()
+        compiler, _, container, built = self.fake_compiler()
+        self.trusted_main(compiler, *flags, '--compiler-seed', 'a' * 64, '--frame', '01-folder.png')
+        self.baseline_result = 'failed'
+
+        def decide():
+            (self.app / 'new').write_text('authorized edit')
+
+            def corrupt(run):
+                plan = run / 'run.json'
+                write(plan, dict(compare.read(plan), publishedProof={}))
+
+            self.published_change = corrupt
+            return 'rebuild'
+
+        self.decision.side_effect = decide
+        self.assertEqual(compare.main(), 2)
+        root, = self.base.glob('compare-*')
+        first = compare.read(root / 'manifest.json')
+        self.assertEqual([first[side]['result'] for side in compare.SIDES], ['failed', 'passed'])
+        self.assertEqual(first['frame'], '01-folder.png')
+        self.assertEqual(first['after']['compiler']['stage'], 'seed')
+        second = compare.read(root / 'edit/manifest.json')
+        self.assertEqual(second['before']['result'], 'error')
+        self.assertNotIn('after', second)
+        self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree', 'commit'])
+        container.assert_called_once()
+        built.assert_called_once()
+        compiler.jobs.remove.assert_called_once_with()
+        self.build.assert_not_called()
+
+    def test_overlap_requires_explicit_placement_seed_trust_and_published_inputs(self):
+        args = ['--source', str(self.app), '--desktop', 'kubuntu', '--recipe', RECIPE, '--overlap-build']
+        groups = [self.nightly(), ['--trusted-compiler'], ['--compiler-seed', 'a' * 64], ['--node', 'lab71']]
+        valid = args + sum(groups, [])
+        self.assertTrue(compare.options(valid).overlap_build)
+        for bad in [args + sum([g for g in groups if g != omit], []) for omit in groups] + [
+                valid + ['--node', 'lab66'], valid + ['--node', 'lab74'], valid + ['--cold']]:
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                compare.options(bad)
+
+    def overlap(self, *, code=0, corrupt=False):
+        compiler, self.image, self.container, self.sequential = self.fake_compiler()
+        self.trusted_main(compiler, *self.nightly(), '--compiler-seed', 'a' * 64, '--node', 'lab71',
+                          '--overlap-build', '--frame', '01-folder.png')
+        self.decision.return_value = 'stop'
+        self.events = []
+        self.spawn = self.enterContext(patch.object(compare, 'Popen'))
+        process = self.spawn.return_value
+        process.poll.return_value = None
+
+        def wait(timeout=None):
+            if process.kill.called:
+                return -signal.SIGKILL
+            process.poll.return_value = code
+            return code
+
+        process.wait.side_effect = wait
+        real_run = lab.run
+
+        def run(*command, **options):
+            if command[0] != 'kubectl':
+                return real_run(*command, **options)
+            self.assertEqual(command[-3:], ('--', 'touch', '/work/collected'))
+            self.events.append('ack')
+
+        def spawn(command, *, stdin, stdout, stderr, start_new_session):
+            self.assertTrue(start_new_session)
+            self.assertEqual(stderr, subprocess.STDOUT)
+            self.assertEqual(stdin.read(4), b'PACK')
+            stage = command[command.index('-c') + 1]
+            self.events.append(stage)
+            self.assertEqual(lab.LOGS.name, 'compiler')
+            report = compare.read(lab.LOGS.parent / 'manifest.json')
+            self.assertEqual(report['overlapBuild']['status'], 'launching')
+            self.assertNotIn('after', report)
+            snapshot = report['overlapBuild']['snapshot']
+            self.assertIn('COMMIT=' + snapshot['commit'], command)
+            self.assertIn('SOURCE_TREE=' + snapshot['tree'], command)
+            with tempfile.TemporaryDirectory(dir=self.base) as tmp:
+                source = lab.Source(Path(tmp), self.app)
+                self.submitted_build = build_recipe(lab, source, report['package'], IMAGE)['build']
+            stdout.write(stage.encode())
+            process.poll.return_value = None
+            return process
+
+        def collect(where, archive, package, *, container):
+            self.events.append('collect')
+            self.assertEqual((where, lab.LOGS.name), ('pod', 'after'))
+            report = compare.read(lab.LOGS.parent / 'manifest.json')
+            self.assertIn(report['before']['result'], ('passed', 'failed'))
+            archive.write_bytes(fixture(self.submitted_build, fault='catalog' if corrupt else None).getvalue())
+
+        frames = compare.frames
+
+        def audit(*args):
+            result = frames(*args)
+            self.events.append('audited-' + args[3])
+            return result
+
+        self.spawn.side_effect = spawn
+        self.enterContext(patch.object(lab, 'run', run))
+        self.enterContext(patch.object(lab, 'collect_build', collect))
+        self.enterContext(patch.object(compare, 'frames', audit))
+        self.published_change = lambda run: self.events.append('desktop')
+        return compiler, process
+
+    def test_overlap_audits_failed_assertions_and_reuses_only_the_authorized_pod(self):
+        compiler, process = self.overlap()
+        self.baseline_result = 'failed'
+
+        def edit():
+            (self.app / 'new').write_text('approved edit')
+            return 'rebuild'
+
+        self.decision.side_effect = edit
+        self.assertEqual(compare.main(), 1)
+        root, = self.base.glob('compare-*')
+        self.assertEqual(self.events, [event for stage in ('seed', 'build') for event in
+                                       (stage, 'desktop', 'audited-before', 'collect', 'ack', 'audited-after')])
+        for folder, stage in ((root, 'seed'), (root / 'edit', 'build')):
+            report = compare.read(folder / 'manifest.json')
+            overlap = report['overlapBuild']
+            self.assertEqual(overlap['snapshot'], report['after']['snapshot'])
+            self.assertEqual((overlap['status'], overlap['execExitCode']), ('validated', 0))
+            self.assertGreaterEqual(report['wallSeconds'], overlap['secondsToValidatedArchive'])
+            self.assertEqual((folder / overlap['compiler']['log']).read_bytes(), stage.encode())
+            self.assertEqual(report['after']['compiler']['podUid'], 'uid')
+        self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree'] * 2)
+        compiler.jobs.start.assert_called_once()
+        self.container.assert_called_with(compiler.name, 'build', ('pod', 'uid'))
+        self.assertEqual(compiler.jobs.remove.call_args_list, [call(compiler.name), call()])
+        self.assertEqual(self.alarm.call_args_list, [call(4500), call(0)])
+        process.kill.assert_not_called()
+        self.sequential.assert_not_called()
+
+    def test_overlap_rejects_late_published_failure_and_reaps_inflight_upload(self):
+        compiler, process = self.overlap()
+        self.published_change = lambda run: write(run / 'run.json', dict(compare.read(run / 'run.json'),
+                                                                         publishedProof={}))
+        self.assertEqual(compare.main(), 2)
+        root, = self.base.glob('compare-*')
+        report = compare.read(root / 'manifest.json')
+        self.assertEqual(report['before']['result'], 'error')
+        self.assertIn('No candidate desktop', report['problem'])
+        self.assertNotIn('after', report)
+        self.assertFalse((root / 'before.png').exists())
+        self.assertEqual(report['overlapBuild']['status'], 'discarded')
+        self.assertEqual(report['overlapBuild']['execExitCode'], -signal.SIGKILL)
+        self.assertEqual(self.events, ['seed'])
+        process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with(timeout=5)
+        compiler.jobs.remove.assert_called_once_with()
+        self.decision.assert_not_called()
+
+    def test_overlap_without_edit_releases_compiler_before_candidate_desktop(self):
+        compiler, process = self.overlap()
+        sys.argv.remove('--edit')
+
+        def check_release(out):
+            compiler.jobs.remove.assert_called_once_with(compiler.name)
+            self.assertEqual(self.events[-1], 'ack')
+
+        self.change = check_release
+        self.assertEqual(compare.main(), 0)
+        self.assertEqual(self.events, ['seed', 'desktop', 'audited-before', 'collect', 'ack', 'audited-after'])
+        process.kill.assert_not_called()
+        self.decision.assert_not_called()
+
+    def test_overlap_authorized_edit_still_requires_new_published_audit(self):
+        compiler, process = self.overlap()
+
+        def edit():
+            (self.app / 'new').write_text('approved edit')
+            self.published_change = lambda run: None
+            return 'rebuild'
+
+        def reject_terminal(*args, **kwargs):
+            rows = self.desktop(*args, **kwargs)
+            if kwargs.get('comparison') and lab.LOGS.parent.name == 'edit':
+                out = Path(rows[0]['folder']) / 'runs/only/recipes' / RECIPE
+                write(out / 'terminal.json', dict(compare.read(out / 'terminal.json'), secret_scan=False))
+            return rows
+
+        self.decision.side_effect = edit
+        with patch.object(lab, 'checks', reject_terminal):
+            self.assertEqual(compare.main(), 2)
+        self.assertEqual([c[2] for c in self.calls], ['commit', 'worktree', 'commit'])
+        self.assertEqual(self.events[-1], 'build')
+        root, = self.base.glob('compare-*')
+        second = compare.read(root / 'edit/manifest.json')
+        self.assertIn('terminal audit', second['before']['problem'])
+        self.assertNotIn('after', second)
+        process.kill.assert_called_once_with()
+        compiler.jobs.remove.assert_called_once_with()
+
+    def test_overlap_failed_exec_stops_before_collection(self):
+        compiler, _ = self.overlap(code=-signal.SIGKILL)
+        self.assertEqual(compare.main(), 2)
+        self.assertEqual(self.events, ['seed', 'desktop', 'audited-before'])
+        self.assertEqual([c[2] for c in self.calls], ['commit'])
+        compiler.jobs.remove.assert_called_once_with()
+        self.decision.assert_not_called()
+
+    def test_overlap_corrupt_archive_stops_before_acknowledgement(self):
+        compiler, _ = self.overlap(corrupt=True)
+        self.assertEqual(compare.main(), 2)
+        self.assertEqual(self.events, ['seed', 'desktop', 'audited-before', 'collect'])
+        self.assertEqual([c[2] for c in self.calls], ['commit'])
+        compiler.jobs.remove.assert_called_once_with()
+        self.decision.assert_not_called()
+
+    def test_overlap_snapshot_changed_while_published_desktop_ran(self):
+        compiler, _ = self.overlap()
+        self.published_change = lambda run: (self.app / 'new').write_text('unreviewed')
+        self.assertEqual(compare.main(), 2)
+        root, = self.base.glob('compare-*')
+        report = compare.read(root / 'manifest.json')
+        self.assertIn('snapshot', report['after']['problem'])
+        self.assertEqual([c[2] for c in self.calls], ['commit'])
+        compiler.jobs.remove.assert_called_once_with()
+        self.decision.assert_not_called()
+
+    def test_overlap_changed_image_prevents_desktop_even_with_valid_archive(self):
+        compiler, _ = self.overlap()
+        self.published_change = lambda run: setattr(self.image, 'return_value', IMAGE.replace('d'*64, 'e'*64))
+        self.assertEqual(compare.main(), 2)
+        self.assertEqual([c[2] for c in self.calls], ['commit'])
+        compiler.jobs.remove.assert_called_once_with()
+        self.decision.assert_not_called()
+
+    def test_overlap_refuses_replaced_pod_at_collection(self):
+        compiler, _ = self.overlap()
+        pod = ('pod', 'uid')
+        self.container.side_effect = [pod, pod, lab.Failed('Compiler session Pod changed.')]
+        self.assertEqual(compare.main(), 2)
+        self.container.assert_called_with(compiler.name, 'seed', pod)
+        self.assertEqual(self.events, ['seed', 'desktop', 'audited-before'])
+        compiler.jobs.remove.assert_called_once_with()
+
+    def test_overlap_expiry_after_partial_published_create_reconciles_both_jobs(self):
+        compiler, process = self.overlap()
+        compiler.jobs = compare.ComparisonJobs()
+        original = lab.run
+        objects = {}
+        created = []
+
+        def run(*command, **options):
+            if command[0] != 'kubectl':
+                return original(*command, **options)
+            verb, resource = command[len(lab.KUBECTL):][:2]
+            if verb == 'create':
+                name, chart, values = render.call_args.args
+                created.append(chart)
+                owner = values['sessionOwner'].encode()
+                objects['configmap/' + name] = owner
+                objects['job/' + name] = owner if chart == 'build' else b'foreign'
+                self.assertEqual(set(objects), compiler.jobs.pending)
+                if chart == 'desktop':
+                    compiler.jobs.expire()
+                return b''
+            if verb == 'get':
+                return objects[resource]
+            self.assertEqual(verb, 'delete')
+            process.wait.assert_called_once_with(timeout=5)
+            self.assertEqual(objects.pop(resource), compiler.jobs.owner.encode())
+
+        with patch.object(lab, 'checks', self.real_checks), patch.object(lab, 'run', run), \
+                patch.object(lab, 'render', return_value=b'manifest') as render, \
+                self.assertRaises(compare.SessionExpired):
+            compare.main()
+        self.assertEqual(created, ['build', 'desktop'])
+        self.assertEqual(list(objects.values()), [b'foreign'])
+        self.assertFalse(compiler.jobs.pending)
+        process.kill.assert_called_once_with()
+        self.decision.assert_not_called()
+
+    def test_overlap_rechecks_after_waiting_for_pod_before_upload(self):
+        compiler, _ = self.overlap()
+
+        def ready(*args):
+            (self.app / 'new').write_text('too late')
+            return 'pod', 'uid'
+
+        self.container.side_effect = ready
+        self.assertEqual(compare.main(), 2)
+        self.spawn.assert_not_called()
+        self.assertFalse(self.calls)
+        compiler.jobs.remove.assert_called_once_with()
+
+    def test_overlap_rejects_protected_branch_before_create(self):
+        compiler, _ = self.overlap()
+        lab.git('update-ref', 'refs/heads/nightly', self.baseline, cwd=self.app)
+        lab.git('symbolic-ref', 'HEAD', 'refs/heads/nightly', cwd=self.app)
+        self.assertEqual(compare.main(), 2)
+        self.spawn.assert_not_called()
+        compiler.jobs.start.assert_not_called()
+        self.assertFalse(self.calls)
+
+    def test_overlap_expiry_while_running_published_desktop(self):
+        self.overlap_stop(signal.SIGALRM, compare.SessionExpired)
+
+    def test_overlap_interrupt_while_running_published_desktop(self):
+        self.overlap_stop(signal.SIGTERM, SystemExit)
+
+    def overlap_stop(self, stop, exception):
+        compiler, process = self.overlap()
+        self.published_change = lambda run: signal.getsignal(stop)(stop, None)
+        with self.assertRaises(exception):
+            compare.main()
+        process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with(timeout=5)
+        compiler.jobs.remove.assert_called_once_with()
+        self.decision.assert_not_called()
+        self.assertEqual([c[2] for c in self.calls], ['commit'])
+        root, = self.base.glob('compare-*')
+        report = compare.read(root / 'manifest.json')
+        self.assertNotIn('after', report)
+        self.assertEqual(report['overlapBuild']['status'], 'discarded')
+        self.assertEqual(report['before']['result'], 'error')
+
     def test_compiler_keeps_only_authorized_edit_in_same_pod_and_rechecks_every_desktop(self):
         flags = self.nightly()
         args = compare.options(['--source', str(self.app), '--desktop', 'kubuntu', '--recipe', RECIPE,

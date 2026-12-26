@@ -2,7 +2,7 @@
 """Keep private before and after pictures from one local recipe, without publishing anything.
 
 Run from a clean test-harness checkout. By default the baseline is the local origin/nightly.
-The second check snapshots --source when it starts, including nonignored new files.
+Normally the second check snapshots --source when it starts, including nonignored new files.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -18,13 +18,14 @@ from pathlib import Path
 import re
 import secrets
 import signal
+from subprocess import Popen, STDOUT, TimeoutExpired
 import sys
 import tarfile
 import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from baseline import Baseline, SCOPE, encode, git_build, unique
+from baseline import Baseline, SCOPE, encode, git_build, recipe as build_recipe, unique
 
 loader = SourceFileLoader('compare_lab', str(Path(__file__).resolve().with_name('lab')))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -50,15 +51,22 @@ def options(argv):
     p.add_argument('--trusted-compiler', action='store_true',
                    help='trust the development branch and its build steps for pod-local ccache')
     p.add_argument('--compiler-seed', help='SHA-256 printed by prepare_seed.py for trusted Ubuntu 26.04 builds')
+    p.add_argument('--overlap-build', action='store_true',
+                   help='authorize sending and building the current trusted branch before the published desktop '
+                        'is audited. Only the candidate desktop waits for that audit. Requires --node lab71.')
     p.add_argument('--edit', action='store_true',
                    help='wait for explicit rebuild authorization to compare a second edit in the same compiler pod')
     p.add_argument('--desktop', required=True, choices=desktops)
     p.add_argument('--recipe', required=True, help='one exact local recipe ID')
-    p.add_argument('--node', choices=['lab66', 'lab71', 'lab74'], default='lab71',
+    p.add_argument('--node', choices=['lab66', 'lab71', 'lab74'],
                    help='worker for both desktops (default lab71)')
     p.add_argument('--frame', help='exact shared filename, e.g. 01-folder.png (default last picture of a failed '
                                    'interaction and its counterpart, otherwise first shared action)')
     args = p.parse_args(argv)
+    if args.overlap_build and not (args.trusted_compiler and args.compiler_seed and args.published_nightly
+                                   and args.node == 'lab71'):
+        p.error('--overlap-build requires --trusted-compiler --compiler-seed --published-nightly --node lab71')
+    args.node = args.node or 'lab71'
     if (args.published_nightly is None) != (args.package_sha256 is None) or (
             args.published_nightly is not None and (
                 not re.fullmatch(r'[2-9][0-9][.][1-9][0-9]{2,3}[.][1-9][0-9]*-nightly', args.published_nightly)
@@ -143,7 +151,7 @@ def branch_distance(args, report):
     lab.say('before', f'{tag}, {abs(gap)} first-parent {unit} {direction} branch base {fork}')
 
 
-def published_check(harness, args, report, work, record, *, session):
+def published_inputs(args, report, work):
     source = lab.Source(work, args.source, report['baseline'])
     if source.base != report['nightlyTip'] or source.commit != report['baseline']:
         raise lab.Failed('Nightly moved while preparing the comparison.')
@@ -158,9 +166,14 @@ def published_check(harness, args, report, work, record, *, session):
                file=f'putgd-{args.published_nightly}-{package}-x86_64.{fmt.lower()}',
                packageSha256=args.package_sha256)
     identity = dict(source.identity, comparisonTheme=THEME)
+    return identity, pin
+
+
+def published_check(harness, args, report, work, record, *, session):
+    identity, pin = published_inputs(args, report, work)
     record.update(cache='published-nightly', artifact=pin, packageSeconds=0,
-                  origin=dict(tag='v' + args.published_nightly, commit=source.commit))
-    return lab.checks(harness, args.desktop, None, args.recipe, package, args.node, 60, False,
+                  origin=dict(tag='v' + args.published_nightly, commit=identity['commit']))
+    return lab.checks(harness, args.desktop, None, args.recipe, report['package'], args.node, 60, False,
                       identity=identity, comparison=pin, session=session)
 
 
@@ -203,8 +216,7 @@ class Compiler:
         with tempfile.TemporaryDirectory(prefix='putgd-lab-') as tmp:
             self.authorized = lab.Source(Path(tmp), args.source).identity
 
-    def check(self, harness, args, report, work, record):
-        started = time.monotonic()
+    def prepare(self, harness, args, report, work, record):
         package = report['package']
         source = lab.Source(work, args.source)
         if source.base != report['nightlyTip'] or source.commit == report['baseline']:
@@ -229,6 +241,12 @@ class Compiler:
         self.pod = lab.session_container(self.name, stage, self.pod)
         record['compiler']['podUid'] = self.pod[1]
         self.jobs.require_active()
+        return source, stage, image
+
+    def check(self, harness, args, report, work, record):
+        started = time.monotonic()
+        package = report['package']
+        source, stage, image = self.prepare(harness, args, report, work, record)
         archive = lab.session_build(source, package, image, stage, self.pod[0], work, record=record)
         record['packageSeconds'] = round(time.monotonic() - started, 3)
         if stage == 'build' or not args.edit:
@@ -237,6 +255,94 @@ class Compiler:
         return lab.checks(harness, args.desktop, None, args.recipe, package, args.node, 15, False,
                           identity=dict(source.identity, comparisonTheme=THEME), archive=archive, session=self.jobs)
 
+
+
+class Overlap:
+    """Only kubectl runs concurrently. All session state and validation stay in the parent."""
+    def __init__(self, compiler, report):
+        self.compiler = compiler
+        self.jobs = compiler.jobs
+        self.process = None
+        self.record = report['overlapBuild'] = dict(status='preparing')
+
+    def recheck(self, harness, args, report):
+        with tempfile.TemporaryDirectory(prefix='putgd-lab-') as tmp:
+            current = lab.Source(Path(tmp), args.source)
+            if (current.identity != self.record['snapshot']
+                    or lab.trusted_selection(current, report['package']) != self.compiler.selection):
+                raise lab.Failed('The overlapping snapshot, branch, baseline or build image changed.')
+        pinned(harness.commit)
+        if revisions(args) != (report['nightlyTip'], report['baseline'], report['firstParentBehind']):
+            raise lab.Failed('The selected nightly changed.')
+        self.jobs.require_active()
+
+    def start(self, harness, args, report, root, save):
+        self.started = time.monotonic()
+        logs = root / 'compiler'
+        logs.mkdir(mode=0o700)
+        lab.RUN, lab.LOGS = secrets.token_hex(6), logs
+        with tempfile.TemporaryDirectory(prefix='putgd-lab-') as tmp:
+            work = Path(tmp)
+            # Still reject inconsistent local version metadata before touching the compiler.
+            published_inputs(args, report, work)
+            branch = history(args)('symbolic-ref', 'HEAD')
+            source, self.stage, image = self.compiler.prepare(harness, args, report, work, self.record)
+            if self.compiler.selection[1] != branch:
+                raise lab.Failed('The trusted branch changed while preparing the snapshot.')
+            self.inputs = build_recipe(lab, source, report['package'], image)
+            command = lab.session_command(source, self.stage, self.compiler.pod[0])
+            info = self.record['compiler']
+            log = logs / info['log']
+            info['log'] = str(log.relative_to(root))
+            # A regular, anonymous input file needs no writer thread or pipe draining.
+            with tempfile.TemporaryFile(dir=work) as pack, log.open('xb') as output:
+                pack.write(source.private_input[1])
+                pack.seek(0)
+                self.recheck(harness, args, report)
+                lab.session_container(self.compiler.name, self.stage, self.compiler.pod)
+                self.jobs.require_active()
+                self.record['status'] = 'launching'
+                save()
+                lab.say(self.stage, f'building {source.commit} before published audit, log {log}')
+                # Keep the handle reachable even if a stop arrives during spawn.
+                with lab.defer_session_stop():
+                    self.process = Popen(command, stdin=pack, stdout=output, stderr=STDOUT,
+                                         start_new_session=True)
+                    self.record['status'] = 'submitted'
+        save()
+
+    def check(self, harness, args, report, work, record):
+        if report['before']['result'] not in ('passed', 'failed'):
+            raise lab.Failed('Published baseline unverified.')
+        record.update(snapshot=self.record['snapshot'], compiler=self.record['compiler'])
+        self.jobs.require_active()
+        code = self.process.wait()
+        self.record['execExitCode'] = code
+        if code:
+            raise lab.Failed(f"Compiler session failed during {self.stage}. See {record['compiler']['log']}.")
+        self.jobs.require_active()
+        pod = self.compiler.pod
+        lab.session_container(self.compiler.name, self.stage, pod)
+        archive = lab.session_collect(self.inputs, self.stage, pod[0], work, self.started, record)
+        # Includes time waiting for the published audit and archive collection.
+        record['packageSeconds'] = self.record['secondsToValidatedArchive'] = round(time.monotonic() - self.started, 3)
+        self.record['status'] = 'validated'
+        if self.stage == 'build' or not args.edit:
+            self.jobs.remove(self.compiler.name)
+        self.recheck(harness, args, report)
+        return lab.checks(harness, args.desktop, None, args.recipe, report['package'], args.node, 15, False,
+                          identity=dict(record['snapshot'], comparisonTheme=THEME), archive=archive, session=self.jobs)
+
+    def close(self):
+        if self.record['status'] != 'validated':
+            self.record['status'] = 'discarded' if self.process is not None else 'error'
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.kill()
+            try:
+                self.record['execExitCode'] = self.process.wait(timeout=5)
+            except TimeoutExpired as error:
+                raise lab.Failed('Could not reap the compiler upload process.') from error
 
 
 @contextmanager
@@ -543,6 +649,7 @@ def pair(root, report, candidates, requested):
 
 
 def compare(args, root, compiler=None, *, baselines=None):
+    started = time.monotonic()
     if args.trusted_compiler != (compiler is not None):
         raise lab.Failed('Expected the requested compiler mode.')
     if baselines is None:
@@ -572,10 +679,40 @@ def compare(args, root, compiler=None, *, baselines=None):
     lab.private_recipes(harness, lab.CONFIG['desktops'][args.desktop]['checks'], args.recipe,
                         dict(kind='commit', commit=base))
     print(f'Private comparison manifest at {manifest}', flush=True)
+    if not args.overlap_build:
+        return run_sides(harness, args, report, root, compiler, baselines, save)
+
+    overlap = Overlap(compiler, report)
+    try:
+        save()
+        try:
+            overlap.start(harness, args, report, root, save)
+        except (lab.Failed, OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError) as error:
+            report['problem'] = str(error) if isinstance(error, lab.Failed) else 'Could not prepare overlapping build.'
+            print(report['problem'], file=sys.stderr)
+            return 2
+        return run_sides(harness, args, report, root, overlap, baselines, save)
+    finally:
+        with lab.defer_session_stop():
+            try:
+                overlap.close()
+            finally:
+                if sys.exc_info()[0] is not None:
+                    report['problem'] = 'Comparison interrupted or cleanup failed.'
+                    for side in SIDES:
+                        if report.get(side, {}).get('result') == 'running':
+                            report[side]['result'] = 'error'
+                report['wallSeconds'] = round(time.monotonic() - started, 3)
+                save()
+
+
+def run_sides(harness, args, report, root, compiler, baselines, save):
+    tip, base, distance = report['nightlyTip'], report['baseline'], report['firstParentBehind']
     candidates = []
     for side, commit in zip(SIDES, (base, None)):
         record = report[side] = dict(result='running')
-        started = time.monotonic()
+        # Overlapping side intervals must not be summed. wallSeconds measures the pair.
+        started = compiler.started if args.overlap_build and side == 'after' else time.monotonic()
         save()
         try:
             pinned(harness.commit)
@@ -587,6 +724,8 @@ def compare(args, root, compiler=None, *, baselines=None):
                 record['reported'] = rows[0]['result']
                 record['recipeSeconds'] = rows[0]['seconds']
                 choices = frames(harness, args, report, side, root / side, rows)
+                if args.overlap_build and record['reported'] not in ('passed', 'failed'):
+                    raise lab.Failed('No completed desktop attempt.')
                 if args.published_nightly and revisions(args) != (tip, base, distance):
                     raise lab.Failed('The selected nightly changed.')
                 record['result'] = record['reported']
@@ -617,7 +756,8 @@ def compare(args, root, compiler=None, *, baselines=None):
         if side == 'before' and record['result'] == 'error' and (args.published_nightly or compiler is not None):
             # Return to the session owner for cleanup before another build can
             # compete with a baseline pod still waiting for collection.
-            report['problem'] = ('Published baseline unverified. No branch build started.' if args.published_nightly
+            report['problem'] = ('Published baseline unverified. No candidate desktop started.' if args.overlap_build
+                                 else 'Published baseline unverified. No branch build started.' if args.published_nightly
                                  else 'Private baseline unverified. No branch build started.')
             save()
             return 2
