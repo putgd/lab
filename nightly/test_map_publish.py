@@ -117,7 +117,7 @@ class Publish(unittest.TestCase):
             node = node[key]
         node['inventorySha256'] = marker
         path.write_text(json.dumps(doc))
-        if path.name in ('receipt.json', 'coverage.json'):
+        if path.name in ('receipt.json', 'coverage.json') and path.with_name('terminal.json').exists():
             # Keep the file digest valid without copying the marker to the terminal.
             terminal = path.with_name('terminal.json')
             proof = json.loads(terminal.read_bytes())
@@ -142,6 +142,11 @@ class Publish(unittest.TestCase):
             ('recipes/review.trim/receipt.json', ('environment',), 'passed'),
             ('recipes/review.trim/receipt.json', ('interactions', 0), 'couldnt-run'),
             ('recipes/review.trim/coverage.json', (), 'failed'),
+            ('recipes/review.trim/coverage.json', ('entries', 0), 'passed'),
+            ('coverage.json', ('checks', 0), 'passed'),
+            ('recipes/review.trim-coverage.json', ('entries', 0), 'couldnt-run'),
+            ('recipes/review.trim.abcdef/receipt.json', (), 'couldnt-run'),
+            ('review.trim-red/result.json', (), 'failed'),
         ]
         for file, keys, result in cases:
             for marker in (None, 'd' * 64):
@@ -152,10 +157,11 @@ class Publish(unittest.TestCase):
                     run = self.run_folder(work / 'mint-appimage-abcd/run', desktop=self.profiles['mint'],
                                           result=result, exit_code=code)
                     path = run / file
-                    if path.name == 'result.json':
-                        path.write_text('{}')
+                    if not path.exists():
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(json.dumps({keys[0]: [{}]} if keys else {}))
                     self.mark_inventory(path, keys, marker)
-                    if path.name == 'receipt.json' and result == 'couldnt-run':
+                    if file == 'recipes/review.trim/receipt.json' and result == 'couldnt-run':
                         path.with_name('terminal.json').unlink()
                     self.assert_inventory_refused(run)
 

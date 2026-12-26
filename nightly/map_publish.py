@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -187,6 +188,34 @@ def receipt(path, collection, key):
     raise ProvenanceError('Invalid map recipe list')
 
 
+def check_driver_files(run):
+    # Check partial and renamed attempts too. This must work with older
+    # pinned exporters that do not recognize private inventory receipts.
+    def check_folder(folder):
+        for filename in ('result.json', 'terminal.json', 'receipt.json', 'coverage.json'):
+            path = folder / filename
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            public_document(path, 'Invalid map driver receipt')
+
+    def check_children(parent):
+        for path in parent.iterdir():
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                raise ProvenanceError('Unsafe map receipt')
+            if path == run / 'recipes':
+                check_children(path)
+            elif parent != run and path.name.endswith('-coverage.json'):
+                public_document(path, 'Invalid map driver receipt')
+            elif stat.S_ISDIR(mode):
+                check_folder(path)
+
+    check_folder(run)
+    check_children(run)
+
+
 def validate(work, item):
     run = item.run
     if (not item.announced or not isinstance(item.archive_sha256, str)
@@ -199,12 +228,7 @@ def validate(work, item):
     results, attempted = receipt(run / 'results.json', 'results', 'recipe')
     if sorted(planned) != sorted(item.requested) or planned != attempted:
         raise ProvenanceError('Map recipes disagree with dispatch')
-    # A blocker can leave partial evidence. Inspect all present metadata
-    # before the exporter can silently omit an attempt or a run.
-    for pattern in ('result.json', 'recipes/*/result.json', 'recipes/*/terminal.json',
-                    'recipes/*/receipt.json', 'recipes/*/coverage.json'):
-        for path in run.glob(pattern):
-            public_document(path, 'Invalid map driver receipt')
+    check_driver_files(run)
     if item.target is not None and (
             run.parent.parent != work or not re.fullmatch(re.escape(item.folder) + '[a-f0-9]{4}', run.parent.name)
             or any(plan.get(k) != v for k, v in item.target.items())
