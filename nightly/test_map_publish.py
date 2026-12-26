@@ -16,6 +16,8 @@ import suite_plan
 import test_map_export
 from tools.lab import nightly_desktops
 from tools.lab.map_suite import api, source
+from tools.lab.surface_driver import collect
+from tools.lab.surface_map import proven
 
 
 class Publish(unittest.TestCase):
@@ -82,6 +84,141 @@ class Publish(unittest.TestCase):
         self.assertEqual([(r['desktop'], r['result']) for r in doc['checks']],
                          [(self.profiles['debian'], 'couldnt-run')])
         self.assertEqual([item.rejection for item in batch], [None, 'missing', None])
+
+    def test_red_failure_is_refused_before_export_without_losing_a_sibling(self):
+        bad = self.scheduled('mint', result='failed', red=True)
+        good = self.scheduled('debian')
+        map_publish.publish(self.fixture.base / 'work', [bad, good], self.harness)
+        self.assertEqual([bad.rejection, good.rejection], ['receipt', None])
+        self.assertEqual([r['desktop'] for r in self.sent()['checks']], [self.profiles['debian']])
+
+    def test_every_scheduled_attempt_requires_ordinary_clean_source(self):
+        for result in ('passed', 'failed', 'couldnt-run'):
+            for change in (dict(red=True), dict(older=True), dict(breaks=[{}]), dict(source=None),
+                           dict(source=dict(self.identity, changed=False)),
+                           dict(source=dict(self.identity, changed=['file'])),
+                           dict(source=dict(self.identity, commit='d' * 40))):
+                with self.subTest(result=result, change=change):
+                    with tempfile.TemporaryDirectory(dir=self.fixture.base) as root:
+                        run = self.run_folder(f'{root}/mint-appimage-abcd/run', desktop=self.profiles['mint'],
+                                              result=result, **change)
+                        item = self.scheduled('mint', missing=True)
+                        item.archive_sha256 = 'e' * 64
+                        item.bind(run.resolve(), self.pin, self.harness.bundle)
+                        with self.assertRaises(map_publish.ProvenanceError):
+                            map_publish.validate(Path(root).resolve(), item)
+
+    def test_unknown_failure_cannot_leave_its_dispatch_pass_in_the_queue(self):
+        # Two real terminal receipts. Only the failed recipe has an unknown
+        # check, which the pinned exporter silently leaves out of both lists.
+        desktop = self.profiles['mint']
+        run = self.run_folder('work/mint-appimage-abcd/run', desktop=desktop)
+        other = self.run_folder('second', desktop=desktop, result='failed', checks=['unknown.fixture'])
+        name = 'review.play'
+        out = run / 'recipes' / name
+        (other / 'recipes/review.trim').rename(out)
+        for file, field in [('receipt.json', 'interactions'), ('coverage.json', 'entries')]:
+            path = out / file
+            doc = json.loads(path.read_bytes())
+            for row in doc[field]:
+                row.update(recipe=name)
+            path.write_text(json.dumps(doc))
+        collect.mark_terminal(out, 1)
+        failed, = json.loads((other / 'results.json').read_bytes())['results']
+        failed.update(recipe=name, evidence=name, code=api.recipe_version(name))
+        for file, field, row in [('run.json', 'recipes', dict(name=name)), ('results.json', 'results', failed)]:
+            path = run / file
+            doc = json.loads(path.read_bytes())
+            doc[field].append(row)
+            path.write_text(json.dumps(doc))
+        names = ['review.trim', name]
+        bad = map_publish.dispatch(dict(desktops=dict(mint=dict(checks=desktop))), 'mint', 'appimage',
+                                   names, 'v26.1222.9030-nightly')
+        bad.announced = True
+        bad.archive_sha256 = 'e' * 64
+        bad.bind(run.resolve(), self.pin, self.harness.bundle)
+        bad.audited = {'review.trim'}
+        good = self.scheduled('debian')
+        held = self.scheduled('kubuntu', result='failed')
+        self.remote.side_effect = ConnectionError()
+        with self.assertRaises(map_publish.TransportError):
+            map_publish.publish(self.fixture.base / 'work', [bad, good, held], self.harness)
+        self.assertEqual([bad.rejection, good.rejection, held.rejection], ['evidence', None, None])
+        doc = self.sent()
+        self.assertEqual([r['desktop'] for r in doc['checks']], [self.profiles['debian']])
+        self.assertEqual([r['desktop'] for r in doc['unexplained']], [self.profiles['kubuntu']])
+        row = dict(passed=1, planned=2, failed=[name], unverified=[])
+        with contextlib.redirect_stdout(io.StringIO()):
+            matrix.summarize(dict(export_error='transport'), [('mint', 'appimage', names)], [row], [bad])
+        self.assertEqual((row['passed'], row['failed'], row['unverified']), (0, [name], ['review.trim']))
+        self.assertEqual(row['delivery'], 'not delivered')
+        self.remote.side_effect = None
+        map_publish.flush(self.queue)
+        self.assertEqual(self.remote.call_args_list[0], self.remote.call_args_list[1])
+
+    def test_retry_fact_cannot_cover_an_unknown_failure_in_the_current_record(self):
+        old = self.run_folder('old', desktop=self.profiles['mint'], result='failed')
+        map_publish.export([old], self.queue)
+        dropped = self.scheduled('mint', result='failed', checks=['unknown.fixture'])
+        sibling = self.scheduled('debian')
+        _, found = map_publish.publish(self.fixture.base / 'work', [dropped, sibling], self.harness)
+        self.assertEqual(self.remote.call_count, 2)
+        self.assertEqual([dropped.rejection, sibling.rejection], ['evidence', None])
+        self.assertEqual([r['desktop'] for rows in found.values() for r in rows], [self.profiles['debian']])
+
+    def test_unexplained_failure_requires_every_public_fact_field(self):
+        item = self.scheduled('mint', result='failed')
+
+        def sent(*args):
+            (item.run / 'results.json').unlink()
+            return 'verified'
+
+        self.remote.side_effect = sent
+        _, found = map_publish.publish(self.fixture.base / 'work', [item], self.harness)
+        self.assertIsNone(item.rejection)
+        self.assertEqual(list(found.values()), [[]])
+        fact, = self.sent()['unexplained']
+        for change in (dict(recipe='review.play'), dict(desktop=self.profiles['debian']), dict(scale=125),
+                       dict(package='deb'), dict(placement='guest'), dict(build='v26.1222.9031-nightly'),
+                       dict(at='2000-01-01T00:00:00Z')):
+            with self.subTest(change=change):
+                item.rejection = None
+                found.unexplained = [dict(fact, **change)]
+                map_publish.reconcile([item], found)
+                self.assertEqual(item.rejection, 'evidence')
+        item.rejection = None
+        found.unexplained = [fact]
+        item.audited = {'review.trim'}
+        map_publish.reconcile([item], found)
+        self.assertEqual(item.rejection, 'evidence')
+
+    def test_confirmed_failure_requires_exact_check_identity(self):
+        item = self.scheduled('mint', result='failed', issue=7)
+        with patch.object(proven, 'agreed', return_value=[dict(recipe='review.trim', fault=7)]):
+            map_publish.publish(self.fixture.base / 'work', [item], self.harness)
+        self.assertIsNone(item.rejection)
+        row, = self.sent()['checks']
+        self.assertEqual(row['result'], 'failed')
+        for change in (dict(result='passed'), dict(result='couldnt-run'), dict(red=True), dict(issue=8),
+                       dict(commit='f' * 40), dict(code='other'), dict(source=dict(row['source'], files='0' * 64)),
+                       dict(scale=125),
+                       dict(at='2000-01-01T00:00:00Z'), dict(desktop=self.profiles['debian'])):
+            with self.subTest(change=change):
+                item.rejection = None
+                map_publish.reconcile([item], {'one': [dict(row, **change)]})
+                self.assertEqual(item.rejection, 'evidence')
+
+    def test_invalid_current_record_during_transport_is_provenance(self):
+        item = self.scheduled('mint', result='failed')
+
+        def damage(*args):
+            record, = self.queue.iterdir()
+            (record / 'README.md').write_text('changed')
+            raise ConnectionError()
+
+        self.remote.side_effect = damage
+        with self.assertRaises(map_publish.ProvenanceError):
+            map_publish.publish(self.fixture.base / 'work', [item], self.harness)
 
     def test_changed_receipt_and_transport_outage_leave_exactly_the_valid_subset(self):
         first, bad, last = [self.scheduled(d) for d in self.profiles]

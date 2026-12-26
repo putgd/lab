@@ -19,16 +19,30 @@ class TransportError(RuntimeError):
     pass
 
 
+class CheckedResults(dict):
+    """Keep the checks-by-file API. Facts are never checks or gallery candidates."""
+    def __init__(self, found):
+        super().__init__(found)
+        self.unexplained = []
+
+
+def record_id(attachments):
+    digest = hashlib.sha256()
+    for name, data in sorted(attachments.items()):
+        digest.update(hashlib.sha256(name.encode() + b'\0' + data).digest())
+    return digest.hexdigest()[:10]
+
+
 def checked_record(record):
     day = record.name[:10]
     if record.is_symlink() or not re.fullmatch(r'\d{4}-\d\d-\d\d-map-results-[a-f0-9]{10}', record.name):
         raise ValueError('Invalid map record')
     if any(p.is_symlink() or not p.is_file() or p.stat().st_size > schema.MAX_BYTES for p in record.iterdir()):
         raise ValueError('Invalid map attachment')
-    found = schema.check_record(record, record.name)
+    found = CheckedResults(schema.check_record(record, record.name))
     if not 0 < len(found) <= schema.MAX_FILES:
         raise ValueError('Invalid map file count')
-    attachments, facts, digest = {}, 0, hashlib.sha256()
+    attachments = {}
     for name in sorted(found):
         if not re.fullmatch(day + r'-k8s-\d{3}\.json', name):
             raise ValueError('Invalid map filename')
@@ -38,11 +52,10 @@ def checked_record(record):
         if (doc['campaign'] != 'k8s' or any(row['placement'] != 'container' or row.get('red')
                                             for row in [*found[name], *held])):
             raise ValueError('Expected only ordinary container attempts')
-        facts += len(held)
-        digest.update(hashlib.sha256(name.encode() + b'\0' + data).digest())
+        found.unexplained.extend(held)
         attachments[name] = data
-    text = schema.readme(found, day, facts)
-    if record.name[-10:] != digest.hexdigest()[:10] or (record / 'README.md').read_bytes() != text.encode():
+    text = schema.readme(found, day, len(found.unexplained))
+    if record.name[-10:] != record_id(attachments) or (record / 'README.md').read_bytes() != text.encode():
         raise ValueError('Map record changed in queue')
     return found, text, attachments
 
@@ -179,36 +192,51 @@ def validate(work, item):
         raise ProvenanceError('Map target disagrees with dispatch')
     if item.target is not None:
         # Snapshot the attempt identities from the checked receipts. Never
-        # reopen worker files to decide which passes the publisher delivered.
+        # reopen worker files to decide which attempts the publisher delivered.
         item.expected = {}
         for done in results['results']:
-            if done.get('result') != 'passed':
-                continue
             source = done.get('source')
-            if not isinstance(source, dict) or source.get('commit') != item.commit or source.get('changed') != []:
-                raise ProvenanceError('Invalid scheduled pass identity')
+            if (done.get('red') or done.get('older') or done.get('breaks')
+                    or done.get('result') not in ('passed', 'failed', 'couldnt-run')
+                    or not isinstance(source, dict) or source.get('commit') != item.commit
+                    or source.get('changed') != []):
+                raise ProvenanceError('Invalid scheduled attempt identity')
+            if done['result'] == 'couldnt-run':
+                continue  # A blocked attempt may have no terminal receipt to export.
             item.expected[done['recipe']] = dict(
                 desktop=plan['desktop'], package=plan['package'], placement='container',
                 build=plan['tag'], commit=plan.get('commit'), scale=plan.get('scale', 100),
                 recipe=done['recipe'], at=done.get('at'), code=done.get('code'),
-                source=dict(source, changed=False), result='passed')
+                source=dict(source, changed=False), result=done['result'])
+            if done['result'] == 'failed' and 'issue' in done:
+                item.expected[done['recipe']]['issue'] = done['issue']
 
 
 def reconcile(deliveries, found):
-    """The exporter may silently withhold a pass. Only this record can prove it."""
+    """Only the current record may account for a scheduled pass or failure."""
     public = {}
     for group in found.values():
         for row in group:
-            if row.get('result') == 'passed' and not row.get('red'):
+            if not row.get('red'):
                 public.setdefault(row.get('recipe'), []).append(dict(row, scale=row.get('scale', 100)))
+    # These are all the fields retained by proven.fact. A fact can never
+    # stand in for a pass, or for a check on a different package or scale.
+    fields = ('recipe', 'desktop', 'package', 'placement', 'scale', 'build', 'at')
+    facts = [dict(row, scale=row.get('scale', 100)) for row in getattr(found, 'unexplained', ())]
     for item in deliveries:
         if item.target is None or item.rejection:
             continue
         # A recipe may produce several public check rows, but a different
         # attempt of the same recipe cannot stand in for a missing one.
-        matched = {name for name, expected in item.expected.items()
-                   if any(expected.items() <= row.items() for row in public.get(name, ()))}
-        if matched != item.expected.keys() or not item.audited <= matched:
+        passes = set()
+        for name, expected in item.expected.items():
+            if any(expected.items() <= row.items() for row in public.get(name, ())):
+                if expected['result'] == 'passed':
+                    passes.add(name)
+            elif expected['result'] != 'failed' or {k: expected[k] for k in fields} not in facts:
+                item.rejection = 'evidence'
+                break
+        if not item.audited <= passes:
             item.rejection = 'evidence'
 
 
@@ -246,6 +274,65 @@ def inventory(work, deliveries, scoped):
     return found
 
 
+def without_unverified_passes(record, found, attachments, items):
+    # A dispatch can contain an eligible pass alongside a silently omitted
+    # failure. Only subtract passes from the jointly judged record. Never
+    # drop a failure, rerun a proof gate on a smaller input, or reopen a run.
+    allowed = {(item.target['desktop'], item.target['package'], name): expected
+               for item in items if not item.rejection
+               for name, expected in item.expected.items() if expected['result'] == 'passed'}
+
+    def keep(row):
+        if row['result'] != 'passed':
+            return True
+        expected = allowed.get((row.get('desktop'), row.get('package'), row.get('recipe')))
+        return expected is not None and expected.items() <= dict(row, scale=row.get('scale', 100)).items()
+
+    checks = {name: [row for row in rows if keep(row)] for name, rows in found.items()}
+    if checks == found:
+        return record
+    # Keep the original file boundaries so no attachment can gain rows.
+    day = max((row['at'][:10] for rows in [*checks.values(), found.unexplained] for row in rows), default=None)
+    if day is None:
+        return None
+    files, groups = {}, {}
+    for name, rows in checks.items():
+        doc = json.loads(attachments[name])
+        if rows or doc.get('unexplained'):
+            doc['checks'] = rows
+            filename = f'{day}-k8s-{len(files) + 1:03}.json'
+            groups[filename] = rows
+            files[filename] = (json.dumps(doc, indent=1, ensure_ascii=False) + '\n').encode()
+    filtered = record.parent / f'{day}-map-results-{record_id(files)}'
+    filtered.mkdir()
+    for name, data in files.items():
+        (filtered / name).write_bytes(data)
+    text = schema.readme(groups, day, len(found.unexplained))
+    (filtered / 'README.md').write_text(text, encoding='utf-8')
+    return filtered
+
+
+def enqueue(record, queue, items):
+    if record is None:
+        return None
+    checked = checked_record(record)
+    found, _, attachments = checked
+    reconcile(items, found)
+    candidate = without_unverified_passes(record, found, attachments, items)
+    if candidate is None:
+        return None
+    if candidate != record:
+        checked = checked_record(candidate)
+    queue.mkdir(parents=True, exist_ok=True)
+    target = queue / candidate.name
+    if target.exists() or target.is_symlink():
+        if checked_record(target) != checked:
+            raise ProvenanceError('Existing map record differs')
+    else:
+        candidate.rename(target)
+    return target
+
+
 def stage(work, deliveries, queue):
     """Only independent controller dispatches can be isolated. Replay stays atomic."""
     work = work.resolve(strict=True)
@@ -269,11 +356,27 @@ def stage(work, deliveries, queue):
     if not ready:
         return None
 
+    if not scoped:
+        try:
+            return export_batch(ready, queue)
+        except automated.ResultError as error:
+            raise ProvenanceError('Map exporter rejected the evidence') from error
+
+    # A crashed controller must not leave provisional passes for flush().
+    queue.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=queue.parent) as tmp:
+        record = scheduled_export(work, ready, Path(tmp))
+        try:
+            return enqueue(record, queue, ready)
+        except ValueError as error:
+            raise ProvenanceError('Map staging validation failed') from error
+
+
+def scheduled_export(work, ready, queue):
     try:
         return export_batch(ready, queue)
-    except automated.ResultError as error:
-        if not scoped:
-            raise ProvenanceError('Map exporter rejected the evidence') from error
+    except automated.ResultError:
+        pass
 
     # A bad driver receipt or frame may only be detected by the harness.
     # Probe in disposable directories. Never publish probes or split a
@@ -310,14 +413,14 @@ def publish(work: Path, deliveries, harness):
         reconcile(deliveries, {})
         raise ValueError('No eligible map results')
     try:
-        verified = flush(queue, record)
-    except TransportError:
-        # A backlog retry can fail before this record reaches send(). Keep
-        # queued credit only for passes in this run's checked public files.
-        if all(item.target is not None for item in deliveries):
-            found, _, _ = checked_record(record)
-            reconcile(deliveries, found)
-        raise
+        try:
+            verified = flush(queue, record)
+        except TransportError:
+            # A backlog retry can fail before this record reaches send().
+            if all(item.target is not None for item in deliveries):
+                found, _, _ = checked_record(record)
+                reconcile(deliveries, found)
+            raise
     except ValueError as error:
         raise ProvenanceError('Map queue or read-back validation failed') from error
     if verified is None:
