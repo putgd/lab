@@ -107,6 +107,7 @@ class Delivery:
     hashes = None
     target = None
     rejection = None
+    termination = None
     audited = frozenset()
 
     def __init__(self, names):

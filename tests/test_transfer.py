@@ -119,6 +119,56 @@ class Published(unittest.TestCase):
         self.assertIs(delivery.announced, True)
         self.assertEqual(delivery.archive_sha256, self.reply['sha256'])
         delivery.bind.assert_called_once_with(Path(result['folder']) / 'one', 'a' * 40, b'harness')
+        self.assertFalse(any('get' in call.args for call in self.run.call_args_list))
+
+    def test_failed_job_without_handoff_reads_only_its_desktop_before_cleanup(self):
+        def lookup(*args, **kwargs):
+            if 'get' not in args:
+                return
+            self.remove.assert_not_called()
+            self.assertEqual(args, (*lab.KUBECTL, 'get', 'pod', 'one-pod', '-o', 'json'))
+            self.assertEqual(kwargs, dict(timeout=5))
+            owner = dict(controller=True, kind='Job', name=self.start.call_args.args[0])
+            other = dict(name='other', state=dict(terminated=dict(exitCode=0, reason='Completed')))
+            ended = dict(reason='OOMKilled', exitCode=137, message='private-output')
+            desktop = dict(name='desktop', state=dict(terminated=ended))
+            return json.dumps(dict(metadata=dict(name='one-pod', ownerReferences=[owner]),
+                                   status=dict(reason='private-output', containerStatuses=[other, desktop])))
+
+        def failed(name, log, step):
+            log.write_text('worker stopped')
+            return False
+
+        self.run.side_effect = lookup
+        delivery = Mock(announced=False)
+        with patch.object(lab, 'follow', side_effect=failed):
+            row, = self.collect('', delivery=delivery)
+        self.assertEqual(delivery.termination, dict(exit_code=137, reason='OOMKilled'))
+        self.assertFalse(delivery.announced)
+        delivery.bind.assert_not_called()
+        self.assertEqual(row['result'], 'couldnt-run')
+        self.remove.assert_called_once_with(self.start.call_args.args[0])
+
+    def test_termination_omits_unknown_text_invalid_codes_and_foreign_pods(self):
+        owner = dict(controller=True, kind='Job', name='job')
+        ended = dict(exitCode=137, reason='private-output')
+        status = dict(containerStatuses=[dict(name='desktop', state=dict(terminated=ended))])
+        metadata = dict(name='one-pod', ownerReferences=[owner])
+        self.run.side_effect = lambda *args, **kwargs: json.dumps(dict(metadata=metadata, status=status))
+        self.assertEqual(lab.desktop_termination('job', 'one-pod'), dict(exit_code=137))
+        self.assertIsNone(lab.desktop_termination('other', 'one-pod'))
+        self.assertIsNone(lab.desktop_termination('job', 'other-pod'))
+        for code in (True, -1, 256, 'private-output'):
+            ended['exitCode'] = code
+            self.assertIsNone(lab.desktop_termination('job', 'one-pod'))
+        status.clear()
+        status['reason'] = 'Evicted'
+        self.assertEqual(lab.desktop_termination('job', 'one-pod'), dict(pod_reason='Evicted'))
+
+    def test_termination_lookup_is_optional(self):
+        self.run.side_effect = [lab.Failed('gone'), subprocess.TimeoutExpired('kubectl', 5), b'bad json', b'{}']
+        for _ in range(4):
+            self.assertIsNone(lab.desktop_termination('job', 'one-pod'))
 
     def test_wrong_worker_commit_leaves_an_incomplete_delivery(self):
         delivery = Mock(announced=False, requested=('example.capture',))

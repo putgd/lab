@@ -328,6 +328,34 @@ def follow(name, log, line_seen):
             time.sleep(0.5)
 
 
+def desktop_termination(name, where):
+    """Best effort before Job cleanup. Never keep messages, logs or object names."""
+    try:
+        worker = json.loads(run(*KUBECTL, 'get', 'pod', where, '-o', 'json', timeout=5))
+        metadata = worker['metadata']
+        if metadata['name'] != where or not any(
+                owner.get('controller') is True and owner.get('kind') == 'Job' and owner.get('name') == name
+                for owner in metadata['ownerReferences']):
+            return None
+        status = worker['status']
+        result = {}
+        if status.get('reason') in ('Evicted', 'DeadlineExceeded', 'NodeLost', 'Shutdown'):
+            result['pod_reason'] = status['reason']
+        for container in status.get('containerStatuses', []):
+            if container['name'] != 'desktop':
+                continue
+            ended = container['state'].get('terminated', {})
+            code = ended.get('exitCode')
+            if type(code) is int and 0 <= code <= 255:
+                result['exit_code'] = code
+            if ended.get('reason') in ('Completed', 'Error', 'OOMKilled', 'ContainerCannotRun', 'ContainerStatusUnknown'):
+                result['reason'] = ended['reason']
+            break
+        return result or None
+    except (Failed, OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
+        return None
+
+
 def refresh_log(name, log):
     whole = subprocess.run([*KUBECTL, 'logs', f'job/{name}'], capture_output=True)  # following can miss the last lines
     if whole.returncode == 0:
@@ -1332,6 +1360,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                                 catalogZipSha256=pair.CATALOG, inputsSha256=trial[1], **pair.profile())))
                 elif passed:
                     raise Failed(f'No results from {desktop}.')
+                elif delivery is not None:
+                    delivery.termination = desktop_termination(name, where)
         finally:
             remove(name)
     else:

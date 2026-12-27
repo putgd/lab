@@ -318,6 +318,8 @@ def summarize(report, rows, results, deliveries):
                 # Keep known failures and worker diagnostics. Revoke all other credit.
                 row.update(delivery='not delivered', delivery_error=reason, passed=0,
                            unverified=[name for name in names if name not in row['failed']])
+                if delivery.rejection == 'missing' and delivery.termination:
+                    row['termination'] = delivery.termination
                 print(f"{label}: not delivered ({reason})", flush=True)
                 continue
             if error == 'transport':

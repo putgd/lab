@@ -42,7 +42,7 @@ class Matrix(unittest.TestCase):
         self.publish = Mock()
 
         def dispatch(config, desktop, package, names, tag):
-            return Mock(requested=tuple(names), rejection=None, run=None)
+            return Mock(requested=tuple(names), rejection=None, run=None, termination=None)
 
         self.publisher = SimpleNamespace(publish=self.publish, flush=Mock(), ProvenanceError=ValueError,
                                          TransportError=ConnectionError, dispatch=dispatch)
@@ -192,6 +192,32 @@ class Matrix(unittest.TestCase):
         self.assertNotIn('nixos (appimage): 2/2', self.output.getvalue())
         self.assertNotIn('private-output', raw + self.output.getvalue() + self.errors.getvalue())
 
+    def test_missing_batch_retains_termination_only_in_private_report(self):
+        def worker(*params, delivery):
+            if params[1] == 'mint':
+                delivery.termination = dict(exit_code=137, reason='OOMKilled')
+                return [dict(recipe=params[3], result='couldnt-run', reason='private-output')]
+            return self.worker(*params, delivery=delivery)
+
+        def publish(work, deliveries, source):
+            deliveries[0].rejection = 'missing'
+            return 'verified', {}
+
+        self.lab.checks.side_effect = worker
+        self.publish.side_effect = publish
+        self.assertFalse(matrix.run(self.lab, self.putgd, self.scheduled(), matrix.STATE, time.monotonic() + 5400))
+        raw = (matrix.STATE / 'weekly-last-failure.json').read_text()
+        missing, good = json.loads(raw)['rows']
+        self.assertEqual(missing['termination'], dict(exit_code=137, reason='OOMKilled'))
+        self.assertEqual(missing['batch_error'], 'couldnt-run.other')
+        self.assertEqual(missing['unverified'], self.plan.return_value)
+        self.assertEqual(missing['passed'], 0)
+        self.assertEqual(good['passed'], 2)
+        self.assertNotIn('termination', good)
+        output = self.output.getvalue() + self.errors.getvalue()
+        self.assertNotIn('OOMKilled', output)
+        self.assertNotIn('private-output', raw + output)
+
     def test_transport_outage_keeps_checking_and_reports_missing_separately(self):
         self.publisher.flush.side_effect = ConnectionError('private-output')
 
@@ -218,6 +244,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual((missing['passed'], missing['delivery']), (0, 'not delivered'))
         self.assertEqual(missing['batch_error'], 'worker.transfer')
         self.assertEqual(missing['delivery_error'], 'missing')
+        self.assertNotIn('termination', missing)
         self.assertNotIn('private-output', raw + self.output.getvalue() + self.errors.getvalue())
 
     def test_rejection_keeps_failure_and_invalidates_remaining_passes(self):
