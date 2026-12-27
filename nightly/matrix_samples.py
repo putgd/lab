@@ -96,7 +96,7 @@ def publish(work, args, driver, rows, results, proofs, verified):
     require(re.fullmatch(evidence.SHA, build) and all(row['build'] == args.tag for row in public))
     desktops = {}
     for (desktop, package, names), result, cells in zip(rows, results, proofs, strict=True):
-        if 'batch_error' in result:
+        if not cells or 'batch_error' in result:
             continue
         for flow in FLOWS:
             name = 'outcomes.' + flow

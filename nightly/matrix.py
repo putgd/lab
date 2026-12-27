@@ -351,20 +351,22 @@ def run(lab, putgd, args, root, deadline):
         previous, lab.LOGS = lab.LOGS, Path(tmp)
         try:
             # Keep the auditor's original receipt hashes in memory only, separate from the report.
-            proofs = [{} if args.scheduled else None for _ in rows]
-            deliveries = [map_publish.dispatch(lab.CONFIG, *row, args.tag) if args.scheduled else None
-                          for row in rows]
+            deliveries = [map_publish.dispatch(lab.CONFIG, *row, args.tag)
+                          if args.scheduled and lab.CONFIG['desktops'][row[0]].get('publishChecks', True)
+                          else None for row in rows]
+            proofs = [{} if item is not None else None for item in deliveries]
+            public = [item for item in deliveries if item is not None]
             # lab.say includes text from the worker on failure. Only print counts below.
             with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
                     concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
                 results = list(pool.map(lambda row, cells, delivery:
                                         check(lab, putgd, source, version, row, deadline - 600, cells, delivery),
                                         rows, proofs, deliveries))
-            if args.scheduled:
+            if public:
                 report['stage'] = 'export'
                 save(root, report)
                 try:
-                    verified = map_publish.publish(lab.LOGS, deliveries, source)
+                    verified = map_publish.publish(lab.LOGS, public, source)
                 except Exception as error:
                     if isinstance(error, map_publish.ProvenanceError):
                         report['export_error'] = 'provenance'
@@ -377,7 +379,7 @@ def run(lab, putgd, args, root, deadline):
                     save(root, report, '-last-failure')
                     raise
             summarize(report, rows, results, deliveries)
-            if args.scheduled and not any(item.rejection for item in deliveries):
+            if public and not any(item.rejection for item in public):
                 # An optional gallery must never affect the map queue or its verdict.
                 try:
                     import matrix_samples
