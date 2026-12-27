@@ -101,6 +101,63 @@ It builds on `lab66`, pushes to [the lab's registry](http://192.168.68.72:30500)
 only decides which dependencies are downloaded into the image in advance. If a newer put.gd needs more, the desktop gets
 it from the network.
 
+## Refresh desktop images
+
+Run this by hand from a clean branch off current `origin/main`. There is no timer. Use the
+same worker SSH access and registry push access as `images/build.sh`, the lab context for
+reading nightly jobs, the restricted lab agent for smoke, Helm and GitHub CLI. Choose a
+quiet period with enough time and worker disk for the batch. The tool checks before each
+build and smoke and refuses to start during 12:15–13:10 UTC or while a nightly job is active.
+It does not stop a running build when the window starts.
+
+```sh
+git fetch origin main
+git switch -c refresh-budgie origin/main
+report=$(mktemp -d)/budgie
+python3 images/refresh.py budgie "$report"
+cat "$report/budgie.json"
+git apply --check "$report/promotion.patch"
+```
+
+Use any desktop key in [lab.json](../lab.json) or `all` for all 19 in sequence. Give every run a
+new output directory outside the checkout. The tool selects the newest published nightly once
+and checks that the registry has its packages. If one is missing, run the printed
+`images/putgd.sh` command first. Omarchy and NixOS use their AppImage checks package.
+
+For each desktop the worker resolves the current manifest digest on the existing release
+channel, pulls it again and builds without cached layers. A random 12-digit hexadecimal tag
+also goes in the image label. The tool refuses tags already live or in the repository.
+A fresh package install follows the distribution's repositories. Aurora keeps the packages
+its stable base ships, and Omarchy still synchronizes to its own stable repository and
+pinned Arch mirror, including downgrades. NixOS updates nixpkgs once on the existing flake
+branch. The two desktops share that lock. Fedora variants keep separate `.base` pins which
+`images/build.sh` reads. For a manual rebuild of Neon Unstable use
+`images/build.sh images/neon BASE="$(cat images/neon/neon-unstable.base)"` after its first promotion.
+
+The private JSON files include the old and new package inventories, their diff, the nightly
+package and the smoke outcome. NixOS reports store paths by package version. Several versions
+can coexist. The smoke job runs [the usual shortcuts and recording checks](../tests/smoke.py)
+in a fresh desktop with the candidate tag. Nothing is published to evidence. If any step
+fails, inspect the private logs and retry with a new directory. No promotion patch is issued
+for a partial batch. Leave unused registry tags to retention.
+
+### Promote a passing batch
+
+1. Review the reports and patch. Check the live branch and published nightly are still current
+   and the candidate tags are still in Zot. Rerun if stale. Apply the patch with
+   `git apply --index "$report/promotion.patch"`, inspect `git diff --cached`, commit and open
+   a PR against `main`. Only the patch changes the checkout. Include the version changes and
+   smoke result in the PR. Keep raw logs private.
+2. Before merging, fetch the published and proposed branches into the Terraform checkout.
+   Follow the pin procedure below. Verify both old and proposed tags are in
+   `python3 terraform/cluster/desktop-pins.py` output. Check the plan privately and wait for
+   an idle registry before applying. Confirm Zot is ready and both tags still pull.
+3. After review and merge, retain the previous pins until old jobs drain. Roll back by
+   reverting the promotion while the previous tags are still protected. Once obsolete
+   branches, worktrees and other pins no longer reference them, replan and apply when idle.
+   The 24-hour retention and GC intervals are not a deletion deadline. The latest three
+   pushes and layers shared with retained tags can stay longer.
+
 ## Keeping a desktop image
 
 The registry keeps the last three pushes to each desktop repository, anything pushed in the past day and
