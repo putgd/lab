@@ -4,7 +4,6 @@ import argparse
 import datetime
 import difflib
 import functools
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -18,7 +17,7 @@ DIGEST = r'sha256:[0-9a-f]{64}'
 
 
 def output(*args, **kwargs):
-    return subprocess.check_output(args, cwd=ROOT, text=True, **kwargs).strip()
+    return subprocess.check_output(args, cwd=ROOT, **kwargs).decode().strip()
 
 
 def worker(command, **kwargs):
@@ -30,8 +29,9 @@ def available():
     if 735 <= now.hour * 60 + now.minute < 790:
         raise RuntimeError('Nightly window, retry after 13:10 UTC')
     jobs = json.loads(output('kubectl', '--context', 'lab', '-n', 'nightly', 'get', 'jobs', '-o', 'json'))
-    if any(j.get('status', {}).get('active') or not j.get('status', {}).get('conditions')
-           for j in jobs['items']):
+    if any(j.get('status', {}).get('active') or not any(
+            c['type'] in ('Complete', 'Failed') and c['status'] == 'True'
+            for c in j.get('status', {}).get('conditions', [])) for j in jobs['items']):
         raise RuntimeError('Nightly jobs active')
 
 
@@ -77,10 +77,10 @@ def prepare(folder, desktop, version):
             ref = 'registry.fedoraproject.org/fedora:' + release
         base = resolve(ref)
         args.append('BASE=' + base)
-        (folder / (desktop + '.base')).write_text(base + '\n')
         if desktop == 'neon':
-            recipe = re.sub('^ARG BASE=.*', 'ARG BASE=' + resolve(ref.split(':')[0] + ':user'),
-                            recipe, flags=re.M)
+            recipe = re.sub('^ARG BASE=.*', 'ARG BASE=' + base, recipe, flags=re.M)
+        else:
+            (folder / (desktop + '.base')).write_text(base + '\n')
     recipe = re.sub(r'^FROM ([^@\s$]+)(?:@' + DIGEST + r')?(?=\s|$)',
                     lambda m: m[0] if m[1] == 'scratch' else 'FROM ' + resolve(m[1]), recipe, flags=re.M)
     file.write_text(recipe)
@@ -95,14 +95,14 @@ def tags(repo):
 
 
 def build(images, repo, live, args):
-    stamp = secrets.token_hex(16)
-    image = repo + ':' + hashlib.sha256(stamp.encode()).hexdigest()[:12]
+    stamp = secrets.token_hex(6)
+    image = repo + ':' + stamp
     if image in live or image.split(':')[1] in tags(repo):
         raise RuntimeError('Tag already exists: ' + image)
     available()
     print('Building', image, *args, flush=True)
     options = ['--pull=always', '--no-cache', '--label', 'refresh=' + stamp]
-    for arg in args + ['REFRESH=' + stamp]:
+    for arg in args:
         options.extend(['--build-arg', arg])
     archive = subprocess.check_output(['tar', '-C', images, '-cf', '-', '.'])
     subprocess.run(['bash', '-euo', 'pipefail', '-c',
@@ -124,9 +124,9 @@ else
 fi
 """
 PACKAGES = re.compile(r'OS|gnome-shell|mutter(?:-common)?|libmutter-\d+-\d+|budgie-desktop(?:-environment)?|'
-                      r'budgie-core|labwc|magpie|plasma-workspace|kwin(?:-wayland|-x11|-common)?|'
+                      r'budgie-core|labwc|magpie-common|plasma-workspace|kwin(?:-wayland|-x11|-common)?|'
                       r'cinnamon|muffin(?:-common)?|hyprland|omarchy|mesa(?:-dri-drivers)?|libgl1-mesa-dri|'
-                      r'qt6-qtbase|qt6-base|libqt6core6t?64|libqt6core6|qtbase', re.I)
+                      r'qt6-qtbase|qt6-base|libqt6core6t64|libqt6core6|qtbase', re.I)
 
 
 def versions(image):
@@ -167,13 +167,15 @@ def refresh(tree, names, version, report):
     desktops = json.loads(text)['desktops']
     live = {d['image'] for d in desktops.values()}
     packages = tags('putgd')
+    formats = {name: desktops[name].get('checksPackage', desktops[name]['package']) for name in names}
+    missing = sorted({fmt for fmt in formats.values() if version + '-' + fmt not in packages})
+    if missing:
+        raise RuntimeError('Stage with images/putgd.sh ' + version + ' ' + ' '.join(missing))
     locked = False
     for name in names:
         available()
         row = desktops[name]
-        package = version + '-' + row.get('checksPackage', row['package'])
-        if package not in packages:
-            raise RuntimeError('Stage with images/putgd.sh ' + version + ' ' + package[len(version)+1:])
+        package = version + '-' + formats[name]
         old = row['image']
         repo = old.split(':')[0]
         folder = tree / 'images' / repo
@@ -192,8 +194,22 @@ def refresh(tree, names, version, report):
         smoke(tree, name, candidate, 'putgd:' + package)
         record['passed'] = True
         receipt.write_text(json.dumps(record, indent=2) + '\n')
+        if text.count('"' + old + '"') != 1:
+            raise ValueError('Expected one reference to ' + old)
         text = text.replace('"' + old + '"', '"' + candidate + '"')
     config.write_text(text)
+
+
+def pins(tree):
+    paths = [tree / 'lab.json', tree / 'images/nixos/flake.lock']
+    for pattern in ('*/Containerfile', '*/*.base'):
+        paths.extend(sorted((tree / 'images').glob(pattern)))
+    return {str(p.relative_to(tree)): p.read_text().splitlines(True) for p in paths}
+
+
+def promotion(before, after):
+    return ''.join(line for path, lines in after.items() for line in difflib.unified_diff(
+        before.get(path, []), lines, 'a/' + path if path in before else '/dev/null', 'b/' + path))
 
 
 def main():
@@ -214,16 +230,9 @@ def main():
         if not set(names) <= desktops.keys():
             parser.error('Unknown desktop')
         args.report.mkdir(mode=0o700)
+        before = pins(tree)
         refresh(tree, names, version, args.report)
-        patch = []
-        for path in [tree / 'lab.json', *sorted((tree / 'images').rglob('*'))]:
-            if path.is_file() and path.name in ('Containerfile', 'lab.json', 'flake.lock') or path.suffix == '.base':
-                rel = str(path.relative_to(tree))
-                old = ROOT / rel
-                patch.extend(difflib.unified_diff(old.read_text().splitlines(True) if old.exists() else [],
-                                                  path.read_text().splitlines(True),
-                                                  'a/' + rel if old.exists() else '/dev/null', 'b/' + rel))
-        (args.report / 'promotion.patch').write_text(''.join(patch))
+        (args.report / 'promotion.patch').write_text(promotion(before, pins(tree)))
 
 
 if __name__ == '__main__':
