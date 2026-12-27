@@ -314,7 +314,7 @@ class Private(unittest.TestCase):
         args = ['lab', 'checks', '26.1226.11860-nightly', 'editor.tool_rectangle', '--desktop', 'omarchy']
         for extra, expected in [([], 'appimage'), (['--package', 'archlinux'], 'archlinux')]:
             with self.subTest(extra=extra), patch.object(sys, 'argv', args + extra), \
-                    patch.object(lab, 'LOGS', self.root / 'logs'), patch.object(lab.signal, 'signal'), \
+                    patch.object(lab, 'LOGS', self.root / expected), patch.object(lab.signal, 'signal'), \
                     patch.object(lab, 'Harness'), patch.object(lab, 'checks', return_value=[dict(result='passed')]) as check:
                 self.assertEqual(lab.main(), 0)
                 check.assert_called_once()
