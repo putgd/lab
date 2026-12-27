@@ -146,12 +146,13 @@ Run this **instead of** the single desktop command. Keep the app branch unchange
 
 ### Set up the comparison harness
 
-After [choosing the desktop and recipe](#find-the-desktop-and-recipe), run this block once with the harness revision for your comparison. The nightly pin `8c38027` ignores `comparisonTheme`. This clean worktree adds [comparison support](https://github.com/putgd/test-harness/pull/45) so each side records its dark theme and assertion steps. It leaves `nightly/harness.rev` unchanged.
+After [choosing the desktop and recipe](#find-the-desktop-and-recipe), create a clean worktree at the lab’s pinned harness revision. Both sides use that revision to record the dark theme and assertion steps. The pin also includes [inventory verification](https://github.com/putgd/test-harness/pull/92).
 
-For `--inventory-only`, use a controller that includes [lab #63](https://github.com/putgd/lab/pull/63) and an app branch that includes [the inventory renderer and checker](https://github.com/putgd/put.gd-desktop/pull/4020). Use a harness revision that includes [inventory verification](https://github.com/putgd/test-harness/pull/92). The Kubuntu trial used `COMPARE_REV=974a924291ec546ef7eced8a7496bce1b2c81031` in place of the first line below. If the revision is unavailable locally, fetch the reviewed PR head before creating the worktree.
+For `--inventory-only`, use a controller that includes [lab #63](https://github.com/putgd/lab/pull/63) and an app branch that includes [the inventory renderer and checker](https://github.com/putgd/put.gd-desktop/pull/4020).
 
 ```sh
-COMPARE_REV=dc84b7d3cc23faaef6f55ee1759b74e5faa3a272
+COMPARE_REV=$(cat "$LAB/nightly/harness.rev") &&
+git -C "$HARNESS" fetch origin trunk &&
 COMPARE_DIR=$(mktemp -d) &&
 git -C "$HARNESS" worktree add --detach "$COMPARE_DIR/harness" "$COMPARE_REV"
 ```
