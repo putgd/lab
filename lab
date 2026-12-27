@@ -1650,7 +1650,7 @@ def main():
     checking.add_argument('recipes', help="with --source: auto or exact local IDs separated by commas. For a release: 'outcomes.*' for the nightly's or 'scroll.*,editor.*'")
     checking.add_argument('--desktop', action='append', choices=[d for d, c in CONFIG['desktops'].items() if 'checks' in c],
                           help='default: each of these')
-    checking.add_argument('--package', help="another package than the desktop's own, for example appimage")
+    checking.add_argument('--package', help="override the default package for published checks, for example archlinux on Omarchy")
     checking.add_argument('--node', default='', help='the machine for the desktops')
     checking.add_argument('--gpu', choices=GPU_NODES, help='require this GPU vendor on each desktop')
     checking.add_argument('--minutes', type=int, default=60, help='how long they may take (60)')

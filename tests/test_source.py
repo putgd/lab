@@ -308,6 +308,18 @@ class Private(unittest.TestCase):
         self.assertTrue((self.checkout(snap) / 'only-in-pr').is_file())
         self.assertTrue(snap.pack().startswith(b'PACK'))
 
+    def test_published_omarchy_checks_default_to_the_nightly_appimage(self):
+        self.assertEqual(lab.CONFIG['desktops']['omarchy']['package'], 'archlinux')
+        self.assertEqual(dict(lab.CONFIG['nightly'])['omarchy'], 'appimage')
+        args = ['lab', 'checks', '26.1226.11860-nightly', 'editor.tool_rectangle', '--desktop', 'omarchy']
+        for extra, expected in [([], 'appimage'), (['--package', 'archlinux'], 'archlinux')]:
+            with self.subTest(extra=extra), patch.object(sys, 'argv', args + extra), \
+                    patch.object(lab, 'LOGS', self.root / expected), patch.object(lab.signal, 'signal'), \
+                    patch.object(lab, 'Harness'), patch.object(lab, 'checks', return_value=[dict(result='passed')]) as check:
+                self.assertEqual(lab.main(), 0)
+                check.assert_called_once()
+                self.assertEqual(check.call_args.args[4], expected)
+
     def test_cli_builds_once_for_shared_package_and_propagates_failures(self):
         harness = object()
         args = ['lab', 'checks', '--source', str(self.desktop), '--commit', self.head,
