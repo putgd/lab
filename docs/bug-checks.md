@@ -146,9 +146,9 @@ Run this **instead of** the single desktop command. Keep the app branch unchange
 
 ### Set up the comparison harness
 
-After [choosing the desktop and recipe](#find-the-desktop-and-recipe), create a clean worktree at the lab’s pinned harness revision. Both sides use that revision to record the dark theme and assertion steps. The pin also includes [inventory verification](https://github.com/putgd/test-harness/pull/92).
+Check that your lab checkout includes [the combined harness pin in lab #69](https://github.com/putgd/lab/pull/69). After [choosing the desktop and recipe](#find-the-desktop-and-recipe), create a clean worktree at that checkout’s pinned revision. Both sides use that revision to record the dark theme and assertion steps. The pin also includes [inventory verification](https://github.com/putgd/test-harness/pull/92).
 
-For `--inventory-only`, use a controller that includes [lab #63](https://github.com/putgd/lab/pull/63) and an app branch that includes [the inventory renderer and checker](https://github.com/putgd/put.gd-desktop/pull/4020).
+For `--inventory-only`, use an app branch that includes [the inventory renderer and checker](https://github.com/putgd/put.gd-desktop/pull/4020).
 
 ```sh
 COMPARE_REV=$(cat "$LAB/nightly/harness.rev") &&
@@ -268,11 +268,12 @@ Use `wallSeconds` for each pair. Adding the two `elapsedSeconds` values counts s
 
 ## Compare both scrolling bugs
 
-For every scrolling change, run the two reports and their controls on each build. Use one worker and the same Kubuntu Plasma Wayland image at 1920 × 1080 and 100% scale. Use [the setup above](#set-up-once) and the lab controller with [build archive recovery](https://github.com/putgd/lab/pull/45). The recovery count in a scrolling receipt describes how the app stitched the image, independently of any transfer retries. These private checks need a newer harness than the general comparison example. Use the commit that added both checks in a clean checkout. Leave the app tree and its origin/nightly reference unchanged throughout.
+For every scrolling change, run the two reports and their controls on each build. Use one worker and the same Kubuntu Plasma Wayland image at 1920 × 1080 and 100% scale. Use [the setup above](#set-up-once) and a lab checkout that includes [lab #69](https://github.com/putgd/lab/pull/69) for both scrolling checks and [build archive recovery](https://github.com/putgd/lab/pull/45). The recovery count in a scrolling receipt describes how the app stitched the image, independently of any transfer retries. Leave the app tree and its origin/nightly reference unchanged throughout.
 
 ```sh
+SCROLL_REV=$(cat "$LAB/nightly/harness.rev") &&
+git -C "$HARNESS" fetch origin trunk &&
 SCROLL_DIR=$(mktemp -d) &&
-SCROLL_REV=daf8f73b71dbdd53ab8a7015fc0b7569ea6456c9 &&
 git -C "$HARNESS" worktree add --detach "$SCROLL_DIR/harness" "$SCROLL_REV" &&
 (
   cd "$SCROLL_DIR/harness" || exit 2
