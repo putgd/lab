@@ -29,6 +29,14 @@ if [[ $from == images && ( $name == gnome || $name == budgie ) ]]; then
   if [[ $version =~ ^(44|45)$ && -f $pin ]]; then
     set -- "$@" "BASE=$(cat "$pin")"
   fi
+elif [[ $from == images && $name == hml ]]; then
+  base=$(cat hml/hml.base)
+  for arg in "$@"; do
+    [[ $arg != BASE=* ]] || base=
+  done
+  if [[ -n $base ]]; then
+    set -- "$@" "BASE=$base"
+  fi
 fi
 tag=$( { for used in "${uses[@]}"; do git rev-parse "HEAD:./$used"; done; printf '%s\n' "$@"; } | sha256sum | cut -c1-12)
 args=$(printf -- '--build-arg %q ' "$@")

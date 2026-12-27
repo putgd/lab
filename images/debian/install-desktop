@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+
+# Debian's installer KDE desktop (task-kde-desktop -> kde-standard -> kde-plasma-desktop, plus
+# task-desktop's desktop-base). Left out because they make no sense in a container or would pop up
+# dialogs:
+# - boot, display manager, disks, power, firewalls: sddm, plymouth-*, udisks2/upower/powerdevil
+#   services, plasma-disks, plasma-firewall, plasma-thunderbolt, plasma-vault, kde-config-sddm
+# - networking, wireless, Bluetooth, printing, accessibility: network-manager*, plasma-nm,
+#   avahi-daemon, bluedevil, bluez*, cups*, print-manager, orca, kdeaccessibility
+# - update/welcome/wallet/crash pop-ups: plasma-discover*, plasma-welcome, kwalletmanager
+#   (drkonqi is a hard dependency of plasma-workspace in Debian 13, so its user units are masked)
+# - office, browser, PIM, media apps: libreoffice-*, firefox-esr, gimp, okular, gwenview,
+#   akregator, kmail, korganizer, kaddressbook, dragonplayer, juk, ark, kcalc, khelpcenter,
+#   kde-spectacle, kdeconnect, konqueror, sweeper
+DEBIAN_FRONTEND=noninteractive apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+  systemd systemd-sysv libpam-systemd dbus-daemon dbus-user-session dbus-x11 polkitd locales \
+  desktop-base plasma-workspace-wallpapers plasma-wallpapers-addons plasma-widgets-addons \
+  plasma-runners-addons plasma-dataengines-addons \
+  plasma-desktop plasma-workspace kwin-wayland kwin-common kglobalacceld \
+  breeze breeze-gtk-theme kde-config-gtk-style frameworkintegration6 plasma-integration \
+  kde-style-oxygen-qt6 oxygen-sounds ocean-sound-theme layer-shell-qt \
+  kactivitymanagerd kde-cli-tools kde-config-screenlocker kgamma kinfocenter kio6 kio-extras \
+  kio-fuse kmenuedit kscreen ksystemstats kwrited milou plasma-pa plasma-systemmonitor \
+  polkit-kde-agent-1 systemsettings \
+  qml6-module-org-kde-breeze qml6-module-org-kde-desktop qml6-module-org-kde-ksysguard \
+  qt6-translations-l10n libqt6svg6 kimageformat6-plugins \
+  dolphin konsole kate kdialog \
+  xdg-desktop-portal-kde xdg-desktop-portal-gtk xdg-user-dirs xdg-utils desktop-file-utils \
+  xkb-data xsettingsd x11-utils at-spi2-core libglib2.0-bin libnotify-bin \
+  fontconfig fonts-dejavu-core fonts-hack fonts-noto-core fonts-noto-color-emoji \
+  fonts-liberation \
+  libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
+  pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils \
+  gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+  gstreamer1.0-tools gstreamer1.0-gtk3 gstreamer1.0-x gir1.2-gstreamer-1.0 ffmpeg \
+  firefox-esr wl-clipboard xclip zbar-tools zxing-cpp-tools python3-zxing-cpp \
+  tesseract-ocr tesseract-ocr-deu tesseract-ocr-fra \
+  gir1.2-atspi-2.0 python3-pyatspi python3-dbus \
+  python3-pil python3-pyqt6 python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtk-4.0 libqt6keychain1 \
+  xdotool x11-xserver-utils \
+  krfb x11vnc gnome-keyring libpam-gnome-keyring libsecret-tools \
+  libei1 python3-gi gir1.2-glib-2.0 procps iproute2 fuse3 curl ca-certificates
+apt-get clean

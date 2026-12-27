@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+# Hannah Montana Linux 26.1.1, GPL-3.0-or-later. Import data files only.
+origin=https://gitlab.com/DecaCagle/hannahmontanalinux26.git
+revision=4b3e191027dedea08473d4322dea20faef0855ea
+git init -q /upstream
+cd /upstream
+GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false git -c credential.helper= fetch -q --no-tags --depth 1 "$origin" "$revision"
+git checkout -q --detach "$revision"
+
+install -Dm644 LICENSE /hml/usr/share/doc/hml-branding/COPYING
+printf '%s\n%s\n' "$origin" "$revision" > /hml/usr/share/doc/hml-branding/source
+
+cd config/includes.chroot
+# Keep the lab's login, lock screen and keyring configuration.
+install -Dm644 etc/os-release /hml/hml-os-release
+install -Dm644 etc/xdg/kcm-about-distrorc /hml/etc/xdg/kcm-about-distrorc
+install -Dm644 etc/skel/.config/kdeglobals /hml/etc/skel/.config/kdeglobals
+mkdir -p /hml/etc/skel/.config/kdedefaults
+cp etc/skel/.config/kdedefaults/kdeglobals etc/skel/.config/kdedefaults/package \
+    etc/skel/.config/kdedefaults/plasmarc /hml/etc/skel/.config/kdedefaults/
+cd usr/share
+mkdir -p /hml/usr/share/icons /hml/usr/share/desktop-base/hannah-montana-theme /hml/usr/share/wallpapers
+cp -a color-schemes plasma /hml/usr/share/
+cp -a icons/HannahMontana /hml/usr/share/icons/
+cp -a desktop-base/hannah-montana-theme/wallpaper /hml/usr/share/desktop-base/hannah-montana-theme/
+cp -a wallpapers/HannahMontanaTheme /hml/usr/share/wallpapers/

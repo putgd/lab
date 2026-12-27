@@ -81,6 +81,11 @@ def prepare(folder, desktop, version):
             recipe = re.sub('^ARG BASE=.*', 'ARG BASE=' + base, recipe, flags=re.M)
         else:
             (folder / (desktop + '.base')).write_text(base + '\n')
+    if folder.name == 'hml':
+        pin = folder / 'hml.base'
+        base = resolve(pin.read_text().strip().split('@', 1)[0])
+        pin.write_text(base + '\n')
+        args.append('BASE=' + base)
     recipe = re.sub(r'^FROM ([^@\s$]+)(?:@' + DIGEST + r')?(?=\s|$)',
                     lambda m: m[0] if m[1] == 'scratch' else 'FROM ' + resolve(m[1]), recipe, flags=re.M)
     file.write_text(recipe)

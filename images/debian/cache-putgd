@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+# Download what put.gd's package needs (including Recommends), but don't install it:
+# an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+PUTGD_VERSION=${1:?Missing put.gd version}
+cd /tmp
+[ ! -e /etc/apt/apt.conf.d/docker-clean ] || rm /etc/apt/apt.conf.d/docker-clean
+url=https://github.com/putgd/put.gd-desktop/releases/download/v$PUTGD_VERSION
+deb=putgd-$PUTGD_VERSION-debian13-x86_64.deb
+curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c
+DEBIAN_FRONTEND=noninteractive apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"
+rm "$deb"

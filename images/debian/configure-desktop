@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+useradd --create-home --uid 1000 --shell /bin/bash lab
+# It drops documents from every package. A real computer has them.
+[ ! -e /etc/dpkg/dpkg.cfg.d/excludes ] || rm /etc/dpkg/dpkg.cfg.d/excludes
+chmod -R go= /home/lab/.local
+sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen
+ln -sf /etc/locale.conf /etc/default/locale
+systemctl set-default lab.target
+systemctl add-wants lab.target lab-plasma@lab.service
+systemctl --global enable lab-vnc.service lab-vnc-share.service pipewire-pulse.service
+systemctl mask systemd-oomd.service systemd-resolved.service systemd-networkd.service \
+  rtkit-daemon.service colord.service packagekit.service udisks2.service
+systemctl --global mask plasma-powerdevil.service plasma-restoresession.service \
+  plasma-startupsound.service oo7-daemon.service \
+  drkonqi-coredump-launcher.socket drkonqi-coredump-pickup.service \
+  drkonqi-sentry-postman.path drkonqi-sentry-postman.timer \
+  drkonqi-coredump-cleanup.timer drkonqi-coredump-cleanup.service
