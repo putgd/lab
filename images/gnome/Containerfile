@@ -1,7 +1,8 @@
 # Fedora with a real GNOME login and no monitor. Its screen is on VNC port 5900. Nothing in it waits for a person.
 # put.gd isn't in it: a pod mounts the package it wants to test at /putgd, and lab-init installs it.
 ARG FEDORA_VERSION=45
-FROM registry.fedoraproject.org/fedora:${FEDORA_VERSION}
+ARG BASE=registry.fedoraproject.org/fedora:${FEDORA_VERSION}
+FROM ${BASE}
 
 ARG FEDORA_VERSION=45
 RUN set -e; extra=; [ "$FEDORA_VERSION" != 44 ] || extra=mesa-va-drivers; \
