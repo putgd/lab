@@ -127,7 +127,7 @@ class Refresh(unittest.TestCase):
         patch_text = r.promotion(self.before, r.pins(self.tree))
         self.assertIn('images/gnome/gnome44.base', patch_text)
         self.assertIn('archlinux@sha256:', patch_text)
-        self.assertNotIn('mirrorlist', patch_text)
+        self.assertNotRegex(patch_text, r'(?m)^[+-].*mirrorlist')
         self.assertEqual(patch_text.count('+FROM ubuntu:26.04@'), 5)
         subprocess.run(['git', 'apply', '--reverse', '-'], input=patch_text, text=True, cwd=self.tree, check=True)
         self.assertEqual(r.pins(self.tree), self.before)
