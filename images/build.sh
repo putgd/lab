@@ -16,6 +16,20 @@ fi
 cd "$from"
 git diff --quiet HEAD -- "${uses[@]}" && [ -z "$(git ls-files --others --exclude-standard "${uses[@]}")" ] ||
   { echo "Commit $folder and what it copies first." >&2; exit 1; }
+# Fedora variants share a recipe. Use the promoted base unless the caller supplied one.
+if [[ $from == images && ( $name == gnome || $name == budgie ) ]]; then
+  version=45
+  for arg in "$@"; do
+    case "$arg" in
+      FEDORA_VERSION=*|FEDORA=*) version=${arg#*=} ;;
+      BASE=*) version=; break ;;
+    esac
+  done
+  pin="$name/$name${version%45}.base"
+  if [[ $version =~ ^(44|45)$ && -f $pin ]]; then
+    set -- "$@" "BASE=$(cat "$pin")"
+  fi
+fi
 tag=$( { for used in "${uses[@]}"; do git rev-parse "HEAD:./$used"; done; printf '%s\n' "$@"; } | sha256sum | cut -c1-12)
 args=$(printf -- '--build-arg %q ' "$@")
 [ $# -gt 0 ] || args=

@@ -2,7 +2,8 @@
 # Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
 # at /putgd, and lab-init installs it.
 ARG FEDORA=45
-FROM registry.fedoraproject.org/fedora:${FEDORA}
+ARG BASE=registry.fedoraproject.org/fedora:${FEDORA}
+FROM ${BASE}
 
 ARG FEDORA=45
 RUN set -e; \
