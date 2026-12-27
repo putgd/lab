@@ -15,6 +15,7 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | [aurora](aurora/Containerfile) | Aurora 45 (Universal Blue) with KDE Plasma on Wayland and one 1920x1080 screen, AppImage only |
 | [omarchy](omarchy/Containerfile) | Omarchy 4.6 (Arch Linux) with Hyprland on Wayland and one 1920x1080 screen |
 | [debian](debian/Containerfile) | Debian 13 with KDE Plasma on Wayland and one 1920x1080 screen |
+| [hml](hml/Containerfile) | Hannah Montana Linux v26.1.1 with the PrettyPink theme, Hannah Montana icons and wallpaper, and KDE Plasma on Wayland at 1920x1080 |
 | [neon](neon/Containerfile) | KDE neon User and Unstable (Plasma on Wayland, Ubuntu 24.04 base) and one 1920x1080 screen, AppImage only |
 | [budgie](budgie/Containerfile) | Fedora 45 (and Fedora 44 with `FEDORA=44`) with Budgie on labwc Wayland and one 1920x1080 screen |
 | [budgie-ubuntu](budgie-ubuntu/Containerfile) | Ubuntu Budgie 26.04 with Budgie on labwc Wayland and one 1920x1080 screen |
@@ -119,7 +120,7 @@ cat "$report/budgie.json"
 git apply --check "$report/promotion.patch"
 ```
 
-Use any desktop key in [lab.json](../lab.json) or `all` for all 19 in sequence. Give every run a
+Use any desktop key in [lab.json](../lab.json) or `all` for all 20 in sequence. Give every run a
 new output directory outside the checkout. The tool selects the newest published nightly once
 and checks that the registry has its packages. If one is missing, run the printed
 `images/putgd.sh` command first. Omarchy and NixOS use their AppImage checks package.
@@ -157,6 +158,24 @@ for a partial batch. Leave unused registry tags to retention.
    branches, worktrees and other pins no longer reference them, replan and apply when idle.
    The 24-hour retention and GC intervals are not a deletion deadline. The latest three
    pushes and layers shared with retained tags can stay longer.
+
+## Hannah Montana Linux
+
+The `hml` image uses the lab's Debian 13 Plasma Wayland setup and the upstream
+[v26.1.1 desktop assets](https://gitlab.com/DecaCagle/hannahmontanalinux26/-/tree/26.1.1).
+Its release file identifies it as `ID=hml` and reports `VERSION_ID=26.0` and
+`DEBIAN_VERSION_FULL=13.5`, as shipped upstream.
+
+Run a private smoke check with a published Debian 13 package:
+
+```sh
+./lab test --desktop hml --putgd putgd:VERSION-debian13
+```
+
+The desktop appears on the wall while the check runs. The matrix controllers use
+the Debian KDE Wayland checks profile for HML. `matrix-weekly` and `matrix-nightly`
+pick it up from `lab.json`. The separate eight-desktop smoke nightly keeps its
+explicit list. Refresh HML with `python3 images/refresh.py hml NEW_REPORT_DIR`.
 
 ## Keeping a desktop image
 
