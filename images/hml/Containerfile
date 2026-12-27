@@ -23,7 +23,15 @@ COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
 COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
 COPY debian/files/ /
 COPY --from=hml-theme /hml/ /
-RUN rm /etc/os-release && mv /hml-os-release /etc/os-release
+# Debian Plasma can start with its distro wallpaper and read settings outside kdedefaults.
+RUN set -eu; \
+    rm /etc/os-release; mv /hml-os-release /etc/os-release; \
+    kwriteconfig6 --file /etc/skel/.config/kdeglobals --group General --key ColorScheme PrettyPink; \
+    kwriteconfig6 --file /etc/skel/.config/kdeglobals --group Icons --key Theme HannahMontana; \
+    cp /etc/skel/.config/kdedefaults/plasmarc /etc/skel/.config/plasmarc; \
+    wallpaper=/usr/share/desktop-base/hannah-montana-theme/wallpaper; \
+    update-alternatives --install /usr/share/wallpapers/DebianTheme desktop-plasma5-wallpaper "$wallpaper" 100; \
+    update-alternatives --set desktop-plasma5-wallpaper "$wallpaper"
 
 COPY debian/configure-desktop /tmp/configure-desktop
 RUN sh /tmp/configure-desktop && rm /tmp/configure-desktop
