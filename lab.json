@@ -12,6 +12,7 @@
     "aurora": { "image": "aurora:7e3c1f9909f8", "package": "appimage", "checks": "aurora-kde-wayland" },
     "omarchy": { "image": "omarchy:082baa4592f7", "package": "archlinux", "checksPackage": "appimage", "checks": "omarchy-hyprland-wayland" },
     "debian": { "image": "debian:3b3b3a5662f0", "package": "debian13", "checks": "debian-kde-wayland" },
+    "hml": { "image": "hml:e54353d94aad", "package": "debian13", "checks": "debian-kde-wayland", "publishChecks": false },
     "neon": { "image": "neon:7ed57e8ca9ae", "package": "appimage", "checks": "neon-kde-wayland" },
     "neon-unstable": { "image": "neon:f0e64358305c", "package": "appimage", "checks": "neon-unstable-kde-wayland" },
     "budgie": { "image": "budgie:9074d6a39710", "package": "fedora45", "checks": "fedora-budgie-wayland" },

@@ -80,6 +80,19 @@ class Matrix(unittest.TestCase):
         self.assertEqual(rows[-1][:2], ("plasma", "appimage"))
         self.assertNotIn("plasma", dict(config["nightly"]))
 
+    def test_weekly_uses_the_debian_profile_and_package_for_hml(self):
+        config = json.loads((Path(matrix.__file__).resolve().parents[1] / 'lab.json').read_text())
+        hml = config['desktops']['hml']
+        self.assertEqual(hml['checks'], config['desktops']['debian']['checks'])
+        self.assertEqual(hml['package'], 'debian13')
+        self.assertEqual(len(config['nightly']), 8)
+        self.assertNotIn('hml', dict(config['nightly']))
+
+        self.lab.CONFIG['desktops']['hml'] = hml
+        args = self.scheduled()
+        self.assertEqual(matrix.batches(self.lab.CONFIG, args, self.plan)[-1][:2], ('hml', 'debian13'))
+        self.plan.assert_any_call('debian-kde-wayland', 'weekly', args.seed)
+
     def test_private_reproduction(self):
         args = matrix.options(['v26.1225.11794', '--desktop', 'mint', '--recipe', 'editor.undo', '--seed', '123'],
                               self.newest, self.putgd, self.now)

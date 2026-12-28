@@ -117,15 +117,16 @@ class Refresh(unittest.TestCase):
 
         self.assertEqual(self.run_refresh(list(self.data), smoke), 1)
         self.assertEqual(seen, list(self.data))
-        self.assertEqual(len(seen), 19)
+        self.assertEqual(len(seen), 20)
         for name, expected in [('gnome44', 'FEDORA_VERSION=44'), ('budgie', 'FEDORA=45'),
-                               ('nixos-hyprland', 'DESKTOP=hyprland'), ('neon-unstable', 'plasma:unstable@'),
+                               ('hml', 'BASE=debian:13@'), ('nixos-hyprland', 'DESKTOP=hyprland'), ('neon-unstable', 'plasma:unstable@'),
                                ('neon', 'plasma:user@')]:
             receipt = json.loads((self.report / (name + '.json')).read_text())
             self.assertIn(expected, ' '.join(receipt['args']))
             self.assertTrue(receipt['passed'] and receipt['diff'])
         patch_text = r.promotion(self.before, r.pins(self.tree))
         self.assertIn('images/gnome/gnome44.base', patch_text)
+        self.assertIn('images/hml/hml.base', patch_text)
         self.assertIn('archlinux@sha256:', patch_text)
         self.assertNotRegex(patch_text, r'(?m)^[+-].*mirrorlist')
         self.assertEqual(patch_text.count('+FROM ubuntu:26.04@'), 5)

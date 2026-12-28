@@ -233,7 +233,7 @@ def audit(putgd, item, name, cells=None, work=None, delivery=None):
     return None
 
 
-def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None):
+def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None, logs=None):
     desktop, package, names = row
     result = dict(desktop=desktop, package=package, planned=len(names), passed=0, failed=[], unverified=names)
     minutes = min(MINUTES, int((deadline - time.monotonic()) / 60))
@@ -242,6 +242,8 @@ def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None)
     try:
         recipes = ','.join(names)
         options = {} if delivery is None else {'delivery': delivery}
+        if logs is not None:
+            options['logs'] = logs
         replies = lab.checks(source, desktop, version, recipes, package, '', minutes, **options)
     except Exception as error:
         return dict(result, batch_error='worker.' + error_code(error))
@@ -348,23 +350,30 @@ def run(lab, putgd, args, root, deadline):
     report['stage'] = 'checks'
     save(root, report)
     with tempfile.TemporaryDirectory(prefix='matrix-') as tmp:
-        previous, lab.LOGS = lab.LOGS, Path(tmp)
+        work = Path(tmp) / 'checks'
+        unpublished = Path(tmp) / 'unpublished'
+        work.mkdir(mode=0o700)
+        unpublished.mkdir(mode=0o700)
+        previous, lab.LOGS = lab.LOGS, work
         try:
             # Keep the auditor's original receipt hashes in memory only, separate from the report.
-            proofs = [{} if args.scheduled else None for _ in rows]
-            deliveries = [map_publish.dispatch(lab.CONFIG, *row, args.tag) if args.scheduled else None
-                          for row in rows]
+            deliveries = [map_publish.dispatch(lab.CONFIG, *row, args.tag)
+                          if args.scheduled and lab.CONFIG['desktops'][row[0]].get('publishChecks', True)
+                          else None for row in rows]
+            proofs = [{} if item is not None else None for item in deliveries]
+            public = [item for item in deliveries if item is not None]
             # lab.say includes text from the worker on failure. Only print counts below.
             with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
                     concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
                 results = list(pool.map(lambda row, cells, delivery:
-                                        check(lab, putgd, source, version, row, deadline - 600, cells, delivery),
+                                        check(lab, putgd, source, version, row, deadline - 600, cells, delivery,
+                                              unpublished if args.scheduled and delivery is None else None),
                                         rows, proofs, deliveries))
-            if args.scheduled:
+            if public:
                 report['stage'] = 'export'
                 save(root, report)
                 try:
-                    verified = map_publish.publish(lab.LOGS, deliveries, source)
+                    verified = map_publish.publish(lab.LOGS, public, source)
                 except Exception as error:
                     if isinstance(error, map_publish.ProvenanceError):
                         report['export_error'] = 'provenance'
@@ -377,7 +386,7 @@ def run(lab, putgd, args, root, deadline):
                     save(root, report, '-last-failure')
                     raise
             summarize(report, rows, results, deliveries)
-            if args.scheduled and not any(item.rejection for item in deliveries):
+            if public and not any(item.rejection for item in public):
                 # An optional gallery must never affect the map queue or its verdict.
                 try:
                     import matrix_samples

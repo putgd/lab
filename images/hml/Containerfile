@@ -1,0 +1,44 @@
+# Hannah Montana Linux v26 on the Debian 13 Plasma Wayland lab desktop.
+# images/build.sh and images/refresh.py pass the pinned base.
+ARG BASE
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS krfb-fix
+RUN apk add --no-cache gcc musl-dev
+COPY kde/krfb-whole-screen.c /
+RUN gcc -shared -fPIC -O2 -nostdlib -o /krfb-whole-screen.so /krfb-whole-screen.c
+
+# Import the desktop files from HML 26.1.1 without running its live ISO installer.
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS hml-theme
+RUN apk add --no-cache git ca-certificates
+COPY hml/import-theme /tmp/import-theme
+RUN sh /tmp/import-theme
+
+FROM ${BASE}
+
+COPY debian/install-desktop /tmp/install-desktop
+RUN sh /tmp/install-desktop && rm /tmp/install-desktop
+
+COPY common/files/ /
+COPY kde/files/ /
+COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
+COPY ubuntu/files/etc/apt/apt.conf.d/99-lab /etc/apt/apt.conf.d/99-lab
+COPY debian/files/ /
+COPY --from=hml-theme /hml/ /
+# Debian Plasma can start with its distro wallpaper and read settings outside kdedefaults.
+RUN set -eu; \
+    rm /etc/os-release; mv /hml-os-release /etc/os-release; \
+    kwriteconfig6 --file /etc/skel/.config/kdeglobals --group General --key ColorScheme PrettyPink; \
+    kwriteconfig6 --file /etc/skel/.config/kdeglobals --group Icons --key Theme HannahMontana; \
+    cp /etc/skel/.config/kdedefaults/plasmarc /etc/skel/.config/plasmarc; \
+    wallpaper=/usr/share/desktop-base/hannah-montana-theme/wallpaper; \
+    update-alternatives --install /usr/share/wallpapers/DebianTheme desktop-plasma5-wallpaper "$wallpaper" 100; \
+    update-alternatives --set desktop-plasma5-wallpaper "$wallpaper"
+
+COPY debian/configure-desktop /tmp/configure-desktop
+RUN sh /tmp/configure-desktop && rm /tmp/configure-desktop
+
+ARG PUTGD_VERSION
+COPY debian/cache-putgd /tmp/cache-putgd
+RUN sh /tmp/cache-putgd "$PUTGD_VERSION" && rm /tmp/cache-putgd
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/lab-init"]

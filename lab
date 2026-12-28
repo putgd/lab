@@ -1203,7 +1203,8 @@ def send_compressed_build(where, data, size, directory):
 
 
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
-           identity=None, session=None, trial=None, delivery=None, comparison=None, compress=False, inventory=None):
+           identity=None, session=None, trial=None, delivery=None, comparison=None, compress=False, inventory=None,
+           logs=None):
     """Run the independent harness on a published release or a private package and catalog."""
     private = archive is not None or comparison is not None
     if inventory is not None:
@@ -1238,7 +1239,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     elif any(name.startswith('appimage_update.') for name in recipes.split(',')):
         raise Failed('Use appimage-trial with verified offline inputs.')
     config, name = CONFIG['desktops'][desktop], f'checks-{RUN}-{secrets.token_hex(2)}'
-    folder = LOGS / f'{desktop}-{package}-{secrets.token_hex(2)}'
+    logs = LOGS if logs is None else logs
+    folder = logs / f'{desktop}-{package}-{secrets.token_hex(2)}'
     folder.mkdir(mode=0o700)
     settings = {'profile': config['checks'], 'recipes': recipes, 'red': red, 'resultsId': secrets.token_hex(16)}
     values = {'image': config['image'], 'test': (LAB / 'tests/checks.py').read_text(), 'node': node,
@@ -1336,7 +1338,7 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     if not private:
         try:
             # The nightly exporter searches LOGS recursively, including hidden folders.
-            with tempfile.TemporaryDirectory(prefix='.collect-', dir=LOGS.parent) as temporary:
+            with tempfile.TemporaryDirectory(prefix='.collect-', dir=logs.parent) as temporary:
                 passed = follow(name, folder / 'log.txt', step)
                 if published is not None:
                     if passed != all(r['result'] == 'passed' for r in results):
