@@ -168,6 +168,21 @@ echo "$REPORT" > report.xml
                 job = rendered.split('kind: Job')[-1]
                 self.assertRegex(job, rf'limits:\s+memory: 20Gi\s+cpu: "{limit}"\s')
 
+    @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
+    def test_only_focused_unit_check_requests_less_capacity(self):
+        focus = ',target=test_scroll_tracker,testName=scroll_opening'
+        for suite, selectors, cpu, memory, limit in [
+            ('unit', '', '6', '8Gi', '20Gi'),
+            ('unit', focus, '2', '6Gi', '8Gi'),
+            ('sanitizers', focus, '6', '8Gi', '20Gi'),
+        ]:
+            with self.subTest(suite=suite, selectors=selectors):
+                rendered = subprocess.check_output(['helm', 'template', 'trial', VERIFY.parent, '--set',
+                                                    f'image=example,private=true,verify={suite}{selectors}'], text=True)
+                job = rendered.split('kind: Job')[-1]
+                self.assertIn(f'requests: {{ cpu: "{cpu}", memory: {memory} }}', job)
+                self.assertRegex(job, rf'limits:\s+memory: {limit}\s+cpu: "10"\s')
+
     def test_rejects_selectors_before_building(self):
         self.assertEqual(self.verify(target='test_local_ipc', test='local_ipc_contract').returncode, 2)
         self.assertFalse((self.root / 'build.log').exists())
