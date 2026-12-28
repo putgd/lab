@@ -352,6 +352,76 @@ def captured(action):
             return struct.unpack('>II', pathlib.Path(operation['items'][0]['local']['path']).read_bytes()[16:24])
 
 
+def verify_retained_libraries():
+    libraries = pathlib.Path('/var/tmp/lab-fresh-ubuntu/retained-libraries').read_text().splitlines()
+    names = {pathlib.Path(path).name for path in libraries}
+    names.update(pathlib.Path(path).resolve().name for path in libraries)
+    observed = set()
+    for process in pathlib.Path('/proc').iterdir():
+        if not process.name.isdecimal():
+            continue
+        try:
+            if process.stat().st_uid != os.getuid():
+                continue
+            executable = (process / 'exe').readlink().name
+            if executable not in ('putgd', 'putgd-ui'):
+                continue
+            maps = (process / 'maps').read_text().splitlines()
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            continue
+        observed.add(executable)
+        for line in maps:
+            fields = line.split(maxsplit=5)
+            if len(fields) == 6 and fields[5].startswith(('/usr/lib/', '/lib/')):
+                name = pathlib.Path(fields[5]).name
+                if name in names:
+                    sys.exit(f'FAIL {executable} loaded retained host library {name}')
+    if observed != {'putgd', 'putgd-ui'}:
+        sys.exit('FAIL the resident and Settings helper must both be observable')
+    print('ok   neither process loaded libraries from the retained extra packages')
+
+
+def fresh_start(settings):
+    build = json.loads(subprocess.check_output([*CLI, '--version-json'], text=True, timeout=30))
+    if build.get('version') != settings['version']:
+        sys.exit('FAIL the running version differs from the requested release')
+    print('put.gd', build['version'], build['gitCommit'], flush=True)
+    if cli('desktop.setup').get('state') != 'ready':
+        sys.exit('FAIL GNOME setup did not finish')
+    if not cli('ui.show', view='settings').get('shown'):
+        sys.exit('FAIL the Settings window did not open')
+    cli('ui.settingsPage', action='inspect', page='General')
+    verify_retained_libraries()
+    revision = cli('settings.get')['metadata']['observedRevision']
+    cli('settings.patch', expectedRevision=revision,
+        patch={'archive': {'keepUploads': True}, 'actions': {'region': {'destination': 'local', 'profileId': None}}})
+
+    user = GnomeInput()
+    try:
+        user.move(-4000, 4000)
+        user.move(300, -700)
+        cli('action.invoke', action='region')
+        time.sleep(1.5)
+        user.button(True)
+        try:
+            for _ in range(20):
+                user.move(20, 10)
+        finally:
+            user.button(False)
+        size = until('region screenshot saved', lambda: captured('region'))
+        if size != (400, 200):
+            sys.exit(f'FAIL dragged 400x200, the picture is {size}')
+    finally:
+        user.send('Stop')
+    verify_retained_libraries()
+
+
+settings_path = pathlib.Path('/lab-test/settings.json')
+if settings_path.is_file() and (fresh := json.loads(settings_path.read_text()).get('freshUbuntu')):
+    fresh_start(fresh)
+    sys.exit(0)
+
+
 print('put.gd', subprocess.run([*CLI, '--version'], capture_output=True, text=True).stdout.strip(), flush=True)
 revision = cli('settings.get')['metadata']['observedRevision']
 cli('settings.patch', expectedRevision=revision, patch={'actions': {
