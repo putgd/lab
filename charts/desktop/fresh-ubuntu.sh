@@ -12,14 +12,19 @@ test "$ID:$VERSION_ID" = ubuntu:26.04
 test "$(dpkg --print-architecture)" = amd64
 
 inventory() {
-    dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\n' |
-        awk '$2 == "installed" {sub(/:amd64$/, "", $1); print $1}' | sort -u
+    dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\n' >dpkg-status
+    awk '$2 == "installed" {sub(/:amd64$/, "", $1); print $1}' dpkg-status >dpkg-installed
+    sort -u dpkg-installed
 }
 
 case "$FRESH_PACKAGE" in
     ubuntu26.04) filename=putgd-$FRESH_VERSION-ubuntu26.04-x86_64.deb ;;
     appimage) filename=putgd-$FRESH_VERSION-x86_64.AppImage ;;
     *) echo 'Expected the Ubuntu DEB or the AppImage' >&2; exit 1 ;;
+esac
+case "$FRESH_OPENGL_CONTROL" in
+    true|false) ;;
+    *) echo 'Expected the OpenGL control flag to be true or false' >&2; exit 1 ;;
 esac
 printf '%s\n' "$FRESH_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-nightly$'
 upstream=https://github.com/putgd/put.gd-desktop/releases/download
@@ -73,14 +78,16 @@ if ! cmp -s expected after; then
     exit 1
 fi
 ldconfig -p >loader
-if grep -q 'libOpenGL\.so\.0' loader ||
-   find /usr/lib /usr/local/lib -name 'libOpenGL.so.0*' -print | grep -q .; then
+find /usr/lib /usr/local/lib -name 'libOpenGL.so.0*' -print >opengl-files
+if grep -q 'libOpenGL\.so\.0' loader || test -s opengl-files; then
     echo 'Host libOpenGL.so.0 remains after cleanup' >&2
     exit 1
 fi
+: >retained-files
 while IFS= read -r package; do
-    dpkg-query -L "$package"
-done <retained | awk '/\.so(\.|$)/' >retained-libraries
+    dpkg-query -L "$package" >>retained-files
+done <retained
+awk '/\.so(\.|$)/' retained-files >retained-libraries
 printf 'Removed %s extra packages. Retained extras:\n' "$(wc -l <purge)"
 cat retained
 

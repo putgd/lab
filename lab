@@ -1650,7 +1650,8 @@ def stop_session(*_):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True, metavar='test|build|checks|verify|trusted-session|appimage-trial')
+    commands = parser.add_subparsers(dest='command', required=True,
+                                     metavar='test|fresh-install|build|checks|verify|trusted-session|appimage-trial')
     trial = commands.add_parser('appimage-trial', allow_abbrev=False,
                                 help='one private Kubuntu Settings trial with the signed 11792 and 11794 releases')
     trial.add_argument('recipe', choices=('appimage_update.zsync', 'appimage_update.whole'))

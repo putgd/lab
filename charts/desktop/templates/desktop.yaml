@@ -27,7 +27,7 @@ data:
   run: {{ .Values.test | toJson }}
   settings.json: {{ .Values.settings | toJson | quote }}
   {{- if .Values.settings.freshUbuntu }}
-  fresh-ubuntu.sh: {{ .Files.Get "fresh-ubuntu.sh" | toJson }}
+  fresh-ubuntu.sh: {{ .Files.Get "fresh-ubuntu.sh" | required "Missing fresh-ubuntu.sh" | toJson }}
   {{- end }}
   {{- if and .Values.private .Values.settings.publishedNightly }}
   comparison.py: {{ .Files.Get "comparison.py" | required "Missing comparison.py" | toJson }}
