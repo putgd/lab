@@ -3,8 +3,12 @@
 # private copy before extraction. The host file may be replaced at any time.
 set -euo pipefail
 cd /dependencies
-src=/dev-cache/ubuntu26.04.tar
-[[ -f $src && ! -L $src && $EXPECTED =~ ^[0-9a-f]{64}$ ]]
+[[ $EXPECTED =~ ^[0-9a-f]{64}$ ]]
+src=/dev-cache/ubuntu26.04-$EXPECTED.tar
+if [[ ! -e $src && ! -L $src ]]; then
+  src=/dev-cache/ubuntu26.04.tar
+fi
+[[ -f $src && ! -L $src ]]
 (( $(stat -c %s "$src") <= 2 * 1024**3 ))
 if cp --reflink=always "$src" seed.tar 2>/dev/null; then
   echo "Reflinked development seed"

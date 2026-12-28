@@ -246,7 +246,8 @@ class Compiler:
                                                     **({'compilerSeed': seed} if seed else {})))
         elif self.selection != selection or self.authorized != source.identity:
             raise lab.Failed('The authorized edit, branch, baseline or build image changed.')
-        self.pod = lab.session_container(self.name, stage, self.pod)
+        self.pod = lab.session_container(self.name, stage, self.pod,
+                                         **({'seeded': True} if seed and stage == 'seed' else {}))
         record['compiler']['podUid'] = self.pod[1]
         self.jobs.require_active()
         return source, stage, image

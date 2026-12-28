@@ -1471,9 +1471,12 @@ def session_decision():
     raise Failed('No second snapshot authorized. The session is incomplete.')
 
 
-def session_container(name, stage, expected):
+def session_container(name, stage, expected, *, seeded=False):
     """Stay on the original Pod, even if the Job controller replaces it."""
-    deadline = time.monotonic() + 900
+    minutes = 45 if seeded and expected is None else 15
+    start = time.monotonic()
+    deadline = start + minutes * 60
+    next_report = start + 60
     reason = 'no Pod reported'
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -1504,8 +1507,12 @@ def session_container(name, stage, expected):
             waiting = next((c['state']['waiting'] for c in containers if 'waiting' in c['state']), {})
             detail = blocked or waiting
             reason = f"{detail.get('reason') or status['phase']} {detail.get('message', '')}".strip()[:400]
+        now = deadline - remaining
+        if now >= next_report:
+            say(name, f'waiting for compiler container {stage}: {reason}')
+            next_report = now + 60
         time.sleep(1)
-    raise Failed(f'Compiler container {stage} did not start within fifteen minutes: {reason}')
+    raise Failed(f'Compiler container {stage} did not start within {minutes} minutes: {reason}')
 
 
 def session_command(source, stage, where, *, inventory_only=False):

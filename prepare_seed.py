@@ -38,6 +38,28 @@ def build_digest(log):
     return match[1].decode('ascii')
 
 
+def check_install(output, digest, node):
+    if output != f'{digest}  .ubuntu26.04.tar.tmp\n'.encode('ascii'):
+        raise lab.Failed(f'Installed compiler seed on {node} differs from the requested build.')
+
+
+def replicate(session, name, image, digest, source):
+    lab.say('ubuntu26.04', f'copying the seed to lab71 in {name}')
+    session.start(name, 'build', dict(image=image, replicateSeed=digest))
+    pod, _ = lab.session_container(name, 'install', None)
+    # Stream between pods without storing the archive on the controller.
+    with subprocess.Popen([*lab.KUBECTL, 'exec', *source], stdout=subprocess.PIPE) as reader:
+        try:
+            output = lab.run(*lab.KUBECTL, 'exec', '-i', pod, '-c', 'install',
+                             '--', 'bash', '/lab/install-seed.sh', stdin=reader.stdout, timeout=480)
+            if reader.wait(timeout=30):
+                raise lab.Failed('Could not read the compiler seed from lab66.')
+        finally:
+            if reader.poll() is None:
+                reader.kill()
+    check_install(output, digest, 'lab71')
+
+
 def prepare(root):
     package = 'ubuntu26.04'
     tip = public_tip()
@@ -63,11 +85,13 @@ def prepare(root):
                            input=pack, stdout=stream, stderr=subprocess.STDOUT, timeout=3400, check=True)
         digest = build_digest(log)
         lab.session_container(name, 'seed', (pod, uid))
-        lab.run(*lab.KUBECTL, 'exec', pod, '-c', 'seed', '--', 'touch', '/work/collected', timeout=30)
+        replicate(session, name + '-replica', image, digest, (pod, '-c', 'seed', '--', 'cat', '/work/seed.tar'))
+        lab.run(*lab.KUBECTL, 'exec', pod, '-c', 'seed', '--', 'bash', '-ec',
+                'printf "%s\\n" "$1" > /work/seed-digest; mv -T /work/seed-digest /work/collected',
+                'confirm-seed', digest, timeout=30)
         lab.run(*lab.KUBECTL, 'wait', '--for=condition=complete', 'job/' + name, '--timeout=120s', timeout=130)
         output = lab.run(*lab.KUBECTL, 'logs', pod, '-c', 'install', timeout=30)
-        if output != f'{digest}  .ubuntu26.04.tar.tmp\n'.encode('ascii'):
-            raise lab.Failed('Installed compiler seed differs from the requested build.')
+        check_install(output, digest, 'lab66')
     except subprocess.CalledProcessError as error:
         raise lab.Failed(f'Compiler seed build failed. See {log}.') from error
     except subprocess.TimeoutExpired as error:
@@ -82,7 +106,7 @@ def prepare(root):
             if not unwinding:
                 raise
             print(f'Compiler seed cleanup: {error}', file=sys.stderr)
-    lab.say(package, f'public nightly {tip}, use --compiler-seed {digest}')
+    lab.say(package, f'public nightly {tip}, verified on lab66 and lab71, use --compiler-seed {digest}')
 
 
 def main():

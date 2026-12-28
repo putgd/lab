@@ -306,6 +306,19 @@ class Session(unittest.TestCase):
                     self.assertRaisesRegex(lab.Failed, reason):
                 lab.session_container('job', 'seed', None)
 
+    def test_seeded_wait_reports_capacity_and_keeps_waiting_past_fifteen_minutes(self):
+        status = dict(phase='Pending', conditions=[dict(type='PodScheduled', status='False',
+                                                        reason='Unschedulable', message='Insufficient memory')])
+        pending = dict(metadata=dict(name='pod', uid='uid'), status=status)
+        with patch.object(lab.time, 'monotonic', side_effect=[0, 59, 60, 61, 901, 2700]), \
+                patch.object(lab.time, 'sleep'), patch.object(lab, 'say') as report, \
+                patch.object(lab, 'run', return_value=json.dumps(dict(items=[pending]))) as lookup, \
+                self.assertRaisesRegex(lab.Failed, '45 minutes: Unschedulable Insufficient memory'):
+            lab.session_container('job', 'seed', None, seeded=True)
+        self.assertEqual(report.call_count, 2)
+        report.assert_called_with('job', 'waiting for compiler container seed: Unschedulable Insufficient memory')
+        self.assertEqual(lookup.call_args.kwargs['timeout'], 1799)
+
     def test_stalled_pod_lookup_is_bounded_by_remaining_startup_time(self):
         with patch.object(lab.time, 'monotonic', side_effect=[0, 897]), \
                 patch.object(lab, 'run', side_effect=subprocess.TimeoutExpired('get', 3)) as lookup, \
@@ -442,7 +455,15 @@ ccache() {
                 self.assertEqual(rendered.returncode, 0, rendered.stderr)
                 job = rendered.stdout.split('kind: Job')[-1]
                 self.assertEqual(job.count('mountPath: /dev-cache'), 1)
-                self.assertIn('kubernetes.io/hostname: lab66', job)
+                if stage == 'restore':
+                    self.assertIn('values: [lab66, lab71]', job)
+                    self.assertIn('activeDeadlineSeconds: 6300', job)
+                    self.assertIn('activeDeadlineSeconds: 3600', job)
+                    self.assertIn('requests: { cpu: "6", memory: 10Gi }', job)
+                    self.assertIn('limits:\n              memory: 10Gi\n              cpu: "6"', job)
+                else:
+                    self.assertIn('kubernetes.io/hostname: lab66', job)
+                    self.assertIn('activeDeadlineSeconds: 4500', job)
                 self.assertNotRegex(job, 'secretName|/login|/crane')
                 worker = job.split('- name: ' + stage, 1)[1].split('\n        - name:', 1)[0]
                 mount = next(line for line in worker.splitlines() if 'mountPath: /dev-cache' in line)
