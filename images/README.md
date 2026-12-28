@@ -174,8 +174,12 @@ Run a private smoke check with a published Debian 13 package:
 
 The desktop appears on the wall while the check runs. The matrix controllers use
 the Debian KDE Wayland checks profile for HML. `matrix-weekly` and `matrix-nightly`
-pick it up from `lab.json`. The separate eight-desktop smoke nightly keeps its
-explicit list. Refresh HML with `python3 images/refresh.py hml NEW_REPORT_DIR`.
+pick it up from `lab.json` and report HML in their private summaries. The public
+map keeps the Debian KDE Wayland profile for results from Debian itself. The
+`nightly` job still uses its explicit eight-desktop list. Refresh HML with
+`python3 images/refresh.py hml NEW_REPORT_DIR`. The refresh updates the Debian
+base in `images/hml/hml.base` and keeps the upstream HML revision pinned in
+`images/hml/import-theme`.
 
 ## Keeping a desktop image
 
@@ -189,6 +193,11 @@ branches, run `terraform init` and `terraform plan` in `terraform/cluster`, and 
 settings when no build or test is using the registry. Check the plan first. Changing the pins restarts
 the registry. Zot reads the pins at deployment, so editing `lab.json` alone does not protect a new tag
 indefinitely. Zot reclaims unreferenced layers during garbage collection.
+
+When adding a new desktop repository such as `hml`, run the registry plan from a checkout whose
+`lab.json` includes that desktop. The pin scanner reads other refs for tags, and Terraform creates retention
+rules for the repository names in its own checkout. Verify the new tag and repository rule in the private plan
+before coordinating a rollout in an idle registry window.
 
 The NixOS build packs the store paths shared by Plasma and Hyprland together, then adds the large
 packages unique to the desktop and a final layer for its configuration and small outputs. In a test
