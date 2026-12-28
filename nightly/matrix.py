@@ -233,7 +233,7 @@ def audit(putgd, item, name, cells=None, work=None, delivery=None):
     return None
 
 
-def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None):
+def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None, logs=None):
     desktop, package, names = row
     result = dict(desktop=desktop, package=package, planned=len(names), passed=0, failed=[], unverified=names)
     minutes = min(MINUTES, int((deadline - time.monotonic()) / 60))
@@ -242,6 +242,8 @@ def check(lab, putgd, source, version, row, deadline, cells=None, delivery=None)
     try:
         recipes = ','.join(names)
         options = {} if delivery is None else {'delivery': delivery}
+        if logs is not None:
+            options['logs'] = logs
         replies = lab.checks(source, desktop, version, recipes, package, '', minutes, **options)
     except Exception as error:
         return dict(result, batch_error='worker.' + error_code(error))
@@ -348,7 +350,11 @@ def run(lab, putgd, args, root, deadline):
     report['stage'] = 'checks'
     save(root, report)
     with tempfile.TemporaryDirectory(prefix='matrix-') as tmp:
-        previous, lab.LOGS = lab.LOGS, Path(tmp)
+        work = Path(tmp) / 'checks'
+        unpublished = Path(tmp) / 'unpublished'
+        work.mkdir(mode=0o700)
+        unpublished.mkdir(mode=0o700)
+        previous, lab.LOGS = lab.LOGS, work
         try:
             # Keep the auditor's original receipt hashes in memory only, separate from the report.
             deliveries = [map_publish.dispatch(lab.CONFIG, *row, args.tag)
@@ -360,7 +366,8 @@ def run(lab, putgd, args, root, deadline):
             with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
                     concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
                 results = list(pool.map(lambda row, cells, delivery:
-                                        check(lab, putgd, source, version, row, deadline - 600, cells, delivery),
+                                        check(lab, putgd, source, version, row, deadline - 600, cells, delivery,
+                                              unpublished if args.scheduled and delivery is None else None),
                                         rows, proofs, deliveries))
             if public:
                 report['stage'] = 'export'

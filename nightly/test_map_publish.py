@@ -345,6 +345,35 @@ class Publish(unittest.TestCase):
             doc[field].append(row)
             path.write_text(json.dumps(doc))
 
+    def test_scheduled_hml_receipts_stay_outside_the_debian_map(self):
+        args = SimpleNamespace(scheduled=True, tier='weekly', tag='v26.1222.9030-nightly',
+                               seed='123', desktop=None, recipe=[])
+        profile = self.profiles['debian']
+        # The real exporter fixture uses AppImage receipts. Both desktops still share one map identity.
+        config = dict(registry='fixture', nightly=[], desktops={
+            'debian': dict(checks=profile, package='appimage'),
+            'hml': dict(checks=profile, package='appimage', publishChecks=False),
+        })
+
+        def worker(source, desktop, version, recipe, package, node, minutes, *, delivery=None, logs=None):
+            root = lab.LOGS if logs is None else logs
+            run = self.run_folder(root / f'{desktop}-{package}-abcd/run', desktop=profile)
+            if delivery is not None:
+                delivery.announced = True
+                delivery.archive_sha256 = 'e' * 64
+                delivery.bind(run, source.commit, source.bundle)
+            return [dict(recipe=recipe, result='passed', folder=str(run.parent))]
+
+        lab = SimpleNamespace(CONFIG=config, LOGS=self.root, Harness=lambda: self.harness,
+                              has_image=lambda _: True, checks=worker)
+        with (patch.object(suite_plan, 'plan', return_value=['review.trim']),
+              patch('matrix_samples.publish') as gallery):
+            self.assertTrue(matrix.run(lab, nightly_desktops, args, self.root, time.monotonic() + 5400))
+        self.assertEqual([(r['desktop'], r['result']) for r in self.sent()['checks']], [(profile, 'passed')])
+        rows = json.loads((self.root / 'weekly.json').read_text())['rows']
+        self.assertEqual([(r['desktop'], r['passed']) for r in rows], [('debian', 1), ('hml', 1)])
+        self.assertIsNone(gallery.call_args.args[5][1])
+
     def test_interrupted_pass_is_excluded_on_read_back(self):
         self.exercise_interrupted_pass(outage=False)
 
