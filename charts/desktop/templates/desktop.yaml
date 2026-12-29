@@ -11,7 +11,15 @@
   {{- end }}
 {{- end }}
 {{- $archChecks := and .Values.test (hasPrefix "checks-" .Release.Name) (hasSuffix "-archlinux" .Values.putgd) }}
-{{- $archRepo := and $archChecks (eq .Values.settings.profile "omarchy-hyprland-wayland") (hasSuffix "-nightly-archlinux" .Values.putgd) }}
+{{- $ciArtifacts := .Values.settings.ciArtifacts }}
+{{- $ciArch := and $ciArtifacts (eq (get ($ciArtifacts | default dict) "package") "archlinux") }}
+{{- if and $ciArtifacts (or (not .Values.private) (not .Values.test) .Values.putgd .Values.catalog .Values.settings.publishedNightly) }}
+{{- fail "CI artifacts require a private desktop with no registry package or catalog" }}
+{{- end }}
+{{- if and $ciArch (ne .Values.settings.profile "omarchy-hyprland-wayland") }}
+{{- fail "CI Arch artifacts require the Omarchy desktop" }}
+{{- end }}
+{{- $archRepo := and (eq .Values.settings.profile "omarchy-hyprland-wayland") (or $ciArch (and $archChecks (hasSuffix "-nightly-archlinux" .Values.putgd))) }}
 {{- if .Values.test }}
 apiVersion: v1
 kind: ConfigMap
@@ -34,6 +42,12 @@ data:
   {{- end }}
   {{- if .Values.settings.gpu }}
   gpu.py: {{ .Files.Get "gpu.py" | toJson }}
+  {{- end }}
+  {{- if $ciArtifacts }}
+  ci-artifact.py: {{ .Files.Get "ci-artifact.py" | required "Missing ci-artifact.py" | toJson }}
+  {{- end }}
+  {{- if $ciArch }}
+  arch-runtime.py: {{ .Files.Get "arch-runtime.py" | required "Missing arch-runtime.py" | toJson }}
   {{- end }}
   {{- if $archRepo }}
   arch-repo.sh: {{ .Files.Get "arch-repo.sh" | toJson }}
@@ -146,6 +160,14 @@ spec:
               until [ -f /private/ready ]; do sleep 1; done
               mv /private/putgd /putgd
               mv /private/catalog /catalog
+              {{- if $ciArtifacts }}
+              mkdir -p /etc/systemd/system/lab-test.service.d
+              cat >/etc/systemd/system/lab-test.service.d/ci-artifact.conf <<'EOF'
+              [Service]
+              TimeoutStartSec=360
+              ExecStartPre=/bin/sh -ec 'until [ -f /private/admitted ]; do sleep 1; done'
+              EOF
+              {{- end }}
               exec /usr/local/sbin/lab-init
           {{- end }}
           ports: [{ name: vnc, containerPort: 5900 }]
@@ -168,11 +190,11 @@ spec:
             - { name: marks, mountPath: /etc/putgd/version-count-off, subPath: version-count-off }
             {{- if $archChecks }}
             - { name: staged-arch, mountPath: /putgd, readOnly: true }
-            {{- if $archRepo }}
-            - { name: test, mountPath: /etc/pacman.d/hooks/putgd-repo.hook, subPath: putgd-repo.hook, readOnly: true }
-            {{- end }}
             {{- else if .Values.putgd }}
             - { name: putgd, mountPath: /putgd }
+            {{- end }}
+            {{- if $archRepo }}
+            - { name: test, mountPath: /etc/pacman.d/hooks/putgd-repo.hook, subPath: putgd-repo.hook, readOnly: true }
             {{- end }}
             {{- if .Values.catalog }}
             - { name: catalog, mountPath: /catalog }

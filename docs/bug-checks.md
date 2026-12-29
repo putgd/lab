@@ -138,7 +138,41 @@ For multiple desktops, repeat the desktop flag in **one invocation**. Ubuntu and
   "$RECIPE" --desktop kubuntu --desktop ubuntu
 ```
 
-Private source checks require a native package the lab builds. For an AppImage, Omarchy (Arch Linux) or NixOS desktop, follow the [published build instructions](../tests/README.md#desktop-checks-on-a-published-build). Record the actual package tested. Never present a published package as your unpublished branch.
+Private source checks require a native package the lab builds. For a pushed
+branch that needs an Arch package or an AppImage, use the GitHub workflow below.
+For NixOS and KDE neon, follow the [published build instructions](../tests/README.md#desktop-checks-on-a-published-build).
+Record the actual package tested.
+
+## Use packages built by GitHub
+
+For a pushed branch, run **CI** with `package_only` set to the package you need.
+For example, select `archlinux` for Omarchy or `ubuntu24.04` for Mint. The
+workflow uploads a package and matching UI catalog as Actions artifacts. Wait
+for it to succeed, then use the run number and its full app commit SHA.
+
+```sh
+cd "$HARNESS"
+"$LAB/lab" checks --ci-run "$RUN" --commit "$SHA" \
+  selectors.region_capture,selectors.selector_is_a_layer --desktop omarchy
+"$LAB/lab" checks --ci-run "$RUN" --commit "$SHA" \
+  settings_folders.config_file --desktop mint
+```
+
+Use a run that built the package for the requested desktop. Use the Arch-capable
+harness revision for private Omarchy checks. The controller verifies the run and
+commit and obtains short-lived download links with your existing GitHub login.
+The fresh desktop downloads and checks the artifacts in the cluster. The login
+stays on the controller. The package and catalog stay out of the lab registry.
+
+On Omarchy, pacman uses the same repositories and transaction as a published
+check. The lab checks library and symbol resolution before running a recipe. The
+private receipt records the CI builder digest and the Qt, layer-shell-qt and
+GStreamer versions on both sides. An install or linker problem means the check
+could not run.
+
+The same `--ci-run RUN --commit SHA --desktop NAME` options work with `lab test`
+and `lab trusted-session RECIPE`. A CI session checks one finished build.
+For unpushed edits, use the [worktree build](#build-and-run-the-branch).
 
 ## Compare nightly and a branch
 

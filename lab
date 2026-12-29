@@ -518,14 +518,27 @@ def build(source, package, *, private=None, cancelled=None, baseline=None, sessi
     return tag
 
 
-def test(desktop, putgd, script, node, title, *, settings=None):
+def test(desktop, putgd, script, node, title, *, settings=None, ci=None):
     """Runs one script on a fresh desktop. True if it passed."""
     what = f'{script.stem} on {desktop}'
     name = f'test-{RUN}-{secrets.token_hex(2)}'
     log = LOGS / f'test-{desktop}-{script.stem}.log'
-    start(name, 'desktop', {'image': CONFIG['desktops'][desktop]['image'], 'putgd': putgd, 'test': script.read_text(),
-                            'node': node, 'title': f'{what}, {title}', 'settings': settings or {}})
-    pod(name, what)
+    config = CONFIG['desktops'][desktop]
+    values = {'image': config['image'], 'putgd': putgd, 'test': script.read_text(),
+              'node': node, 'title': f'{what}, {title}', 'settings': settings or {}}
+    if ci is not None:
+        values.update(private=True)
+        values['settings'].update(profile=config.get('checks'), ciArtifacts=ci.settings())
+    start(name, 'desktop', values)
+    where = pod(name, what)
+    if ci is not None:
+        try:
+            ci.send(sys.modules[__name__], where)
+            admit_ci(ci, where, LOGS / f'{name}.ci.json')
+        except (Failed, ValueError, OSError, subprocess.SubprocessError) as error:
+            refresh_log(name, log)
+            remove(name)
+            raise Failed(f'{what} could not run. {error} See {log}.') from error
     say(what, 'desktop started')
     passed = follow(name, log, lambda line: False)
     refresh_log(name, log)
@@ -1204,11 +1217,66 @@ def send_compressed_build(where, data, size, directory):
         return length
 
 
+def admit_ci(ci, where, path):
+    """Wait for normal installation, confirm the installed build and release the test service."""
+    execute = [*KUBECTL, 'exec', where, '--']
+    receipt = ci.settings()
+    try:
+        run(*execute, 'timeout', '120', 'sh', '-ec',
+            'until [ "$(cat /proc/1/comm)" = systemd ]; do sleep 1; done', timeout=125)
+        if ci.package == 'archlinux':
+            receipt['archRuntime'] = json.loads(run(*execute, 'python3', '-I', '/lab-test/arch-runtime.py', timeout=160))
+        expected = json.loads(run(*execute, 'cat', '/putgd/build-info.json', timeout=10))
+        cli = ['/usr/bin/putgd-cli']
+        if ci.package == 'appimage':
+            cli = ['/home/lab/.local/bin/putgd.AppImage', '--cli']
+        elif json.loads(run(*execute, 'cat', '/usr/share/putgd/build-info.json', timeout=10)) != expected:
+            raise Failed('The installed package manifest differs from the CI artifact.')
+        installed = json.loads(run(*execute, 'runuser', '-u', 'lab', '--', *cli, '--version-json', timeout=20))
+        if (installed != expected or installed.get('gitCommit') != ci.commit
+                or installed.get('gitTree') != ci.tree or installed.get('dirty') is not False):
+            raise Failed('The installed command reports a different build from the CI artifact.')
+        receipt['installed'] = installed
+        run(*execute, 'timeout', '120', 'sh', '-ec',
+            'until [ -s /run/user/1000/lab-ready ] && ss -Hltn | grep -q :5900; do sleep 1; done', timeout=125)
+        run(*execute, 'touch', '/private/admitted', timeout=10)
+    except subprocess.TimeoutExpired as error:
+        raise Failed('The CI desktop admission timed out.') from error
+    except (ValueError, AttributeError) as error:
+        raise Failed('The CI desktop returned invalid build or runtime metadata.') from error
+    finally:
+        path.write_text(json.dumps(receipt, indent=2) + '\n')
+    elapsed = (datetime.datetime.now(datetime.timezone.utc) - ci.started_at).total_seconds()
+    say(ci.package, f'desktop ready {elapsed:.1f} s after the GitHub run was started')
+
+
+def supports_ci_artifacts(config):
+    from ci_artifacts import FORMATS
+    # The private chart starts lab-init directly. NixOS and Neon have their own entrypoints.
+    return config['package'] in FORMATS and config['image'].split(':', 1)[0] != 'neon'
+
+
+def github_artifacts(desktop, args):
+    from ci_artifacts import Artifacts
+    config = CONFIG['desktops'][desktop]
+    if not supports_ci_artifacts(config):
+        raise Failed('The selected desktop does not support private CI artifacts.')
+    package = config['package']
+    requested = getattr(args, 'package', None)
+    if requested is not None and requested not in (package, 'appimage'):
+        raise Failed('The CI package must match the desktop’s package or be an AppImage.')
+    return Artifacts(args.ci_run, args.commit, requested or package)
+
+
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
            identity=None, session=None, trial=None, delivery=None, comparison=None, compress=False, inventory=None,
-           logs=None):
+           logs=None, ci=None):
     """Run the independent harness on a published release or a private package and catalog."""
-    private = archive is not None or comparison is not None
+    private = archive is not None or comparison is not None or ci is not None
+    if ci is not None and (any(v is not None for v in (archive, comparison, version, trial, delivery, inventory))
+                           or red or ci.identity != identity or ci.package != package
+                           or package not in (CONFIG['desktops'][desktop]['package'], 'appimage')):
+        raise Failed('Expected one CI package for the selected desktop.')
     if inventory is not None:
         import baseline
         import inventory_proof
@@ -1261,6 +1329,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                           title=f'{recipes} on {desktop}, {version}')
     else:
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
+        if ci is not None:
+            settings['ciArtifacts'] = ci.settings()
         if inventory is not None:
             settings['inventory'] = inventory_proof.admission(sys.modules[__name__], source, settings, inventory)
         if comparison is not None:
@@ -1292,6 +1362,21 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
                 run(*KUBECTL, 'exec', '-i', where, '--', 'sh', '-ec',
                     'mkdir /private && tar -xf - -C /private && touch /private/ready', stdin=data)
         say(desktop, f'Sent and unpacked the {size}-byte private build in {time.monotonic() - started:.1f} s')
+    if ci is not None:
+        try:
+            ci.send(sys.modules[__name__], where)
+            admit_ci(ci, where, folder / 'ci-package.json')
+        except (Failed, ValueError, OSError, subprocess.SubprocessError) as error:
+            refresh_log(name, folder / 'log.txt')
+            if session is None:
+                remove(name)
+            else:
+                session.remove(name)
+            problem = folder / 'ci-admission.txt'
+            problem.write_text(str(error) + '\n')
+            say(desktop, f'could not run the CI package. See {problem}.')
+            return [dict(recipe=r, result='couldnt-run', seconds=0, reason=str(error), folder=str(folder))
+                    for r in recipes.split(',')]
     as_lab = [*KUBECTL, 'exec', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c']
     commit, bundle = source.commit, source.bundle
     run(*KUBECTL, 'exec', '-i', where, '--', 'runuser', '-u', 'lab', '--', 'sh', '-c',
@@ -1665,10 +1750,13 @@ def main():
     trial.add_argument('inputs', type=pathlib.Path, help='absolute path to the offline releases and ui-catalog.zip')
     session = commands.add_parser('trusted-session', allow_abbrev=False,
                                   help='trust a local branch and its build steps for two private checks with Pod-local ccache')
-    session.add_argument('--source', type=pathlib.Path, required=True)
+    session.add_argument('--source', type=pathlib.Path)
+    session.add_argument('--ci-run', type=int, help='finished package-only CI run')
+    session.add_argument('--commit', help='full app commit SHA for --ci-run')
+
     session.add_argument('--desktop', required=True, choices=[
         d for d, c in CONFIG['desktops'].items()
-        if c.get('checks') and CONFIG['packages'].get(c['package'], {}).get('format') in ('DEB', 'RPM')])
+        if c.get('checks') and supports_ci_artifacts(c)])
     session.add_argument('recipe', help='one exact local recipe ID')
     verification = commands.add_parser('verify', help='run tests from the app checkout inside a private build pod')
     verification.add_argument('suite', choices=['unit', 'stress', 'sanitizers', 'contracts'])
@@ -1679,6 +1767,8 @@ def main():
     testing.add_argument('script', nargs='*', type=pathlib.Path, default=[LAB / 'tests/smoke.py'])
     testing.add_argument('--desktop', action='append', choices=CONFIG['desktops'], help='default: every desktop')
     testing.add_argument('--putgd', metavar='TAG', help='test this package from the lab registry and build nothing')
+    testing.add_argument('--ci-run', type=int, help='finished package-only CI run')
+    testing.add_argument('--commit', help='full app commit SHA for --ci-run')
     testing.add_argument('--node', default='', help='the machine for the desktops, for example lab71')
     fresh_install = commands.add_parser('fresh-install', help='verify a published package on a clean Ubuntu 26.04 desktop')
     fresh_install.add_argument('version', help='published nightly version, such as 26.1227.11876-nightly')
@@ -1689,6 +1779,7 @@ def main():
     building.add_argument('package', nargs='*', help=f"default: all of {', '.join(CONFIG['packages'])}")
     checking = commands.add_parser('checks', help="run desktop checks on a published version or private source")
     checking.add_argument('--red', action='store_true', help='exercise deliberate failures in private trials')
+    checking.add_argument('--ci-run', type=int, help='finished package-only CI run')
     checking.add_argument('--source', type=pathlib.Path, help='put.gd checkout for private checks (default: current files)')
     revision = checking.add_mutually_exclusive_group()
     revision.add_argument('--commit', help='full local commit SHA in --source, ignoring working changes')
@@ -1714,17 +1805,32 @@ def main():
         if arguments.suite not in ('unit', 'sanitizers') or not all(
                 re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_-]{0,119}', field) for field in (arguments.target, arguments.test)):
             parser.error('supply both a CMake target and an exact CTest name for unit or sanitizers')
+    if arguments.command in ('checks', 'test', 'trusted-session'):
+        ci_run = arguments.ci_run is not None
+        if ci_run and (arguments.ci_run <= 0 or not re.fullmatch(r'[0-9a-f]{40}', arguments.commit or '')):
+            parser.error('--ci-run needs a positive run number and the full --commit SHA')
+        if arguments.command != 'checks' and arguments.commit is not None and not ci_run:
+            parser.error('--commit requires --ci-run')
+    if arguments.command == 'trusted-session':
+        if bool(arguments.source) == ci_run:
+            parser.error('trusted-session needs either --source or --ci-run')
+        if arguments.source and CONFIG['desktops'][arguments.desktop]['package'] not in CONFIG['packages']:
+            parser.error('this desktop needs --ci-run')
+    if arguments.command == 'test' and ci_run and (arguments.putgd or len(arguments.desktop or []) != 1):
+        parser.error('test --ci-run requires one --desktop and cannot use --putgd')
     if arguments.command == 'checks':
         if arguments.red and arguments.gpu is not None:
             parser.error('--red and --gpu cannot be used together')
         if arguments.gpu is not None:
             gpu_nodes(arguments.gpu, arguments.node)
-        if arguments.source and arguments.red:
+        if sum((bool(arguments.source), bool(arguments.version), ci_run)) != 1:
+            parser.error('checks needs VERSION, --source PATH or --ci-run RUN')
+        if (arguments.source or ci_run) and arguments.red:
             parser.error('--red requires a published version')
-        if bool(arguments.source) == bool(arguments.version):
-            parser.error('checks needs either VERSION or --source PATH')
-        if not arguments.source and (arguments.commit is not None or arguments.pr is not None):
-            parser.error('--commit and --pr require --source PATH')
+        if not arguments.source and not ci_run and (arguments.commit is not None or arguments.pr is not None):
+            parser.error('--commit and --pr require private inputs')
+        if ci_run and (len(arguments.desktop or []) != 1 or arguments.pr is not None):
+            parser.error('checks --ci-run requires one --desktop and cannot use --pr')
     for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(stop, stop_session if arguments.command in ('trusted-session', 'appimage-trial') else stopped)
     LOGS.mkdir(parents=True, mode=0o700)
@@ -1737,7 +1843,21 @@ def main():
     with tempfile.TemporaryDirectory(prefix='putgd-lab-') as temporary, \
             concurrent.futures.ThreadPoolExecutor(32) as pool:
         if arguments.command == 'trusted-session':
-            return trusted_session(arguments, pathlib.Path(temporary))
+            if arguments.ci_run is None:
+                return trusted_session(arguments, pathlib.Path(temporary))
+            harness = Harness()
+            ci = github_artifacts(arguments.desktop, arguments)
+            profile = CONFIG['desktops'][arguments.desktop]['checks']
+            recipe = private_recipes(harness, profile, arguments.recipe, ci.identity)
+            session = SessionJobs()
+            try:
+                rows = checks(harness, arguments.desktop, None, recipe, ci.package, '', 15,
+                              identity=ci.identity, session=session, ci=ci)
+                return 0 if len(rows) == 1 and rows[0]['result'] == 'passed' else 1
+            finally:
+                with defer_session_stop():
+                    if session.pending:
+                        session.remove()
         if arguments.command == 'appimage-trial':
             import appimage_trial as pair
             harness = Harness()
@@ -1763,7 +1883,13 @@ def main():
             return 0
         if arguments.command == 'checks':
             source = Harness()
-            if arguments.source:
+            if arguments.ci_run is not None:
+                desktop, = arguments.desktop
+                ci = github_artifacts(desktop, arguments)
+                recipes = private_recipes(source, CONFIG['desktops'][desktop]['checks'], arguments.recipes, ci.identity)
+                every = [checks(source, desktop, None, recipes, ci.package, arguments.node, arguments.minutes,
+                                gpu=arguments.gpu, identity=ci.identity, ci=ci)]
+            elif arguments.source:
                 every = private_checks(source, arguments, pathlib.Path(temporary), pool)
             else:
                 desktops = arguments.desktop or [d for d, c in CONFIG['desktops'].items() if 'checks' in c]
@@ -1773,6 +1899,12 @@ def main():
             every = [result for results in every for result in results]
             say('result', f'{sum(r["result"] == "passed" for r in every)} of {len(every)} passed')
             return 0 if every and all(r['result'] == 'passed' for r in every) else 1
+        if arguments.command == 'test' and arguments.ci_run is not None:
+            desktop, = arguments.desktop
+            ci = github_artifacts(desktop, arguments)
+            passed = [test(desktop, '', script, arguments.node, f'CI run {ci.run}', ci=ci)
+                      for script in arguments.script]
+            return 0 if all(passed) else 1
         desktops = arguments.desktop or [
             d for d, cfg in CONFIG['desktops'].items() if arguments.putgd or cfg['package'] in CONFIG['packages']
         ]
