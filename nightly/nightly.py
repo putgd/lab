@@ -96,6 +96,7 @@ def main():
     if os.environ.get('NIGHTLY_PUBLISH') == 'yes':
         if len(sys.argv) != 1 or str(root) != '/results/cluster' or os.environ.get('NIGHTLY_LIVE') != 'yes':
             raise ValueError('Only scheduled live results can be published')
+        daily_cut.remind_harness_pin((LAB / 'nightly/harness.rev').read_text().strip())
         evidence.scheduled(root, version, lab.CONFIG['nightly'], putgd.LOCAL, putgd.LABELS,
                            lambda selected, folder: run(selected, folder, release), expected=release.sha if release else None)
         return
