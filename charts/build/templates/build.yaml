@@ -164,9 +164,12 @@ spec:
             # A cold private build compiles the package and renderer before its deadline.
             # Contract checks are serial. Reserve enough memory for the
             # desktop guard tests to set their subprocess OOM priority.
-            requests: { cpu: {{ ternary "1" (ternary "6" "250m" .Values.private) (eq .Values.verify "contracts") | quote }}, memory: {{ ternary "10Gi" "8Gi" $session }} }
+            {{- $focusedUnit := and .Values.private (eq .Values.verify "unit") (ne .Values.target "") (ne .Values.testName "") }}
+            {{- $privateCPU := ternary "2" "6" $focusedUnit }}
+            {{- $buildMemory := ternary "6Gi" "8Gi" $focusedUnit }}
+            requests: { cpu: {{ ternary "1" (ternary $privateCPU "250m" .Values.private) (eq .Values.verify "contracts") | quote }}, memory: {{ ternary "10Gi" $buildMemory $session }} }
             limits:
-              memory: {{ ternary "10Gi" "20Gi" (ne $restore "") }}
+              memory: {{ ternary "8Gi" (ternary "10Gi" "20Gi" (ne $restore "")) $focusedUnit }}
               {{- if .Values.private }}
               cpu: {{ ternary "6" "10" (or (ne $restore "") (eq .Values.verify "stress")) | quote }}
               {{- end }}
