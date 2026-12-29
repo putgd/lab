@@ -67,11 +67,14 @@ When updating the signer, review the pinned revision in both the image and works
 1. Have a trusted cluster operator check the size and file names on a read-only mount of `repository-state`.
    Stop if the claim contains suspected credential files. Keep signing keys and session material outside the copy.
 2. Suspend the publisher schedule, coordinate any manual polls and wait for publisher and handoff pods to finish.
-   Pack the claim with tar and zstd on separate temporary storage, preserving links, modes and ownership.
-   Resume the schedule promptly and confirm the next scheduled poll completes.
-3. Stream the archive into a new prefix in the existing private S3 backup bucket using a short-lived workstation
-   session. Keep that session off cluster nodes. Verify the object is private and compare the SHA-256 of a streamed
-   read-back with the archive's recorded SHA-256. Keep the object and its digest for recovery.
+   Use plain tar or fast zstd on separate temporary storage, preserving links, modes and ownership.
+   Resume the schedule after packing and confirm the next scheduled poll completes.
+3. From a short-lived workstation session, initiate one multipart upload under a new prefix in the existing
+   private S3 backup bucket. Keep the AWS login on the workstation. Send expiring part URLs to the lab
+   uploader through standard input. Keep the URLs out of arguments and logs.
+4. Record each part's SHA-256 and size on the lab machine. Complete the upload after the part checksums and
+   total bytes recorded by S3 match. Verify the completed object is private and keep its checksum for recovery.
+   The checks use the uploaded parts and object metadata. The lab machine sends the archive directly to S3.
 
 ## Restore or roll back
 
