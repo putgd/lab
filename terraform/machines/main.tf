@@ -33,8 +33,9 @@ terraform {
 }
 
 locals {
-  server_ip = one([for m in var.machines : m.ip if m.role == "server"])
-  k3s_url   = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s.version)}/k3s"
+  machine_ips = { for name, machine in var.machines : name => machine.ip != null ? machine.ip : lookup(var.reserved_ips, name, null) }
+  server_ip   = one([for name, machine in var.machines : local.machine_ips[name] if machine.role == "server"])
+  k3s_url     = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s.version)}/k3s"
 
   # The stick finds a machine by its network card: aa:bb:cc:dd:ee:ff is the file aa-bb-cc-dd-ee-ff.
   card = { for name, mac in var.macs : name => replace(lower(mac), ":", "-") }
@@ -44,14 +45,14 @@ locals {
       server = yamlencode({
         token       = random_password.token["server"].result
         agent-token = random_password.token["agent"].result
-        node-ip     = m.ip
+        node-ip     = local.machine_ips[name]
         node-taint  = ["node-role.kubernetes.io/control-plane:NoSchedule"]
         disable     = ["traefik", "servicelb"]
       })
       agent = yamlencode({
         server  = "https://${local.server_ip}:6443"
         token   = random_password.token["agent"].result
-        node-ip = m.ip
+        node-ip = local.machine_ips[name]
       })
     }[m.role]
   }
@@ -107,6 +108,6 @@ resource "local_file" "known_hosts" {
   filename        = "${path.root}/../../build/known_hosts"
   file_permission = "0644"
   content = join("", [
-    for name, m in var.machines : "${name},${m.ip} ${tls_private_key.host[name].public_key_openssh}"
+    for name, ip in local.machine_ips : "${name},${ip} ${tls_private_key.host[name].public_key_openssh}"
   ])
 }

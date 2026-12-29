@@ -23,6 +23,16 @@ machines = {
     disk       = "/dev/disk/by-path/pci-0000:00:17.0-ata-1"
     update_day = "Thu"
   }
+  lab69 = {
+    role       = "agent"
+    disk       = "/dev/disk/by-path/pci-0000:00:17.0-ata-1"
+    update_day = "Tue"
+  }
+  lab70 = {
+    role       = "agent"
+    disk       = "/dev/disk/by-path/pci-0000:00:17.0-ata-1"
+    update_day = "Wed"
+  }
 }
 
 # Cleared for erasing right now. Empty between installs; a stick made then erases nothing.

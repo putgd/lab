@@ -34,9 +34,8 @@ Fedora CoreOS is built for this case:
 - It already contains the Intel and AMD GPU drivers and firmware. Checked in the stable image `45.20261201.3.2`,
   kernel 7.3.6. On both machines the network card and the Intel GPU were found without any extra setup.
 
-The cost: **changing a machine's config means reinstalling that machine.** That is acceptable because nothing on a
-machine is worth keeping. Routine work never needs it, since jobs, GPU access and k3s upgrades all go through
-Kubernetes.
+Changing a machine's install config means reinstalling it. Preserve the work and state from each old builder
+before its first CoreOS install. Routine cluster jobs, GPU access and k3s upgrades go through Kubernetes.
 
 ### The alternative worth knowing about: Talos
 
@@ -130,8 +129,9 @@ This repository is public, so these never go in it:
   bucket with Terraform's built-in locking.
 - **The USB image and the stick.** They contain the same secrets. The image is built in an ignored folder. Erase the
   stick when both machines are up.
-- **Network card addresses.** Not secret, but nobody else needs them. They are in `macs.auto.tfvars` on the
-  workstation. `ip link` on a machine shows its address if the file is lost.
+- **Network addresses.** Put each card address in the `macs` map in the untracked `macs.auto.tfvars` on the
+  workstation. For entries without an inline IP, add the router reservation to `reserved_ips` in the same file.
+  `ip link` shows the card address if the file is lost.
 - **The cluster login (kubeconfig).** It was copied once from lab72 over SSH to `~/.kube/config` on the workstation, as
   the context `lab`.
 
@@ -188,13 +188,12 @@ that machine without asking.
 ## Before a machine is erased
 
 Patrick gives the go for each machine separately. He gave it for k72 and nixos66 on 2026-12-24, and both are done.
-For each of the other four, first check:
+Before each remaining install, first check:
 
-- **VM master images.** Two other copies of each, compared by checksum.
-- **Unsaved work.** The archive on d69 is `~/archives/from-builders-20261225`. nixos66's old system config is next to
-  it, in `nixos66-etc-nixos-20261225.tar`.
-- **Nightly checks.** Take the machine's rows out of the nightly when it goes, not before. k72 had the Kubuntu row and
-  the weekly stress run, nixos66 the NixOS rows.
+- **VM master images.** Patrick approved retiring the old VM disks on d69 and f44. Account for other data separately.
+- **Unsaved work.** Preserve the prior builder archives, unique evidence, local branches and uncommitted changes.
+- **Nightly checks.** The cluster publishes the desktop and provider results. Check the older host jobs and the
+  archive coverage before retiring either machine.
 - **Logins.** Saved Proton test sessions and test credential files are not copied. Tests that need a login have to be
   signed in again. The stress run's GitHub token was on k72 and still has to be revoked.
 - **Other agents.** Look right before erasing that nobody is working there.
@@ -262,7 +261,7 @@ because a new server has new certificates. That is the price of one server inste
     from inside the cluster. Both trials on 2026-12-25 with the corrected driver passed all 120 checks.
     The second run took 17 minutes without a retry. Kubernetes took over the public report at 12:30 UTC daily.
     The cutover run of 26.1225.11794-nightly passed all 120 checks after one retry on Aurora, both long
-    recording checks and all six live destinations. Only d69's desktop timer was disabled.
+    recording checks and all six live destinations.
 
   - **Test logins.** External Secrets can deliver selected fields from the test-login secret to
     `desktops`, `nightly` and `nightly-providers`. A separate Secrets Manager entry holds the three
@@ -283,15 +282,20 @@ because a new server has new certificates. That is the price of one server inste
   - **Its network link still runs at 100 Mbit.** Its card offers gigabit and the other end offers only 10 and 100, so
     check the cable first, then the switch or router port. It slows `lab66` as well: while `lab71` downloads from the
     registry, the switch makes `lab72` pause, and `lab66` drops from 116 to 13 MB/s.
-  - The results and scripts of its `~/work/map-suite` (map tests) are saved on f44 in
-    `~/archives/aurora-amd-map-suite-20261224.tar.zst`. No newer files were there before the erase. The rest of the
-    old system is gone, with the nightly's Aurora row and its saved Proton test session.
+  - The old Aurora builder's map results and scripts were archived on f44. Preserve that archive before retiring
+    f44.
   - **m74 is now lab74.** The registry moved to its 1 TB SSD. The service still answers on port 30500
     on every node. All 118 tags matched after the move. The old volume on lab72 was released.
-  - **d69 goes last.** The [package publisher](../jobs/signer/README.md) now runs on lab72.
-    The transfer verified all 1,148 files, the public feeds and repository metadata. The old signer
-    timer is disabled. Before retiring d69, verify a real publication, back up and restore current
-    state, and account for the other timers and historical archives.
+  - **f44 is listed as `lab70`, pending approval.** Its active network card is a USB gigabit adapter and it
+    currently boots in legacy BIOS mode. Verify the live installer sees that adapter before enabling the install.
+    The weekly old Proton keep-alive is still enabled on f44. Decide when to retire it alongside the old session.
+  - **d69 is listed as `lab69` and goes last, pending approval.** It boots in UEFI mode and uses its onboard
+    gigabit card. The [package publisher](../jobs/signer/README.md) runs on lab72 and the old signer timer is
+    disabled. The old nightly archive and raw backup timers are disabled, and both services last failed. Check
+    historical archive coverage, verify a real publication and restore current publisher state from backup
+    before retiring d69.
+  - Both remain old builders on the wall until they join the cluster. Add the two card addresses and router
+    reservations to the untracked machine inputs. Keep `stick` empty until Patrick clears a machine.
 - **Parity check, 2026-12-25:** the smoke test and the ten checks in `tests/parity.py` ran on all 19 desktops, on both
   machines. 75 of the 76 runs passed. Budgie on Ubuntu failed on `lab66`, because its window manager crashes when a
   second screen is added. The whole set takes about seven minutes per machine.
