@@ -187,16 +187,14 @@ that machine without asking.
 
 ## Before a machine is erased
 
-Patrick gives the go for each machine separately. He gave it for k72 and nixos66 on 2026-12-24, and both are done.
-Before each remaining install, first check:
+Patrick approved wiping f44 first and d69 second on 2026-12-29 after saving the agreed files. Ask for his
+final go for each install after checking that no session is still using the machine.
 
-- **VM master images.** Patrick approved retiring the old VM disks on d69 and f44. Account for other data separately.
-- **Unsaved work.** Preserve the prior builder archives, unique evidence, local branches and uncommitted changes.
-- **Nightly checks.** The cluster publishes the desktop and provider results. Check the older host jobs and the
-  archive coverage before retiring either machine.
-- **Logins.** Saved Proton test sessions and test credential files are not copied. Tests that need a login have to be
-  signed in again. The stress run's GitHub token was on k72 and still has to be revoked.
-- **Other agents.** Look right before erasing that nobody is working there.
+The private preservation set contains the selected scroll replay inputs, unpublished Git work and source changes,
+earlier builders' Git and keep archives, text results and recovery indexes, and the old Aurora map archive.
+Keep the copies and their SHA-256 manifests on separate workers. Patrick approved retiring the remaining data and
+old workloads, including the VM disks, old Proton keep-alive and package-sharing demo. The cluster uses its own
+provider sessions and publisher.
 
 ## Order of work
 
@@ -286,18 +284,21 @@ because a new server has new certificates. That is the price of one server inste
     f44.
   - **m74 is now lab74.** The registry moved to its 1 TB SSD. The service still answers on port 30500
     on every node. All 118 tags matched after the move. The old volume on lab72 was released.
-  - **f44 is listed as `lab70`, pending approval.** Its active network card is a USB gigabit adapter and it
-    currently boots in legacy BIOS mode. Verify the live installer sees that adapter before enabling the install.
-    The weekly old Proton keep-alive is still enabled on f44. Decide when to retire it alongside the old session.
-  - **d69 is listed as `lab69` and goes last, pending approval.** It boots in UEFI mode and uses its onboard
-    gigabit card. The [package publisher](../jobs/signer/README.md) runs on lab72 and the old signer timer is
-    disabled. The public [December 28 nightly receipt](https://pkg.put.gd/receipts/v26.1228.11926-nightly.json)
-    records a successful publication. Before retiring d69, restore current publisher state from a backup
-    to verify it. The old archive and raw backup timers are disabled and both services last failed, so check
-    historical archive coverage first. The old Imgur timer is absent. The cluster checks anonymous Imgur and
-    records failures in the nightly evidence.
-  - Both remain old builders on the wall until they join the cluster. Add the two card addresses and router
-    reservations to the untracked machine inputs. Keep `stick` empty until Patrick clears a machine.
+  - **Install f44 as `lab70` first.** The pinned CoreOS image has a legacy BIOS boot entry and the
+    `ax88179_178a` driver for the USB gigabit adapter. Keep the adapter connected and confirm its router
+    reservation. If the onboard card also appears, the installer still looks for the registered USB MAC. To use
+    the onboard card instead, update the reservation and the private machine inputs before rebuilding the stick.
+  - **Install d69 as `lab69` second.** It uses the onboard gigabit card and boots in UEFI mode. Lab72 owns the
+    [package publisher](../jobs/signer/README.md), its signing access and its repository volume. The public
+    [December 28 nightly receipt](https://pkg.put.gd/receipts/v26.1228.11926-nightly.json) records a successful
+    publication. The old signer, archive and raw backup timers are disabled. The cluster nightly has its own
+    evidence deploy access and runs the anonymous Imgur check.
+  - Add both MACs and router reservations to the untracked machine inputs. Keep the tracked `stick` set empty.
+    For each approved install, build the stick with only the selected worker, then have Patrick choose USB from
+    that machine's boot menu. Pull the stick when the installer restarts it.
+  - **Wall cutover.** After `lab70` is Ready, remove only the old f44 entry from the
+    [wall's builder list](../terraform/cluster/cluster.auto.tfvars). After `lab69` is Ready, remove only the old
+    d69 entry. Confirm the wall shows the new node and has stopped polling the old desktop after each change.
 - **Parity check, 2026-12-25:** the smoke test and the ten checks in `tests/parity.py` ran on all 19 desktops, on both
   machines. 75 of the 76 runs passed. Budgie on Ubuntu failed on `lab66`, because its window manager crashes when a
   second screen is added. The whole set takes about seven minutes per machine.
