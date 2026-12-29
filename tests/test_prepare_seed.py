@@ -2,9 +2,11 @@
 import contextlib
 import hashlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -183,6 +185,27 @@ class Installer(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(self.archive.read_bytes(), b'previous' if code else data)
                 self.assertFalse(self.tmp.exists())
+
+    def test_caps_archives_without_removing_recently_superseded_seeds(self):
+        archives = [self.cache / f'ubuntu26.04-{character * 64}.tar' for character in 'abc']
+        unrelated = self.cache / 'ubuntu26.04-other.tar'
+        now = time.time()
+        for offset, archive in enumerate(archives):
+            archive.write_bytes(b'prior')
+            os.utime(archive, (now - offset, now - offset))
+        unrelated.write_bytes(b'unrelated')
+        self.assertNotEqual(self.install().returncode, 0)
+        self.assertFalse(self.archive.exists())
+        self.assertTrue(all(archive.is_file() for archive in archives))
+        for offset, archive in enumerate(archives):
+            old = now - 7200 - offset
+            os.utime(archive, (old, old))
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.archive.exists())
+        self.assertTrue(all(archive.is_file() for archive in archives[:2]))
+        self.assertFalse(archives[2].exists())
+        self.assertTrue(unrelated.is_file())
 
     def test_refuses_staging_and_destination_symlinks(self):
         other = self.cache / 'other'

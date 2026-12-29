@@ -1,13 +1,22 @@
+{{- if not (kindIs "string" .Values.replicateSeed) }}
+{{- fail "replicateSeed must be a string" }}
+{{- end }}
 {{- with .Values.replicateSeed }}
 {{- $image := "^ghcr[.]io/putgd/putgd-ci:native-ubuntu26[.]04-[0-9]{4}w[0-9]{2}-[a-f0-9]{16}@sha256:[a-f0-9]{64}$" }}
 {{- if or (not (regexMatch "^[a-f0-9]{64}$" .)) (not (regexMatch $image $.Values.image)) }}
 {{- fail "seed replication requires a SHA-256 and a pinned Ubuntu 26.04 builder" }}
 {{- end }}
+{{- if or $.Values.prepareSeed $.Values.compilerSeed $.Values.compilerSession $.Values.private
+          $.Values.verify $.Values.tag $.Values.base $.Values.commit $.Values.commitCount
+          $.Values.sourceKind $.Values.package $.Values.format $.Values.target $.Values.testName }}
+{{- fail "seed replication cannot be combined with a build" }}
+{{- end }}
+{{- $owner := required "seed replication requires a session owner" $.Values.sessionOwner }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ $.Release.Name }}
-  annotations: { lab.put.gd/session: {{ $.Values.sessionOwner | quote }} }
+  annotations: { lab.put.gd/session: {{ $owner | quote }} }
 immutable: true
 data:
   install-seed.sh: {{ $.Files.Get "install-seed.sh" | toJson }}
@@ -16,7 +25,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $.Release.Name }}
-  annotations: { lab.put.gd/session: {{ $.Values.sessionOwner | quote }} }
+  annotations: { lab.put.gd/session: {{ $owner | quote }} }
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 1200

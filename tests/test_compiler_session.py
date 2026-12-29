@@ -476,6 +476,18 @@ ccache() {
                         dict(prepareSeed=True, compilerSeed='b' * 64)]:
             self.assertNotEqual(self.render(**invalid).returncode, 0)
 
+    def test_seed_replica_rejects_conflicting_build_values(self):
+        values = dict(image=IMAGE, replicateSeed='a' * 64, sessionOwner='test-owner')
+        for change in ({}, dict(replicateSeed=True), dict(prepareSeed=True), dict(compilerSession=True),
+                       dict(compilerSeed='b' * 64), dict(private=True), dict(sessionOwner='')):
+            with self.subTest(change=change):
+                rendered = subprocess.run(['helm', 'template', 'trial', lab.LAB / 'charts/build', '-f', '-'],
+                                          input=json.dumps(values | change), text=True, capture_output=True)
+                self.assertEqual(rendered.returncode == 0, not change, rendered.stderr)
+                if not change:
+                    self.assertIn('kubernetes.io/hostname: lab71', rendered.stdout)
+                    self.assertEqual(rendered.stdout.count('kind: Job'), 1)
+
     def test_cleanup_marker_is_on_both_objects_only_for_session_runs(self):
         for owner in ('trial-owner', ''):
             build = self.render(sessionOwner=owner)

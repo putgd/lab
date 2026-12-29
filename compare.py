@@ -823,7 +823,7 @@ def main():
     compiler = Compiler()
     previous = signal.signal(signal.SIGALRM, compiler.jobs.expire)
     try:
-        signal.alarm(4500)
+        signal.alarm(6300 if args.compiler_seed else 4500)
         result = compare(args, root, compiler, baselines=baselines)
         if not args.edit or result == 2:
             return result
