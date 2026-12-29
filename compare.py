@@ -246,7 +246,8 @@ class Compiler:
                                                     **({'compilerSeed': seed} if seed else {})))
         elif self.selection != selection or self.authorized != source.identity:
             raise lab.Failed('The authorized edit, branch, baseline or build image changed.')
-        self.pod = lab.session_container(self.name, stage, self.pod)
+        self.pod = lab.session_container(self.name, stage, self.pod,
+                                         **({'seeded': True} if seed and stage == 'seed' else {}))
         record['compiler']['podUid'] = self.pod[1]
         self.jobs.require_active()
         return source, stage, image
@@ -822,7 +823,7 @@ def main():
     compiler = Compiler()
     previous = signal.signal(signal.SIGALRM, compiler.jobs.expire)
     try:
-        signal.alarm(4500)
+        signal.alarm(6300 if args.compiler_seed else 4500)
         result = compare(args, root, compiler, baselines=baselines)
         if not args.edit or result == 2:
             return result

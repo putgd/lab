@@ -539,7 +539,7 @@ class Pictures(unittest.TestCase):
         compiler.jobs.start.assert_called_once()
         self.container.assert_called_with(compiler.name, 'build', ('pod', 'uid'))
         self.assertEqual(compiler.jobs.remove.call_args_list, [call(compiler.name), call()])
-        self.assertEqual(self.alarm.call_args_list, [call(4500), call(0)])
+        self.assertEqual(self.alarm.call_args_list, [call(6300), call(0)])
         process.kill.assert_not_called()
         self.sequential.assert_not_called()
 

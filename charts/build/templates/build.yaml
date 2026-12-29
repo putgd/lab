@@ -1,3 +1,4 @@
+{{- if not .Values.replicateSeed }}
 {{- $session := .Values.compilerSession }}
 {{- if not (kindIs "bool" $session) }}
 {{- fail "compilerSession must be a boolean" }}
@@ -54,15 +55,24 @@ metadata:
 spec:
   backoffLimit: 0
   {{- if $session }}
-  activeDeadlineSeconds: 4500
+  activeDeadlineSeconds: {{ ternary 6300 4500 (ne $restore "") }}
   {{- end }}
   ttlSecondsAfterFinished: 3600
   template:
     metadata:
       labels: { lab.put.gd/run: build }
     spec:
-      {{- if or .Values.prepareSeed $restore }}
+      {{- if .Values.prepareSeed }}
       nodeSelector: { kubernetes.io/hostname: lab66 }
+      {{- else if $restore }}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [lab66, lab71]
       {{- end }}
       topologySpreadConstraints: # two builds at once go to two machines
         - maxSkew: 1
@@ -156,9 +166,9 @@ spec:
             # desktop guard tests to set their subprocess OOM priority.
             requests: { cpu: {{ ternary "1" (ternary "6" "250m" .Values.private) (eq .Values.verify "contracts") | quote }}, memory: {{ ternary "10Gi" "8Gi" $session }} }
             limits:
-              memory: 20Gi
+              memory: {{ ternary "10Gi" "20Gi" (ne $restore "") }}
               {{- if .Values.private }}
-              cpu: {{ ternary "6" "10" (eq .Values.verify "stress") | quote }}
+              cpu: {{ ternary "6" "10" (or (ne $restore "") (eq .Values.verify "stress")) | quote }}
               {{- end }}
           volumeMounts:
             - { name: script, mountPath: /lab }
@@ -198,3 +208,4 @@ spec:
         - { name: crane, image: { reference: {{ .Values.crane }} } }
         - { name: login, secret: { secretName: package-push, items: [{ key: .dockerconfigjson, path: config.json }] } }
         {{- end }}
+{{- end }}
