@@ -1,6 +1,7 @@
 """Dispatch the existing Nightly workflow once. Desktops independently wait for its public packages."""
 from pathlib import Path
 from typing import NamedTuple
+import base64
 import gzip
 import http.client
 import json
@@ -76,6 +77,22 @@ def commit(ref, token):
     if data['ref'] != 'refs/' + ref or obj['type'] != 'commit' or not re.fullmatch('[0-9a-f]{40}', obj['sha']):
         raise ValueError('Invalid nightly reference')
     return obj['sha']
+
+
+def remind_harness_pin(reviewed):
+    """Compare with the app's nightly branch without running any code from it."""
+    try:
+        data = api('/contents/tools/maintenance/harness.py?ref=nightly', os.environ.get('GH_TOKEN'))
+        if data['encoding'] != 'base64':
+            raise ValueError('Unknown file encoding')
+        source = base64.b64decode(data['content'].replace('\n', ''), validate=True).decode('utf-8')
+        nightly_pin, = re.findall(r"^PIN = '([0-9a-f]{40})'$", source, re.MULTILINE)
+    except (TemporaryFailure, RuntimeError, OSError, KeyError, TypeError, AttributeError, ValueError):
+        print('Could not compare the reviewed harness pin with put.gd nightly', flush=True)
+        return
+    if reviewed != nightly_pin:
+        print(f'Harness pin differs from put.gd nightly (lab {reviewed}, app {nightly_pin}). '
+              'Review the difference before updating nightly/harness.rev.', flush=True)
 
 
 def require_green(sha, token):

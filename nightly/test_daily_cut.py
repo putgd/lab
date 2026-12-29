@@ -1,4 +1,5 @@
 """Offline admission and dispatch checks. All GitHub responses are synthetic."""
+import base64
 import io
 import os
 from pathlib import Path
@@ -17,6 +18,27 @@ TAG = 'v' + VERSION
 RELEASE = cut.Release(VERSION, SHA, '2026-12-26T12:00:00Z')
 HEAD = '/git/ref/heads/nightly'
 PUBLIC = '/releases/tags/' + TAG
+
+
+class HarnessPin(unittest.TestCase):
+    def test_only_a_valid_mismatch_prints_a_reminder(self):
+        reminder = (f'Harness pin differs from put.gd nightly (lab {SHA}, app {OTHER}). '
+                    'Review the difference before updating nightly/harness.rev.\n')
+        for pin, expected in ((SHA, ''), (OTHER, reminder)):
+            with self.subTest(pin=pin):
+                source = base64.encodebytes(f"PIN = '{pin}'\n".encode()).decode()
+                with patch.object(cut, 'api', return_value=dict(encoding='base64', content=source)) as api, \
+                        patch('sys.stdout', new_callable=io.StringIO) as output:
+                    cut.remind_harness_pin(SHA)
+                self.assertEqual(output.getvalue(), expected)
+                self.assertEqual(api.call_args.args[0], '/contents/tools/maintenance/harness.py?ref=nightly')
+
+    def test_invalid_response_and_fetch_failure_do_not_raise(self):
+        for response in (dict(encoding='base64', content='!'), cut.TemporaryFailure('unavailable')):
+            with self.subTest(response=response), patch.object(cut, 'api', side_effect=[response]), \
+                    patch('sys.stdout', new_callable=io.StringIO) as output:
+                cut.remind_harness_pin(SHA)
+                self.assertEqual(output.getvalue().strip(), 'Could not compare the reviewed harness pin with put.gd nightly')
 
 
 class Cut(unittest.TestCase):
