@@ -390,7 +390,7 @@ test('reads Zot GraphQL answers, deduplicates shared layers, joins cluster use, 
 
   const reg = new Registry({
     url: `http://127.0.0.1:${zot.address().port}`,
-    publicUrl: 'http://192.168.68.72:30500',
+    publicUrl: 'http://192.0.2.72:30500',
     cluster, history,
     labDesktops: { gnome: { image: 'gnome:new' } },
     cacheMs: 30000,
@@ -408,7 +408,7 @@ test('reads Zot GraphQL answers, deduplicates shared layers, joins cluster use, 
   assert.deepEqual(gnome1.tags[0].labJson, ['gnome']);
   assert.equal(gnome1.tags[0].whereNow[0].kind, 'always-on');
   assert.equal(gnome1.tags[1].unused, false); // history < 30 days
-  assert.equal(first.repos.find(r => r.name === 'dev/putgd').url, 'http://192.168.68.72:30500/image/dev%2Fputgd');
+  assert.equal(first.repos.find(r => r.name === 'dev/putgd').url, 'http://192.0.2.72:30500/image/dev%2Fputgd');
 
   // Second call within cache TTL reuses Zot answer without hitting Zot again, while reflecting 35-day history.
   coversDays = 35;
@@ -428,7 +428,7 @@ test('a down registry returns an error payload while the rest of the wall keeps 
   const cluster = { machines: () => [], hosts: () => [], overview: () => ({ ok: true, nodes: [], pods: [], events: [] }), status: () => ({ ok: true, state: 'good', problems: [] }), pods: [], registryVolume: null };
   const registry = new Registry({
     url: 'http://127.0.0.1:1',
-    publicUrl: 'http://192.168.68.72:30500',
+    publicUrl: 'http://192.0.2.72:30500',
     cluster,
     fetchImpl: async () => { throw Error('connect ECONNREFUSED'); },
   });

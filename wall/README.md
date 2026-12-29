@@ -1,7 +1,7 @@
 # The wall
 
-Live desktops, machine health and cluster state on one site: <http://192.168.68.72:30080> (any cluster machine's
-address works). It is plain HTTP for the lab's own network. Get the password with:
+Live desktops, machine health and cluster state on one site: port 30080 of any cluster machine. It is plain
+HTTP for the lab's own network. Get the password with:
 
 ```sh
 kubectl --context lab -n wall get secret wall -o jsonpath='{.data.password}' | base64 -d; echo

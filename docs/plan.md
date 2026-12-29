@@ -234,7 +234,7 @@ because a new server has new certificates. That is the price of one server inste
 ## Later parts
 
 - **Part 2, the cluster.** Running since 2026-12-24:
-  - **The wall**, on <http://192.168.68.72:30080>. It replaces the display wall and the health monitor that ran on the
+  - **The wall**, on port 30080 of every machine. It replaces the display wall and the health monitor that ran on the
     workstation, adds a cluster page, and shows every test pod that has a port named `vnc`. See
     [wall/README.md](../wall/README.md).
   - **An image registry**, on port 30500 of every machine. Anyone on the network can pull from it; pushing needs a

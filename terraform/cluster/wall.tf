@@ -1,4 +1,4 @@
-# The wall: live desktops, machine health and cluster state on http://192.168.68.72:30080.
+# The wall: live desktops, machine health and cluster state on port 30080 of every machine.
 # It only reads the cluster, and shows every running pod that has a container port named "vnc".
 
 resource "random_password" "wall" {
