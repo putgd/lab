@@ -142,7 +142,8 @@ if 'gpu' in settings:
 extra = []
 if private:
     tag = 'private-' + private['commit']
-    kind = next(ext for ext in ('deb', 'rpm') if list(pathlib.Path('/putgd').glob('*.' + ext)))
+    kind = next(kind for end, kind in (('.deb', 'deb'), ('.rpm', 'rpm'), ('.pkg.tar.zst', 'arch'), ('.AppImage', 'appimage'))
+                if any(pathlib.Path('/putgd').glob('*' + end)))
     extra = ['--private-source', json.dumps(private)]
     if 'inventory' in settings:
         extra += ['--private-inventory', settings['inventory']['sha256']]
