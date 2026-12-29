@@ -1250,13 +1250,18 @@ def admit_ci(ci, where, path):
     say(ci.package, f'desktop ready {elapsed:.1f} s after the GitHub run was started')
 
 
+def supports_ci_artifacts(config):
+    from ci_artifacts import FORMATS
+    # The private chart starts lab-init directly. NixOS and Neon have their own entrypoints.
+    return config['package'] in FORMATS and config['image'].split(':', 1)[0] != 'neon'
+
 
 def github_artifacts(desktop, args):
-    from ci_artifacts import Artifacts, FORMATS
+    from ci_artifacts import Artifacts
     config = CONFIG['desktops'][desktop]
-    package = config['package']
-    if package not in FORMATS:
+    if not supports_ci_artifacts(config):
         raise Failed('The selected desktop does not support private CI artifacts.')
+    package = config['package']
     requested = getattr(args, 'package', None)
     if requested is not None and requested not in (package, 'appimage'):
         raise Failed('The CI package must match the desktop’s package or be an AppImage.')
@@ -1751,7 +1756,7 @@ def main():
 
     session.add_argument('--desktop', required=True, choices=[
         d for d, c in CONFIG['desktops'].items()
-        if c.get('checks') and c['package'] != 'nix'])
+        if c.get('checks') and supports_ci_artifacts(c)])
     session.add_argument('recipe', help='one exact local recipe ID')
     verification = commands.add_parser('verify', help='run tests from the app checkout inside a private build pod')
     verification.add_argument('suite', choices=['unit', 'stress', 'sanitizers', 'contracts'])

@@ -140,7 +140,7 @@ For multiple desktops, repeat the desktop flag in **one invocation**. Ubuntu and
 
 Private source checks require a native package the lab builds. For a pushed
 branch that needs an Arch package or an AppImage, use the GitHub workflow below.
-For Nix, follow the [published build instructions](../tests/README.md#desktop-checks-on-a-published-build).
+For NixOS and KDE neon, follow the [published build instructions](../tests/README.md#desktop-checks-on-a-published-build).
 Record the actual package tested.
 
 ## Use packages built by GitHub

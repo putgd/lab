@@ -5,6 +5,7 @@ import io
 import importlib.util
 import json
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -12,7 +13,8 @@ from zipfile import ZipFile
 
 import ci_artifacts
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'charts/desktop/ci-artifact.py'
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'charts/desktop/ci-artifact.py'
 spec = importlib.util.spec_from_file_location('ci_artifact_guest', SCRIPT)
 guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
@@ -36,6 +38,19 @@ class RunAdmission(unittest.TestCase):
         return dict(id=5, head_sha=COMMIT, repository=repo, head_repository=repo, path='.github/workflows/ci.yml',
                     event='workflow_dispatch', status='completed', conclusion='success',
                     created_at='2026-12-29T00:00:00Z') | change
+
+    def test_private_ci_accepts_only_desktops_with_the_standard_entrypoint(self):
+        lab = runpy.run_path(str(ROOT / 'lab'))
+        config = lab['CONFIG']['desktops']
+        for desktop in ('neon', 'neon-unstable', 'nixos-plasma', 'nixos-hyprland'):
+            with self.subTest(desktop=desktop), patch.object(ci_artifacts, 'Artifacts') as artifacts:
+                self.assertFalse(lab['supports_ci_artifacts'](config[desktop]))
+                with self.assertRaisesRegex(lab['Failed'], 'does not support private CI artifacts'):
+                    lab['github_artifacts'](desktop, None)
+                artifacts.assert_not_called()
+        for desktop in ('omarchy', 'mint', 'aurora'):
+            with self.subTest(desktop=desktop):
+                self.assertTrue(lab['supports_ci_artifacts'](config[desktop]))
 
     def test_exact_finished_run_yields_immutable_archive_digests(self):
         replies = [self.run_metadata(), {'tree': {'sha': TREE}},
