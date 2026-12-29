@@ -8,6 +8,8 @@ stop() {
   exit 1
 }
 
+udevadm settle || stop "network devices did not finish starting"
+
 settings=
 for address in /sys/class/net/*/address; do
   card=$(tr : - < "$address")
@@ -15,7 +17,6 @@ for address in /sys/class/net/*/address; do
 done
 [ -n "$settings" ] || stop "this machine is not in the machine list"
 
-udevadm settle
 disk=$(sed -n 's/^dest-device: //p' "$settings")
 [ -b "$disk" ] || stop "this machine has no disk $disk"
 

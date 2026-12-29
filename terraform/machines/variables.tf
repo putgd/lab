@@ -1,5 +1,5 @@
 variable "machines" {
-  description = "Every machine in the lab. Adding one means a new entry here and its card in macs.auto.tfvars."
+  description = "Every machine in the lab. Supply its card and any omitted IP in macs.auto.tfvars."
 
   type = map(object({
     role       = string           # server or agent
@@ -17,6 +17,11 @@ variable "machines" {
     condition     = alltrue([for m in var.machines : contains(["server", "agent"], m.role)])
     error_message = "A role is server or agent."
   }
+
+  validation {
+    condition     = alltrue([for machine in var.machines : machine.ip == null || can(cidrnetmask("${machine.ip}/32"))])
+    error_message = "Each inline IP must be an IPv4 address."
+  }
 }
 
 variable "reserved_ips" {
@@ -33,6 +38,11 @@ variable "reserved_ips" {
     condition     = alltrue([for ip in var.reserved_ips : can(cidrnetmask("${ip}/32"))])
     error_message = "Each reserved IP must be an IPv4 address."
   }
+
+  validation {
+    condition     = length(distinct(concat([for machine in var.machines : machine.ip if machine.ip != null], values(var.reserved_ips)))) == length(var.machines)
+    error_message = "Every machine must have a distinct reserved IP."
+  }
 }
 
 variable "macs" {
@@ -47,6 +57,11 @@ variable "macs" {
   validation {
     condition     = toset(keys(var.macs)) == toset(keys(var.machines))
     error_message = "Every machine needs exactly one entry here, under the same name."
+  }
+
+  validation {
+    condition     = length(distinct([for mac in values(var.macs) : lower(mac)])) == length(var.macs)
+    error_message = "Every machine must have a distinct network card address."
   }
 }
 

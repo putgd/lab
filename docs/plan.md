@@ -154,8 +154,9 @@ One stick does both machines.
 `pick.sh` is the only custom logic in the install, about 30 lines with its comments. It uses a documented hook of the
 CoreOS installer (`--pre-install`).
 
-The stick erases only the machines named in `stick` in the [machine list](../terraform/machines/lab.auto.tfvars). Name
-a machine there when it is cleared, and take it out once it is installed.
+Keep the tracked `stick` set empty in the [machine list](../terraform/machines/lab.auto.tfvars). Once Patrick clears
+a worker, pass only its name at apply time, for example `-var='stick=["lab70"]'`. After the worker joins, apply with
+the default empty selection and clear the rendered installer files and USB stick.
 
 ### Making it
 
@@ -284,21 +285,23 @@ because a new server has new certificates. That is the price of one server inste
     f44.
   - **m74 is now lab74.** The registry moved to its 1 TB SSD. The service still answers on port 30500
     on every node. All 118 tags matched after the move. The old volume on lab72 was released.
-  - **Install f44 as `lab70` first.** The pinned CoreOS image has a legacy BIOS boot entry and the
-    `ax88179_178a` driver for the USB gigabit adapter. Keep the adapter connected and confirm its router
-    reservation. If the onboard card also appears, the installer still looks for the registered USB MAC. To use
+  - **Install f44 as `lab70` first.** The pinned CoreOS ISO has a legacy BIOS boot entry. Its live and
+    installed initramfs both contain the `ax88179_178a` USB Ethernet driver. Keep the adapter connected and
+    confirm its router reservation. If the onboard card also appears, the installer still looks for the registered USB MAC. To use
     the onboard card instead, update the reservation and the private machine inputs before rebuilding the stick.
   - **Install d69 as `lab69` second.** It uses the onboard gigabit card and boots in UEFI mode. Lab72 owns the
     [package publisher](../jobs/signer/README.md), its signing access and its repository volume. The public
     [December 28 nightly receipt](https://pkg.put.gd/receipts/v26.1228.11926-nightly.json) records a successful
     publication. The old signer, archive and raw backup timers are disabled. The cluster nightly has its own
-    evidence deploy access and runs the anonymous Imgur check.
+    evidence deploy access and runs the anonymous Imgur check. Before retiring d69's frozen rollback copy,
+    follow the [publisher backup and restore checks](../jobs/signer/README.md#restore-or-roll-back).
   - Add both MACs and router reservations to the untracked machine inputs. Keep the tracked `stick` set empty.
     For each approved install, build the stick with only the selected worker, then have Patrick choose USB from
     that machine's boot menu. Pull the stick when the installer restarts it.
   - **Wall cutover.** After `lab70` is Ready, remove only the old f44 entry from the
     [wall's builder list](../terraform/cluster/cluster.auto.tfvars). After `lab69` is Ready, remove only the old
-    d69 entry. Confirm the wall shows the new node and has stopped polling the old desktop after each change.
+    d69 entry. Apply the reviewed change with `terraform -chdir=terraform/cluster apply` and confirm the wall
+    shows the new node and has stopped polling the old desktop after each change.
 - **Parity check, 2026-12-25:** the smoke test and the ten checks in `tests/parity.py` ran on all 19 desktops, on both
   machines. 75 of the 76 runs passed. Budgie on Ubuntu failed on `lab66`, because its window manager crashes when a
   second screen is added. The whole set takes about seven minutes per machine.
