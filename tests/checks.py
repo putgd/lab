@@ -86,6 +86,22 @@ def output(*command):
     return subprocess.run(command, capture_output=True, text=True).stdout
 
 
+def relogin_gnome():
+    # A portal request during the relogin can arrive before systemd queues the new session.
+    # Wait there so the GNOME portal backend sees its graphical-session.target prerequisite.
+    drop_in = HOME / '.config/systemd/user/xdg-desktop-portal.service.d/lab-relogin.conf'
+    drop_in.parent.mkdir(parents=True, exist_ok=True)
+    drop_in.write_text('[Service]\nExecStartPre=/bin/sh -ec "until /usr/bin/systemctl --user --quiet '
+                       'is-active graphical-session.target; do /bin/sleep 0.1; done"\n')
+    subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
+    ready, before = pathlib.Path('/run/user/1000/lab-ready'), output('pgrep', '-x', 'gnome-shell')
+    ready.unlink()
+    subprocess.run(['gnome-session-quit', '--logout', '--no-prompt'], check=True)
+    wait('The next login', lambda: ready.exists() and ready.stat().st_size and output('pgrep', '-x', 'gnome-shell') != before
+         and 'ACTIVE' in output('gnome-extensions', 'info', WITNESS), 90)
+    subprocess.run(['systemctl', '--user', 'start', 'xdg-desktop-portal.service'], check=True, timeout=20)
+
+
 def add_gnome_witness():
     """The extension that tells the checks which windows there are. GNOME loads it at the next login."""
     folder = HOME / '.local/share/gnome-shell/extensions' / WITNESS
@@ -97,11 +113,7 @@ def add_gnome_witness():
 shell = Gio.Settings.new('org.gnome.shell')
 shell.set_strv('enabled-extensions', [*shell.get_strv('enabled-extensions'), '{WITNESS}'])
 Gio.Settings.sync()"""], check=True)
-    ready, before = pathlib.Path('/run/user/1000/lab-ready'), output('pgrep', '-x', 'gnome-shell')
-    ready.unlink()
-    subprocess.run(['gnome-session-quit', '--logout', '--no-prompt'], check=True)
-    wait('The next login', lambda: ready.exists() and ready.stat().st_size and output('pgrep', '-x', 'gnome-shell') != before
-         and 'ACTIVE' in output('gnome-extensions', 'info', WITNESS), 90)
+    relogin_gnome()
     subprocess.run([sys.executable, '-I', __file__, '--gnome-pointer'], cwd=REPO, check=True, timeout=30)
 
 
