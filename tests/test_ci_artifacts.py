@@ -1,12 +1,13 @@
 """Check the run admission and the in-container archive verifier."""
 
 import hashlib
+import io
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import ci_artifacts
@@ -46,7 +47,7 @@ class RunAdmission(unittest.TestCase):
         self.assertEqual(result.archives['package'], dict(id=42, bytes=123, sha256='1' * 64))
 
     def test_refuses_other_commit_repository_or_failed_run(self):
-        for mismatch in (dict(head_sha='c' * 40), dict(head_repository={'id': 99}),
+        for mismatch in (dict(head_sha='c' * 40), dict(head_repository={'id': 99}), dict(head_repository=None),
                          dict(repository={'id': 99}), dict(conclusion='failure'), dict(status='in_progress')):
             with self.subTest(mismatch=mismatch), patch.object(ci_artifacts, 'api', return_value=self.run_metadata(**mismatch)):
                 with self.assertRaisesRegex(ci_artifacts.Rejected, 'successful manual CI run'):
@@ -91,10 +92,35 @@ class PackageArchive(unittest.TestCase):
                 guest.package(archive, {entry.filename: entry for entry in archive.infolist()}, REQUEST, self.root / 'putgd')
 
     def test_archive_digest_mismatch_stops_delivery(self):
-        from io import BytesIO
-
         data = b'changed bytes'
-        with patch.object(guest.urllib.request, 'urlopen', return_value=BytesIO(data)):
+        response = io.BytesIO(data)
+        response.status = 200
+        with patch.object(guest.urllib.request, 'build_opener', return_value=Mock(open=Mock(return_value=response))):
             with self.assertRaisesRegex(ValueError, 'checksum or size mismatch'):
                 guest.download('https://productionresultssa32.blob.core.windows.net/test', self.root / 'artifact',
                                dict(bytes=len(data), sha256='0' * 64))
+
+    def test_downloads_are_https_only_and_never_follow_redirects(self):
+        self.assertIsNone(guest.NoRedirect().redirect_request(None, None, 302, '', {}, ''))
+        with patch.object(guest.urllib.request, 'build_opener') as opener:
+            for url in ('http://productionresultssa32.blob.core.windows.net/test',
+                        'https://productionresultssa32.blob.core.windows.net/test\n'):
+                with self.subTest(url=url), self.assertRaisesRegex(ValueError, 'Unexpected artifact download URL'):
+                    guest.download(url, self.root / 'artifact', {})
+            opener.assert_not_called()
+
+    def test_catalog_paths_are_relative_and_use_only_expected_directories(self):
+        for name in ('/picture.png', '../picture.png', 'widths/nested/picture.png'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Unexpected UI catalog path'):
+                guest.catalog_path(self.root, name)
+        self.assertEqual(guest.catalog_path(self.root, 'widths/middle.png'), self.root / 'widths/middle.png')
+
+    def test_extract_enforces_the_actual_number_of_bytes(self):
+        from types import SimpleNamespace
+
+        for data in (b'abc', b'abcde'):
+            with self.subTest(data=data):
+                archive = Mock(open=Mock(return_value=io.BytesIO(data)))
+                path = self.root / data.decode()
+                with self.assertRaisesRegex(ValueError, 'declared size|Incomplete'):
+                    guest.extract(archive, SimpleNamespace(file_size=4), path)

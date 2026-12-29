@@ -5,12 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
-import urllib.parse
 import urllib.request
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 PENDING = Path('/private')
 LIMIT = 1024**3
@@ -20,6 +18,7 @@ FORMATS = {'archlinux': ('PACMAN', '.pkg.tar.zst', 'x86_64'), 'appimage': ('AppI
            'ubuntu26.04': ('DEB', '.deb', 'amd64'), 'fedora44': ('RPM', '.rpm', 'x86_64'),
            'fedora45': ('RPM', '.rpm', 'x86_64')}
 CATALOG_SUBDIRS = {'large-text', 'widths', 'widths-large-text'}
+DOWNLOAD = re.compile(r'https://productionresultssa[0-9]+\.blob\.core\.windows\.net/[!-~]+')
 
 
 class ArtifactProblem(ValueError):
@@ -31,14 +30,19 @@ def require(condition, message):
         raise ArtifactProblem(message)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
 def download(url, archive, expected):
-    parsed = urllib.parse.urlsplit(url)
-    require(parsed.scheme == 'https' and re.fullmatch(r'productionresultssa[0-9]+\.blob\.core\.windows\.net', parsed.netloc),
-            'Unexpected artifact download host.')
+    require(DOWNLOAD.fullmatch(url), 'Unexpected artifact download URL.')
     digest = hashlib.sha256()
     remaining = expected['bytes']
     require(0 < remaining <= LIMIT, 'Artifact size exceeds the transfer limit.')
-    with urllib.request.urlopen(url, timeout=30) as response, archive.open('xb') as stream:
+    opener = urllib.request.build_opener(NoRedirect())
+    with opener.open(url, timeout=30) as response, archive.open('xb') as stream:
+        require(response.status == 200, 'Unexpected artifact download response.')
         while chunk := response.read(min(1024**2, remaining + 1)):
             remaining -= len(chunk)
             require(remaining >= 0, 'Artifact exceeds the expected size.')
@@ -49,7 +53,24 @@ def download(url, archive, expected):
 
 def manifest(archive, name, files):
     require(name in files and 0 < files[name].file_size <= SMALL, 'Missing or oversized build metadata.')
-    return json.loads(archive.read(files[name]))
+    entry = files[name]
+    with archive.open(entry) as stream:
+        data = stream.read(SMALL + 1)
+    require(len(data) == entry.file_size, 'Unexpected build metadata size.')
+    return json.loads(data)
+
+
+def extract(archive, entry, path, digest=None):
+    remaining = entry.file_size
+    require(0 <= remaining <= LIMIT, 'Artifact member exceeds the expanded size limit.')
+    with archive.open(entry) as source, path.open('xb') as dest:
+        while chunk := source.read(min(1024**2, remaining + 1)):
+            remaining -= len(chunk)
+            require(remaining >= 0, 'Artifact member exceeds its declared size.')
+            if digest is not None:
+                digest.update(chunk)
+            dest.write(chunk)
+    require(remaining == 0, 'Incomplete artifact member.')
 
 
 def build_matches(build, request):
@@ -79,16 +100,15 @@ def package(archive, files, request, out):
             and name in files and 0 < size <= LIMIT and files[name].file_size == size
             and [key for key in files if key.endswith(suffix)] == [name], 'Expected one audited package.')
     out.mkdir(mode=0o755)
-    with archive.open(files[name]) as source, (out / name).open('xb') as dest:
-        shutil.copyfileobj(source, dest, 1024**2)
-    with (out / name).open('rb') as stream:
-        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    package_digest = hashlib.sha256()
+    extract(archive, files[name], out / name, package_digest)
+    digest = package_digest.hexdigest()
     require(digest == payload['sha256'], 'Package checksum differs from its build audit.')
     (out / 'SHA256SUMS').write_text(f'{digest}  {name}\n')
     (out / 'build-info.json').write_text(json.dumps(build) + '\n')
     if target == 'archlinux':
         builder = manifest(archive, 'arch-builder.json', files)
-        require(re.fullmatch(r'ghcr\.io/putgd/putgd-ci:native-archlinux-[^@]+@sha256:[a-f0-9]{64}', builder['image'])
+        require(re.fullmatch(r'ghcr\.io/putgd/putgd-ci:native-archlinux-[a-zA-Z0-9._-]+@sha256:[a-f0-9]{64}', builder['image'])
                 and set(builder['versions']) == {'qt6-base', 'layer-shell-qt', 'gstreamer'}
                 and all(re.fullmatch(r'[a-zA-Z0-9.+:_~-]{1,100}', v) for v in builder['versions'].values()),
                 'Missing or invalid Arch builder receipt.')
@@ -101,14 +121,17 @@ def catalog(archive, files, request, out):
             and build_matches(data['build'], request), 'The UI catalog belongs to a different build.')
     out.mkdir(mode=0o755)
     for name, entry in files.items():
-        parent, _, leaf = name.rpartition('/')
-        require(parent in CATALOG_SUBDIRS | {''}
-                and (re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*\.(png|json)', leaf)
-                     or (not parent and leaf == 'tray-native-layout.txt')), 'Unexpected UI catalog path.')
-        target = out / name
+        target = catalog_path(out, name)
         target.parent.mkdir(exist_ok=True)
-        with archive.open(entry) as source, target.open('xb') as dest:
-            shutil.copyfileobj(source, dest, 1024**2)
+        extract(archive, entry, target)
+
+
+def catalog_path(out, name):
+    parent, separator, leaf = name.rpartition('/')
+    require((not separator or parent in CATALOG_SUBDIRS)
+            and (re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*\.(png|json)', leaf)
+                 or (not separator and leaf == 'tray-native-layout.txt')), 'Unexpected UI catalog path.')
+    return out / name
 
 
 def receive(kind, url, request, pending):
@@ -121,7 +144,8 @@ def receive(kind, url, request, pending):
             entries = archive.infolist()
             files = {entry.filename: entry for entry in entries if not entry.is_dir()}
             require(len(entries) <= 50_000 and len({e.filename for e in entries}) == len(entries)
-                    and sum(e.file_size for e in entries) <= LIMIT, 'Artifact expanded size or member count is invalid.')
+                    and all(e.compress_type in (ZIP_STORED, ZIP_DEFLATED) for e in entries)
+                    and sum(e.file_size for e in entries) <= LIMIT, 'Unexpected artifact members or expanded size.')
             if kind == 'package':
                 package(archive, files, request, temp / 'putgd')
                 (temp / 'putgd').rename(pending / 'putgd')

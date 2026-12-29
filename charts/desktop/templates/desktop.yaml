@@ -164,6 +164,7 @@ spec:
               mkdir -p /etc/systemd/system/lab-test.service.d
               cat >/etc/systemd/system/lab-test.service.d/ci-artifact.conf <<'EOF'
               [Service]
+              TimeoutStartSec=360
               ExecStartPre=/bin/sh -ec 'until [ -f /private/admitted ]; do sleep 1; done'
               EOF
               {{- end }}

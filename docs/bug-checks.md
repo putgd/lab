@@ -153,7 +153,7 @@ for it to succeed, then use the run number and its full app commit SHA.
 ```sh
 cd "$HARNESS"
 "$LAB/lab" checks --ci-run "$RUN" --commit "$SHA" \
-  hyprland.drag_after_hotkey,hyprland.hotkeys --desktop omarchy
+  selectors.region_capture,selectors.selector_is_a_layer --desktop omarchy
 "$LAB/lab" checks --ci-run "$RUN" --commit "$SHA" \
   settings_folders.config_file --desktop mint
 ```

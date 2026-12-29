@@ -5,7 +5,6 @@ import json
 import re
 import subprocess
 import urllib.error
-import urllib.parse
 import urllib.request
 
 REPO = 'putgd/put.gd-desktop'
@@ -14,6 +13,7 @@ API = 'https://api.github.com/repos/' + REPO
 FORMATS = {'archlinux': '.pkg.tar.zst', 'appimage': '.AppImage', 'debian13': '.deb',
            'ubuntu24.04': '.deb', 'ubuntu26.04': '.deb', 'fedora44': '.rpm', 'fedora45': '.rpm'}
 LIMIT = 1024**3
+DOWNLOAD = re.compile(r'https://productionresultssa[0-9]+\.blob\.core\.windows\.net/[!-~]+')
 
 
 class Rejected(ValueError):
@@ -26,7 +26,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def api(path):
-    result = subprocess.run(['gh', 'api', 'repos/' + REPO + path], capture_output=True, timeout=25)
+    try:
+        result = subprocess.run(['gh', 'api', 'repos/' + REPO + path], capture_output=True, timeout=25)
+    except subprocess.TimeoutExpired as error:
+        raise Rejected('GitHub run metadata request timed out.') from error
     if result.returncode:
         raise Rejected('GitHub could not read this package run.')
     return json.loads(result.stdout)
@@ -34,8 +37,11 @@ def api(path):
 
 def signed_download(artifact_id):
     """Ask GitHub for a one-minute redirect. Keep the gh token on the controller."""
-    auth = subprocess.run(['gh', 'auth', 'token', '--hostname', 'github.com'],
-                          capture_output=True, text=True, timeout=15)
+    try:
+        auth = subprocess.run(['gh', 'auth', 'token', '--hostname', 'github.com'],
+                              capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired as error:
+        raise Rejected('Reading the GitHub login timed out.') from error
     if auth.returncode or not auth.stdout.strip():
         raise Rejected('Sign in to GitHub to read Actions artifacts.')
     request = urllib.request.Request(f'{API}/actions/artifacts/{artifact_id}/zip', headers={
@@ -44,11 +50,9 @@ def signed_download(artifact_id):
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=20):
             pass
     except urllib.error.HTTPError as error:
-        if error.code == 302:
+        with error:
             url = error.headers.get('Location', '')
-            parsed = urllib.parse.urlsplit(url)
-            if (parsed.scheme == 'https' and not parsed.username and not parsed.password
-                    and re.fullmatch(r'productionresultssa[0-9]+\.blob\.core\.windows\.net', parsed.netloc)):
+            if error.code == 302 and DOWNLOAD.fullmatch(url):
                 return url
     except OSError:
         pass
@@ -65,8 +69,8 @@ class Artifacts:
         self.commit = commit
         self.meta = api(f'/actions/runs/{run_id}')
         if (self.meta.get('id') != run_id or self.meta.get('head_sha') != commit
-                or self.meta.get('repository', {}).get('id') != REPO_ID
-                or self.meta.get('head_repository', {}).get('id') != REPO_ID
+                or (self.meta.get('repository') or {}).get('id') != REPO_ID
+                or (self.meta.get('head_repository') or {}).get('id') != REPO_ID
                 or self.meta.get('path') != '.github/workflows/ci.yml' or self.meta.get('event') != 'workflow_dispatch'
                 or self.meta.get('status') != 'completed' or self.meta.get('conclusion') != 'success'):
             raise Rejected('Expected a successful manual CI run from putgd/put.gd-desktop at this exact commit.')
@@ -101,5 +105,8 @@ class Artifacts:
     def send(self, lab, where):
         for kind, archive in self.archives.items():
             url = signed_download(archive['id'])
-            lab.run(*lab.KUBECTL, 'exec', '-i', where, '--', 'python3', '-I', '/lab-test/ci-artifact.py',
-                    kind, input=url.encode(), timeout=200)
+            try:
+                lab.run(*lab.KUBECTL, 'exec', '-i', where, '--', 'python3', '-I', '/lab-test/ci-artifact.py',
+                        kind, input=url.encode(), timeout=200)
+            except subprocess.TimeoutExpired as error:
+                raise Rejected(f'The in-cluster {kind} artifact download timed out.') from error

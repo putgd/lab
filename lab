@@ -535,7 +535,7 @@ def test(desktop, putgd, script, node, title, *, settings=None, ci=None):
         try:
             ci.send(sys.modules[__name__], where)
             admit_ci(ci, where, LOGS / f'{name}.ci.json')
-        except Failed as error:
+        except (Failed, ValueError, OSError, subprocess.SubprocessError) as error:
             refresh_log(name, log)
             remove(name)
             raise Failed(f'{what} could not run. {error} See {log}.') from error
@@ -1218,7 +1218,7 @@ def send_compressed_build(where, data, size, directory):
 
 
 def admit_ci(ci, where, path):
-    """Wait for normal installation, check Arch relocations and release the test service."""
+    """Wait for normal installation, confirm the installed build and release the test service."""
     execute = [*KUBECTL, 'exec', where, '--']
     receipt = ci.settings()
     try:
@@ -1226,21 +1226,37 @@ def admit_ci(ci, where, path):
             'until [ "$(cat /proc/1/comm)" = systemd ]; do sleep 1; done', timeout=125)
         if ci.package == 'archlinux':
             receipt['archRuntime'] = json.loads(run(*execute, 'python3', '-I', '/lab-test/arch-runtime.py', timeout=160))
+        expected = json.loads(run(*execute, 'cat', '/putgd/build-info.json', timeout=10))
+        cli = ['/usr/bin/putgd-cli']
+        if ci.package == 'appimage':
+            cli = ['/home/lab/.local/bin/putgd.AppImage', '--cli']
+        elif json.loads(run(*execute, 'cat', '/usr/share/putgd/build-info.json', timeout=10)) != expected:
+            raise Failed('The installed package manifest differs from the CI artifact.')
+        installed = json.loads(run(*execute, 'runuser', '-u', 'lab', '--', *cli, '--version-json', timeout=20))
+        if (installed != expected or installed.get('gitCommit') != ci.commit
+                or installed.get('gitTree') != ci.tree or installed.get('dirty') is not False):
+            raise Failed('The installed command reports a different build from the CI artifact.')
+        receipt['installed'] = installed
         run(*execute, 'timeout', '120', 'sh', '-ec',
             'until [ -s /run/user/1000/lab-ready ] && ss -Hltn | grep -q :5900; do sleep 1; done', timeout=125)
+        run(*execute, 'touch', '/private/admitted', timeout=10)
     except subprocess.TimeoutExpired as error:
-        raise Failed('The CI desktop compatibility check timed out.') from error
+        raise Failed('The CI desktop admission timed out.') from error
+    except (ValueError, AttributeError) as error:
+        raise Failed('The CI desktop returned invalid build or runtime metadata.') from error
     finally:
         path.write_text(json.dumps(receipt, indent=2) + '\n')
     elapsed = (datetime.datetime.now(datetime.timezone.utc) - ci.started_at).total_seconds()
     say(ci.package, f'desktop ready {elapsed:.1f} s after the GitHub run was started')
-    run(*execute, 'touch', '/private/admitted')
+
 
 
 def github_artifacts(desktop, args):
     from ci_artifacts import Artifacts, FORMATS
     config = CONFIG['desktops'][desktop]
-    package = config['package'] if config['package'] in FORMATS else config.get('checksPackage')
+    package = config['package']
+    if package not in FORMATS:
+        raise Failed('The selected desktop does not support private CI artifacts.')
     requested = getattr(args, 'package', None)
     if requested is not None and requested not in (package, 'appimage'):
         raise Failed('The CI package must match the desktop’s package or be an AppImage.')
@@ -1345,7 +1361,7 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         try:
             ci.send(sys.modules[__name__], where)
             admit_ci(ci, where, folder / 'ci-package.json')
-        except Failed as error:
+        except (Failed, ValueError, OSError, subprocess.SubprocessError) as error:
             refresh_log(name, folder / 'log.txt')
             if session is None:
                 remove(name)
@@ -1735,7 +1751,7 @@ def main():
 
     session.add_argument('--desktop', required=True, choices=[
         d for d, c in CONFIG['desktops'].items()
-        if c.get('checks')])
+        if c.get('checks') and c['package'] != 'nix'])
     session.add_argument('recipe', help='one exact local recipe ID')
     verification = commands.add_parser('verify', help='run tests from the app checkout inside a private build pod')
     verification.add_argument('suite', choices=['unit', 'stress', 'sanitizers', 'contracts'])
@@ -1834,8 +1850,9 @@ def main():
                               identity=ci.identity, session=session, ci=ci)
                 return 0 if len(rows) == 1 and rows[0]['result'] == 'passed' else 1
             finally:
-                if session.pending:
-                    session.remove()
+                with defer_session_stop():
+                    if session.pending:
+                        session.remove()
         if arguments.command == 'appimage-trial':
             import appimage_trial as pair
             harness = Harness()
