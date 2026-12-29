@@ -21,6 +21,9 @@ PUBLIC = '/releases/tags/' + TAG
 
 
 class HarnessPin(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {'GH_TOKEN': 'reader'}, clear=True))
+
     def test_only_a_valid_mismatch_prints_a_reminder(self):
         reminder = (f'Harness pin differs from put.gd nightly (lab {SHA}, app {OTHER}). '
                     'Review the difference before updating nightly/harness.rev.\n')
@@ -31,10 +34,13 @@ class HarnessPin(unittest.TestCase):
                         patch('sys.stdout', new_callable=io.StringIO) as output:
                     cut.remind_harness_pin(SHA)
                 self.assertEqual(output.getvalue(), expected)
-                self.assertEqual(api.call_args.args[0], '/contents/tools/maintenance/harness.py?ref=nightly')
+                api.assert_called_once_with('/contents/tools/maintenance/harness.py?ref=nightly', 'reader')
 
     def test_invalid_response_and_fetch_failure_do_not_raise(self):
-        for response in (dict(encoding='base64', content='!'), cut.TemporaryFailure('unavailable')):
+        ambiguous = base64.b64encode(f"PIN = '{SHA}'\nPIN = '{OTHER}'\n".encode()).decode()
+        for response in (dict(encoding='base64', content='!'), dict(encoding='base64', content=ambiguous),
+                         dict(encoding='none', content=''), cut.TemporaryFailure('unavailable'),
+                         RuntimeError('GitHub request refused (404)')):
             with self.subTest(response=response), patch.object(cut, 'api', side_effect=[response]), \
                     patch('sys.stdout', new_callable=io.StringIO) as output:
                 cut.remind_harness_pin(SHA)
@@ -408,7 +414,9 @@ class Selection(unittest.TestCase):
         env = dict(WAIT_FOR_DAILY_CUT='yes', NIGHTLY_LIVE='yes', NIGHTLY_PUBLISH='yes', NIGHTLY='/results/cluster')
         with patch.dict(sys.modules, modules), patch.dict(os.environ, env, clear=True), patch.object(sys, 'path', sys.path[:]), \
                 patch.object(sys, 'argv', ['nightly.py']), patch.object(sys, 'dont_write_bytecode', True), \
-                patch.object(cut, 'desktop_release', return_value=RELEASE) as gate:
+                patch.object(cut, 'desktop_release', return_value=RELEASE) as gate, \
+                patch.object(cut, 'remind_harness_pin') as remind:
+            reviewed = Path(__file__).with_name('harness.rev').read_text().strip()
             controller = runpy.run_path(str(Path(__file__).with_name('nightly.py')))
             main = controller['main']
             run = controller['run']
@@ -418,9 +426,12 @@ class Selection(unittest.TestCase):
                 main()
             evidence.scheduled.assert_not_called()
             main.__globals__['run'].assert_not_called()
+            remind.assert_not_called()
             gate.reset_mock()
             gate.return_value = RELEASE
             main()
+            remind.assert_called_once_with(reviewed)
+            remind.reset_mock()
             self.assertEqual(evidence.scheduled.call_args.kwargs, dict(expected=SHA))
             evidence.scheduled.call_args.args[-1](VERSION, 'folder')
             main.__globals__['run'].assert_called_once_with(VERSION, 'folder', RELEASE)
@@ -431,8 +442,10 @@ class Selection(unittest.TestCase):
             os.environ['E2E_TIER'] = 'weekly'
             main()
             matrix.main.assert_called_once()
+            remind.assert_not_called()
             del os.environ['E2E_TIER'], os.environ['WAIT_FOR_DAILY_CUT']
             main()
+            remind.assert_called_once_with(reviewed)
             main.__globals__['newest'].assert_called_once()
             self.assertIsNone(evidence.scheduled.call_args.kwargs['expected'])
             gate.assert_called_once()
