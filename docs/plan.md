@@ -291,9 +291,11 @@ because a new server has new certificates. That is the price of one server inste
     The weekly old Proton keep-alive is still enabled on f44. Decide when to retire it alongside the old session.
   - **d69 is listed as `lab69` and goes last, pending approval.** It boots in UEFI mode and uses its onboard
     gigabit card. The [package publisher](../jobs/signer/README.md) runs on lab72 and the old signer timer is
-    disabled. The old nightly archive and raw backup timers are disabled, and both services last failed. Check
-    historical archive coverage, verify a real publication and restore current publisher state from backup
-    before retiring d69.
+    disabled. The public [December 28 nightly receipt](https://pkg.put.gd/receipts/v26.1228.11926-nightly.json)
+    records a successful publication. Before retiring d69, restore current publisher state from a backup
+    to verify it. The old archive and raw backup timers are disabled and both services last failed, so check
+    historical archive coverage first. The old Imgur timer is absent. The cluster checks anonymous Imgur and
+    records failures in the nightly evidence.
   - Both remain old builders on the wall until they join the cluster. Add the two card addresses and router
     reservations to the untracked machine inputs. Keep `stick` empty until Patrick clears a machine.
 - **Parity check, 2026-12-25:** the smoke test and the ten checks in `tests/parity.py` ran on all 19 desktops, on both
