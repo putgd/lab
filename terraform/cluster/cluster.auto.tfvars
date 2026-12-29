@@ -5,13 +5,6 @@ nightly_version = "d9ca789a23de"
 desktops = {}
 
 builders = {
-  f44 = {
-    name     = "Fedora 44 GNOME"
-    ip       = "192.168.68.70"
-    user     = "patrick"
-    vnc      = 5901
-    host_key = "AAAAC3NzaC1lZDI1NTE5AAAAINDKwVAXWrKxYV79XfKwdg7Vnuus6sCMW7iuF+jQ9yJv"
-  }
   d69 = {
     name     = "Debian 13 KDE Plasma"
     ip       = "192.168.68.69"
