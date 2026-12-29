@@ -1,8 +1,14 @@
 # Shared by the scripts here. Images are built on a worker and kept in the lab's registry.
 registry=localhost:30500
 hosts=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/build/known_hosts # also from a worktree
-on_worker=(ssh -i ~/.ssh/awskey_110724 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
-  -o UserKnownHostsFile=$hosts "core@${WORKER:-192.168.68.66}")
+on_worker=(worker_ssh)
+
+# worker_ssh COMMAND   runs it on the worker. Only a build needs LAB_WORKER_KEY and WORKER; the nightly pushes without them.
+worker_ssh() {
+  ssh -i "${LAB_WORKER_KEY:?Set it to the private key file for the lab workers}" -o BatchMode=yes -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$hosts" \
+    "core@${WORKER:?Set it to the address of the worker that builds images}" "$@"
+}
 
 # build_and_push NAME:TAG [podman build options]   (a tar of the folder on standard input; FILE is its Containerfile)
 build_and_push() {

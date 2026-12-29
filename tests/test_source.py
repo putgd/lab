@@ -74,7 +74,7 @@ build_and_push trial:tag
 
         def build(node, space):
             return subprocess.run(['bash', '-c', script], cwd=lab.LAB, text=True, capture_output=True,
-                                  input='context', env=dict(WORKER='alias', WORKER_NAME=node, SPACE=space))
+                                  input='context', env=dict(WORKER='alias', LAB_WORKER_KEY='/keys/id', WORKER_NAME=node, SPACE=space))
 
         denied = build('lab66.example', '1 4096')
         self.assertNotEqual(denied.returncode, 0)
@@ -90,6 +90,14 @@ build_and_push trial:tag
             self.assertEqual(allowed.returncode, 0, allowed.stderr)
             self.assertEqual(allowed.stdout, 'context')
             self.assertIn('push', allowed.stderr)
+
+    def test_a_missing_worker_login_is_named_before_anything_connects(self):
+        script = 'ssh() { echo connected; }; kubectl() { :; }; . images/lib.sh; "${on_worker[@]}" true'
+        for given, missing in ((dict(WORKER='alias'), 'LAB_WORKER_KEY'), (dict(LAB_WORKER_KEY='/keys/id'), 'WORKER')):
+            result = subprocess.run(['bash', '-c', script], cwd=lab.LAB, text=True, capture_output=True, env=given)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '')
+            self.assertIn(missing + ': Set it to', result.stderr)
 
     def test_refusal_reaches_caller_before_source_transfer(self):
         init = dict(name='build-space', state=dict(terminated=dict(exitCode=1, message='lab66 needs 60 GiB')))

@@ -98,7 +98,8 @@ images/build.sh images/gnome PUTGD_VERSION=26.1224.11720-nightly
 images/build.sh images/nixos DESKTOP=plasma                    # or DESKTOP=hyprland
 ```
 
-It builds on `lab66`, pushes to [the lab's registry](http://192.168.68.72:30500) and prints the tag. `PUTGD_VERSION`
+It builds on a worker, pushes to the lab's registry and prints the tag. Set `WORKER` to that worker's address and
+`LAB_WORKER_KEY` to the private key file for the workers first; the script says which one is missing. `PUTGD_VERSION`
 only decides which dependencies are downloaded into the image in advance. If a newer put.gd needs more, the desktop gets
 it from the network.
 
