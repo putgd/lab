@@ -27,8 +27,8 @@ CDN before advancing the feed. Stable releases wait for signatures from the work
   other services. Its administrators are trusted with release credentials.
 - `repository-state` is an 80 GiB local-path claim on lab72. It holds both repository trees,
   downloads, stages, publishing records and receipts. Monitor free disk on the node. The frozen
-  d69 copy only represents the cutover. Preserve current
-  backups separately and verify restoration before retiring its disk.
+  d69 copy only represents the cutover. Before retiring its disk, verify a private S3 copy of the current
+  publisher state.
 
 ## Check the live writer
 
@@ -61,6 +61,17 @@ the retrieval step, replaces all volumes with memory, generates a temporary key 
 offline pod and synthetic data. None of these exercises production AWS permissions or CDN propagation.
 When updating the signer, review the pinned revision in both the image and workstation adapter, build with
 `images/build.sh signer`, update the image references in both manifests and the workstation adapter, and repeat the tests.
+
+## Back up current publisher state
+
+1. Have a trusted cluster operator check the size and file names on a read-only mount of `repository-state`.
+   Stop if the claim contains suspected credential files. Keep signing keys and session material outside the copy.
+2. Suspend the publisher schedule, coordinate any manual polls and wait for publisher and handoff pods to finish.
+   Pack the claim with tar and zstd on separate temporary storage, preserving links, modes and ownership.
+   Resume the schedule promptly and confirm the next scheduled poll completes.
+3. Stream the archive into a new prefix in the existing private S3 backup bucket using a short-lived workstation
+   session. Keep that session off cluster nodes. Verify the object is private and compare the SHA-256 of a streamed
+   read-back with the archive's recorded SHA-256. Keep the object and its digest for recovery.
 
 ## Restore or roll back
 
