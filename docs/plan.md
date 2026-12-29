@@ -294,7 +294,7 @@ because a new server has new certificates. That is the price of one server inste
     [December 28 nightly receipt](https://pkg.put.gd/receipts/v26.1228.11926-nightly.json) records a successful
     publication. The old signer, archive and raw backup timers are disabled. The cluster nightly has its own
     evidence deploy access and runs the anonymous Imgur check. Before retiring d69's frozen rollback copy,
-    follow the [publisher backup and restore checks](../jobs/signer/README.md#restore-or-roll-back).
+    verify a [private S3 copy of the current publisher state](../jobs/signer/README.md#back-up-current-publisher-state).
   - Add both MACs and router reservations to the untracked machine inputs. Keep the tracked `stick` set empty.
     For each approved install, build the stick with only the selected worker, then have Patrick choose USB from
     that machine's boot menu. Pull the stick when the installer restarts it.
