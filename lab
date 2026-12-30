@@ -27,6 +27,7 @@ import concurrent.futures
 from contextlib import contextmanager
 import datetime
 import errno
+import fnmatch
 import functools
 import gzip
 import hashlib
@@ -1293,6 +1294,19 @@ def github_artifacts(desktop, args):
     return Artifacts(args.ci_run, args.commit, requested or package)
 
 
+def sftp_image(desktop):
+    """Whether the lab registry has the SFTP server. A pod waits for all its images, so without this one the job goes without:
+    its other checks run, and the one that needs the server says that it couldn't."""
+    try:
+        if has_image(f"http://{CONFIG['registry']}/v2/{CONFIG['sftp'].replace(':', '/manifests/')}"):
+            return True
+        why = f"{CONFIG['sftp']} is not in the lab registry"
+    except (Failed, OSError) as error:
+        why = f'the lab registry gave no answer about its server ({error})'
+    say(desktop, f"{SFTP_CHECK} can't run: {why}")
+    return False
+
+
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
            identity=None, session=None, trial=None, delivery=None, comparison=None, compress=False, inventory=None,
            logs=None, ci=None):
@@ -1352,12 +1366,6 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         else:
             values.update(putgd=f'putgd:{version}-{package}', catalog=f'putgd:{version}-catalog',
                           title=f'{recipes} on {desktop}, {version}')
-            if SFTP_CHECK in recipes.split(','):
-                # A pod waits for all its images. Without this one, the other checks still run and this one says that it is blocked.
-                if has_image(f"http://{CONFIG['registry']}/v2/{CONFIG['sftp'].replace(':', '/manifests/')}"):
-                    values['sftp'] = CONFIG['sftp']
-                else:
-                    say(desktop, f"{CONFIG['sftp']} is not in the lab registry, so {SFTP_CHECK} can't run")
     else:
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
         if ci is not None:
@@ -1370,6 +1378,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
             values.update(putgd=f'putgd:{nightly}-{package}', catalog=f'putgd:{nightly}-catalog')
         (folder / 'source.json').write_text(json.dumps(settings, indent=2) + '\n')
         values.update(private=True, title=f'Private checks on {desktop}')
+    if trial is None and any(fnmatch.fnmatchcase(SFTP_CHECK, wanted) for wanted in recipes.split(',')) and sftp_image(desktop):
+        values['sftp'] = CONFIG['sftp']
     if session is None:
         start(name, 'desktop', values)
     else:

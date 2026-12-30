@@ -3,8 +3,10 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import urllib.error
 
 from test_source import lab
 
@@ -46,16 +48,19 @@ class Chart(unittest.TestCase):
 
 
 class Choice(unittest.TestCase):
-    def values(self, recipes, there=True):
+    def values(self, recipes, there=True, private=False):
         class Started(Exception):
             pass
 
         def start(name, chart, values):
             raise Started(json.dumps(values))
         with (tempfile.TemporaryDirectory() as logs, patch.object(lab, 'LOGS', Path(logs)), patch.object(lab, 'start', start),
-              patch.object(lab, 'has_image', return_value=there) as asked):
+              patch.object(lab, 'has_image', side_effect=[there]) as asked):
             with self.assertRaises(Started) as caught:
-                lab.checks(None, 'kubuntu', '1-nightly', recipes, 'ubuntu26.04', '', 5)
+                if private:
+                    lab.checks(SimpleNamespace(commit='0' * 40), 'kubuntu', None, recipes, 'ubuntu26.04', '', 5, archive=Path('a.tar'), identity={})
+                else:
+                    lab.checks(None, 'kubuntu', '1-nightly', recipes, 'ubuntu26.04', '', 5)
         return json.loads(str(caught.exception)), asked.call_count
 
     def test_only_its_own_check_gets_the_server(self):
@@ -63,8 +68,18 @@ class Choice(unittest.TestCase):
         self.assertNotIn('sftp', self.values('text.three_ways,destination_cards.webdav')[0])
         self.assertEqual(self.values('text.three_ways,destination_cards.sftp')[0]['sftp'], lab.CONFIG['sftp'])
 
-    def test_a_missing_image_does_not_hold_up_the_other_checks(self):
-        self.assertNotIn('sftp', self.values('destination_cards.sftp', there=False)[0])
+    def test_a_pattern_that_covers_it_gets_the_server_too(self):
+        for recipes in ('destination_cards.*', 'text.*,*.sftp'):
+            self.assertEqual(self.values(recipes)[0]['sftp'], lab.CONFIG['sftp'])
+        self.assertNotIn('sftp', self.values('destinations.*')[0])
+
+    def test_a_private_build_gets_it_as_well(self):
+        self.assertEqual(self.values('destination_cards.sftp', private=True)[0]['sftp'], lab.CONFIG['sftp'])
+        self.assertNotIn('sftp', self.values('destination_cards.webdav', private=True)[0])
+
+    def test_no_image_or_no_answer_does_not_hold_up_the_other_checks(self):
+        for there in (False, lab.Failed('500'), urllib.error.URLError('refused'), TimeoutError()):
+            self.assertNotIn('sftp', self.values('destination_cards.sftp', there=there)[0])
 
 
 if __name__ == '__main__':
