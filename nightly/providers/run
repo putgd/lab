@@ -1,12 +1,20 @@
 #!/usr/bin/python3
 """A private desktop. No screenshots, subprocess arguments, URLs or worker replies in evidence."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import socket
+import struct
+import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
+import zlib
 
 SOCKET = '/run/user/1000/putgd/session.sock'
 RECOVERY = Path.home() / '.recovery'
@@ -28,6 +36,8 @@ def call(method, **params):
         request = dict(schemaVersion=1, requestId=uuid.uuid4().hex, session=SOCKET, method=method, params=params)
         connection.sendall(json.dumps(request).encode() + b'\n')
         reply = json.loads(connection.makefile('rb').readline())
+    if not reply['ok'] and (reply.get('error') or {}).get('code') == 'initializing':
+        raise Refused('initializing')
     require(reply['ok'])
     return reply['result']
 
@@ -48,10 +58,13 @@ def setup(profile, method, **values):
     return done
 
 
-def select(profile):
+def select(profile, keep_uploads=None):
     config = call('settings.get')
     saved = [p for p in config['document']['profiles'] if p['id'] != profile['id']]
-    call('settings.patch', expectedRevision=config['metadata']['observedRevision'], patch=dict(profiles=saved + [profile]))
+    changes = dict(profiles=saved + [profile])
+    if keep_uploads is not None:
+        changes['archive'] = {'keepUploads': keep_uploads}
+    call('settings.patch', expectedRevision=config['metadata']['observedRevision'], patch=changes)
 
 
 def begin(provider, name):
@@ -122,6 +135,171 @@ def store(provider):
     return 'passed'
 
 
+def synthetic_picture():
+    """A deterministic 1280×720 PNG with a header, sidebar and content rows."""
+    width, height = 1280, 720
+    noise = random.Random(4204).randbytes(width * height)
+    pixels = bytearray()
+    for y in range(height):
+        pixels.append(0)
+        for x in range(width):
+            shade = 212
+            if y < 60:
+                shade = 38
+            elif x < 236:
+                shade = 86
+            elif y % 68 < 10:
+                shade = 175
+            pixels.append(shade + (noise[y * width + x] & 7))
+
+    def chunk(kind, data):
+        contents = kind + data
+        return struct.pack('>I', len(data)) + contents + struct.pack('>I', zlib.crc32(contents))
+
+    header = struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0)
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+def download(url, maximum):
+    opener = urllib.request.build_opener(NoRedirect())
+    request = urllib.request.Request(url, headers={'Cache-Control': 'no-cache'})
+    try:
+        with opener.open(request, timeout=25) as response:
+            return response.status, response.read(maximum)
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, b''
+    except OSError:
+        return 0, b''
+
+
+def read_link(link, profile):
+    try:
+        parts = urllib.parse.urlsplit(link)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != 'https' or parts.username is not None or parts.fragment or port not in (None, 443):
+        return None
+    if profile['provider'] == 'backblaze-b2':
+        if not re.fullmatch(r'[a-z0-9-]+\.backblazeb2\.com', parts.hostname or ''):
+            return None
+    else:
+        base = profile['settings'].get('publicUrlBase')
+        expected = urllib.parse.urlsplit(base).hostname if base else 'storage.googleapis.com'
+        if parts.hostname != expected:
+            return None
+    return parts
+
+
+def upload_and_remove(lane, profile, credentials, source):
+    """Exercise normal upload and History deletion, keeping the marker until cleanup is confirmed."""
+    identity = profile['id']
+    prefix = 'acceptance/tier1-live/' + uuid.uuid4().hex + '/'
+    profile['settings']['objectPrefix'] = prefix
+    select(profile, keep_uploads=False)
+    if setup(identity, 'storeCredentials', credentials=credentials)['state'] != 'completed':
+        return 'credentials'
+    expected = source.read_bytes()
+    digest = hashlib.sha256(expected).hexdigest()
+    marker = begin(lane, prefix)
+
+    def submit():
+        try:
+            return call('upload.files', paths=[str(source)], profileId=identity, installation='system')
+        except Refused as error:
+            if error.args != ('initializing',):
+                raise
+            return None
+
+    operation = wait(submit, 60)['operationId']
+    terminal = ('completed', 'partial', 'failed', 'cancelled', 'interrupted')
+    finished = wait(lambda: (row := call('operation.inspect', id=operation)).get('state') in terminal
+                    and not row.get('settling') and row)
+    item, = finished['items']
+    require(item['uploadStatus'] == 'uploaded')
+    history_id = item['artifact']['id']
+    row = call('history.detail', id=history_id)
+    receipt = row['receipt']
+    reference = receipt['objectReference']
+    require(row['operationId'] == operation and row['profileId'] == identity
+            and row['uploadStatus'] == 'uploaded' and row['sha256'] == digest
+            and receipt['destination']['providerId'] == profile['provider']
+            and receipt['destination']['profileId'] == identity
+            and reference['key'].startswith(prefix) and reference['sha256'] == digest)
+
+    link = row.get('link', '')
+    parts = read_link(link, profile) if link else None
+    reachable = False
+    if parts:
+        status, data = download(link, len(expected) + 1)
+        reachable = status == 200 and hashlib.sha256(data).hexdigest() == digest
+        if profile['settings']['linkMode'] == 'signed':
+            unsigned = parts._replace(query='').geturl()
+            reachable = reachable and bool(parts.query) and download(unsigned, 1)[0] == 403
+
+    targets = [history_id]
+    prepared = call('delete.prepare', ids=targets)
+    target, = prepared['targets']
+    require(target['historyId'] == history_id and not target.get('destinationRemoved')
+            and target['receipt']['objectReference'] == reference
+            and target['receipt']['publicationId'] == receipt['publicationId'])
+    deleted = call('delete.confirm', ids=targets, acknowledgement=prepared['acknowledgement'])['deleteOperationId']
+    stopped = wait(lambda: (record := call('delete.inspect', id=deleted)).get('state') in terminal and record)
+    removed, = stopped['items']
+    if (stopped['state'] != 'completed' or removed['historyId'] != history_id
+            or removed['status'] not in ('removed', 'already_missing')):
+        return 'cleanup'
+    if parts and download(link, 1)[0] != 404:
+        return 'cleanup'
+    marker.unlink()
+    return 'passed' if reachable else 'failed'
+
+
+def object_store_uploads(lane):
+    login = json.loads(Path('/dev/shm/provider/login.json').read_text())
+    with tempfile.TemporaryDirectory(prefix='pg') as directory:
+        picture = Path(directory) / 'lab-capture.png'
+        picture.write_bytes(synthetic_picture())
+        if lane == 'b2':
+            settings = dict(apiUrl='https://api.backblazeb2.com', bucket=login['bucket'], linkMode='public',
+                            linkValidityDays=1, publicUrlBase=None, connectTimeoutMs=10000, requestTimeoutMs=180000)
+            profile = dict(id='nightly-b2', label='Nightly B2', provider='backblaze-b2',
+                           settings=settings, credentials=dict(mode='session', reference=None))
+            credentials = dict(accessKey=login['keyId'], secretKey=login['applicationKey'])
+            return upload_and_remove(lane, profile, credentials, picture)
+
+        credentials = {'values': {'serviceAccountJson': login['serviceAccountJson']}}
+        large = Path(directory) / 'lab-resumable.txt'
+        with large.open('wb') as output:
+            for _ in range(9):
+                output.write(b'put.gd synthetic upload check\n'.ljust(1024**2, b'.'))
+        trials = (
+            ('public', login['bucket'], 'public', None, picture),
+            ('domain', login['bucket'], 'public', 'https://gcs.put.gd', picture),
+            ('signed', login['privateBucket'], 'signed', None, picture),
+            ('resumable', login['bucket'], 'public', None, large),
+        )
+        verdict = 'passed'
+        for name, bucket, mode, domain, source in trials:
+            settings = dict(apiUrl='https://storage.googleapis.com', bucket=bucket, linkMode=mode,
+                            publicUrlBase=domain, linkValidityDays=1, storageClass='DEFAULT',
+                            connectTimeoutMs=10000, requestTimeoutMs=180000)
+            profile = dict(id='nightly-gcs-' + name, label='Nightly GCS', provider='gcs',
+                           settings=settings, credentials=dict(mode='session', reference=None))
+            result = upload_and_remove(lane, profile, credentials, source)
+            if result in ('cleanup', 'credentials'):
+                return result
+            if result != 'passed':
+                verdict = result
+        return verdict
+
+
 def imgur():
     profile = dict(id='nightly-imgur', label='Nightly Imgur', provider='imgur',
                    credentials=dict(mode='session', reference=None),
@@ -149,6 +327,8 @@ def check(provider):
     try:
         if provider in ('s3', 'r2'):
             return store(provider)
+        if provider in ('b2', 'gcs'):
+            return object_store_uploads(provider)
         if provider == 'imgur':
             return imgur()
         from drives import destination
@@ -165,7 +345,8 @@ def main():
         return
     build = call('diagnostics')['build']
     require(build['dirty'] is False and build['version'] == version and build['gitCommit'] == commit)
-    groups = {'stores': ('s3', 'r2'), 'imgur': ('imgur',), 'drives': ('proton-drive', 'google-drive', 'dropbox')}
+    groups = {'stores': ('s3', 'r2'), 'imgur': ('imgur',), 'drives': ('proton-drive', 'google-drive', 'dropbox'),
+              'b2': ('b2',), 'gcs': ('gcs',)}
     verdict = {'build': build['gitCommit'], 'checks': {}}
     for provider in groups[lane]:
         verdict['checks'][provider] = check(provider)

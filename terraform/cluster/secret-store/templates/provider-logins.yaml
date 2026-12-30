@@ -23,3 +23,39 @@ spec:
       remoteRef:
         key: putgd-lab/test-logins
         property: r2
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: b2-login
+  namespace: nightly-providers
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: test-logins
+  target:
+    name: b2-login
+  data:
+    - secretKey: login.json
+      remoteRef:
+        key: putgd-lab/test-logins
+        property: b2
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: gcs-login
+  namespace: nightly-providers
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: test-logins
+  target:
+    name: gcs-login
+  data:
+    - secretKey: login.json
+      remoteRef:
+        key: putgd-lab/test-logins
+        property: gcs

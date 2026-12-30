@@ -8,7 +8,7 @@ import urllib.request
 ISSUE = 'https://api.github.com/repos/putgd/put.gd-desktop/issues/1003'
 MARK = {'green': '🟢', 'red': '🔴', 'not_run': '⚪', 'unsupported': '➖'}
 NAMES = {'s3': 'S3', 'r2': 'R2', 'proton-drive': 'Proton Drive', 'google-drive': 'Google Drive',
-         'dropbox': 'Dropbox', 'imgur': 'Imgur (anonymous)'}
+         'dropbox': 'Dropbox', 'imgur': 'Imgur (anonymous)', 'b2': 'Backblaze B2', 'gcs': 'Google Cloud Storage'}
 
 
 def publication_time(value):
@@ -48,6 +48,9 @@ def summary(result, local, labels):
             lines.append(f"- {MARK[row['cells']['long_recording']['status']]} {row['desktop']}")
     lines += ['', '#### Live destination tests on Mint', '']
     for provider, label in NAMES.items():
+        # Previously queued reports have neither of the new lanes.
+        if provider in ('b2', 'gcs') and provider not in result['providers']:
+            continue
         lines.append(f"- {MARK[result['providers'][provider]['status']]} {label}")
     lines += ['', '🟢 Passed · 🔴 Failed · ⚪ Not verified · ➖ Unsupported', '',
               'The recording checks use virtual displays. Provider checks use synthetic files.']

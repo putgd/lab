@@ -6,6 +6,12 @@ if [ "$1" = stores ]; then
   install -d -m 0700 -o lab -g lab /dev/shm/stores
   install -m 0400 -o lab -g lab /stores/s3 /stores/restricted /stores/r2 /dev/shm/stores/
 fi
+case "$1" in
+  b2|gcs)
+    install -d -m 0700 -o lab -g lab /dev/shm/provider
+    install -m 0400 -o lab -g lab /provider-login/login.json /dev/shm/provider/login.json
+    ;;
+esac
 # Only the wall can reach the enrollment screen. Unattended runs have no VNC listener.
 if [ "$1" != enroll ]; then
   ln -sf /dev/null /etc/systemd/system/lab-vnc.service

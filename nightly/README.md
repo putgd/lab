@@ -9,8 +9,9 @@ Only pin reviewed code. The driver runs inside a controller with publishing acce
   server. Failed or unverified local checks get one retry on a fresh desktop. The report names retried desktops.
 - After these checks, Kubuntu on lab71 and Aurora on lab66 record a virtual monitor under load for two minutes.
   These use the AMD and Intel workers. They do not exercise a physical panel.
-- Three private Mint desktops check six destinations once per release. They run S3 and R2, anonymous Imgur, then
-  Proton Drive, Google Drive and Dropbox. The report separates these from the desktop rows. Each provider run
+- Five private Mint desktops check eight destinations once per release. They run S3 and R2, anonymous Imgur,
+  Proton Drive, Google Drive and Dropbox, Backblaze B2, and Google Cloud Storage. The report separates these
+  from the desktop rows. Each provider run
   checks the installed build against the desktop receipts. A cleanup failure blocks further uploads to that
   destination until someone verifies what happened.
 

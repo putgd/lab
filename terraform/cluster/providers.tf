@@ -59,7 +59,7 @@ resource "kubernetes_role_v1" "providers" {
   rule {
     api_groups     = [""]
     resources      = ["pods"]
-    resource_names = ["providers", "stores", "imgur"]
+    resource_names = ["providers", "stores", "imgur", "b2", "gcs"]
     verbs          = ["get", "delete"]
   }
 }
@@ -91,7 +91,7 @@ resource "kubernetes_config_map_v1" "providers" {
 
 # The tests keep their own History for recovery, never the drive sessions or each other's logins.
 resource "kubernetes_persistent_volume_claim_v1" "recovery" {
-  for_each = toset(["stores", "imgur"])
+  for_each = toset(["stores", "imgur", "b2", "gcs"])
   metadata {
     name      = each.key
     namespace = kubernetes_namespace_v1.providers.metadata[0].name

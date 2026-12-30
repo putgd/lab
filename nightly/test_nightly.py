@@ -1,10 +1,13 @@
 """Offline contracts for the controller and exclusive drive checkout. No AWS or test logins."""
+import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
+import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import private
 import report
@@ -95,7 +98,42 @@ class Controller(unittest.TestCase):
             self.assertNotIn('access', mounts)
             self.assertEqual('stores' in mounts, lane == 'stores')
             self.assertEqual('drive-access' in json.dumps(manifest), lane == 'drives')
+            secrets = {v['secret']['secretName'] for v in manifest['spec']['volumes'] if 'secret' in v}
+            if lane in ('b2', 'gcs'):
+                self.assertEqual(secrets, {lane + '-login'})
+                self.assertEqual(manifest['metadata']['name'], lane)
+                claim, = [v['persistentVolumeClaim'] for v in manifest['spec']['volumes']
+                          if 'persistentVolumeClaim' in v]
+                self.assertEqual(claim['claimName'], lane)
+            else:
+                self.assertTrue(secrets.isdisjoint({'b2-login', 'gcs-login'}))
         self.assertEqual(private.pod(self.version, enroll=True)['spec']['containers'][0]['ports'][0]['name'], 'vnc')
+
+    def test_controller_runs_every_private_lane_for_a_new_release(self):
+        tools = types.ModuleType('tools')
+        lab_tools = types.ModuleType('tools.lab')
+        lab_tools.nightly_desktops = types.SimpleNamespace(cell=lambda status, reason, **more: dict(status=status, **more))
+        spec = importlib.util.spec_from_file_location('nightly_dispatch', Path(__file__).with_name('nightly.py'))
+        controller = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'tools': tools, 'tools.lab': lab_tools}), patch.object(sys, 'path', sys.path[:]):
+            spec.loader.exec_module(controller)
+        with patch.dict(os.environ, NIGHTLY_LIVE='yes'), patch.object(private, 'run') as run:
+            run.side_effect = lambda _, lane, __: dict.fromkeys(private.LANES[lane], 'cleanup' if lane == 'b2' else 'passed')
+            result = controller.providers(self.version, 'a' * 40)
+        self.assertEqual(run.call_args_list, [call(self.version, lane, 'a' * 40) for lane in private.LANES])
+        self.assertEqual(set(result), set(report.NAMES))
+        self.assertEqual(result['b2']['status'], 'red')
+        self.assertEqual(result['gcs']['status'], 'green')
+        self.assertEqual(result['s3']['status'], 'green')
+        self.assertEqual(result['r2']['status'], 'green')
+
+    def test_existing_report_without_new_provider_rows_can_still_publish(self):
+        rows = {name: dict(status='green') for name in report.NAMES if name not in ('b2', 'gcs')}
+        result = dict(date='2026-12-25T00:00:00Z', release='v' + self.version, desktops=[], providers=rows)
+        rendering = report.summary(result, [], {})
+        self.assertIn('🟢 S3', rendering)
+        self.assertNotIn('Backblaze B2', rendering)
+        self.assertNotIn('Google Cloud Storage', rendering)
 
     def test_failed_return_never_green(self):
         result = dict(build='a' * 40, checks=dict.fromkeys(private.LANES['drives'], 'passed'))

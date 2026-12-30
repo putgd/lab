@@ -11,7 +11,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 NS = 'nightly-providers'
-LANES = {'stores': ('s3', 'r2'), 'imgur': ('imgur',), 'drives': ('proton-drive', 'google-drive', 'dropbox')}
+LANES = {
+    'stores': ('s3', 'r2'),
+    'imgur': ('imgur',),
+    'drives': ('proton-drive', 'google-drive', 'dropbox'),
+    'b2': ('b2',),
+    'gcs': ('gcs',),
+}
 
 
 def transfer(action):
@@ -58,6 +64,9 @@ def pod(version, lane='drives', enroll=False, commit=None):
     if lane == 'stores':
         volumes.append(dict(name='stores', secret=dict(secretName='object-stores', defaultMode=0o400)))
         mounts.append(dict(name='stores', mountPath='/stores', readOnly=True))
+    if lane in ('b2', 'gcs'):
+        volumes.append(dict(name='login', secret=dict(secretName=lane + '-login', defaultMode=0o400)))
+        mounts.append(dict(name='login', mountPath='/provider-login', readOnly=True))
     init = dict(name='prepare', image=image, command=['/lab-test/prepare'],
                 volumeMounts=[runner, dict(name='sessions', mountPath='/sessions')])
     desktop = dict(name='desktop', image=image, command=['/lab-test/start', 'enroll' if enroll else lane, version, commit or 'enroll'],
