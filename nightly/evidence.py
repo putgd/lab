@@ -208,7 +208,7 @@ def compact(result, rows, local):
                     raise ValueError('Invalid retry')
                 cells[flow]['attempts'] = [dict(status=c['status']) for c in (first, final)]
         clean['desktops'].append(dict(desktop=name, cells=cells))
-    for name in report.NAMES:
+    for name in report.provider_names(result['providers']):
         cell = result['providers'][name]
         reason = cell['reasonCode']
         if private.STATUS[reason][0] != cell['status']:

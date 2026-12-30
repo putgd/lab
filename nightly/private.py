@@ -11,7 +11,15 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 NS = 'nightly-providers'
-LANES = {'stores': ('s3', 'r2'), 'imgur': ('imgur',), 'drives': ('proton-drive', 'google-drive', 'dropbox')}
+LANES = {
+    'stores': ('s3', 'r2'),
+    'imgur': ('imgur',),
+    'drives': ('proton-drive', 'google-drive', 'dropbox'),
+    'b2': ('b2',),
+    'gcs': ('gcs',),
+}
+# Leave time for desktop checks and publication if a new provider is unavailable.
+LANE_DEADLINES = {'b2': 900, 'gcs': 1500}
 
 
 def transfer(action):
@@ -58,6 +66,9 @@ def pod(version, lane='drives', enroll=False, commit=None):
     if lane == 'stores':
         volumes.append(dict(name='stores', secret=dict(secretName='object-stores', defaultMode=0o400)))
         mounts.append(dict(name='stores', mountPath='/stores', readOnly=True))
+    if lane in ('b2', 'gcs'):
+        volumes.append(dict(name='login', secret=dict(secretName=lane + '-login', defaultMode=0o400)))
+        mounts.append(dict(name='login', mountPath='/provider-login', readOnly=True))
     init = dict(name='prepare', image=image, command=['/lab-test/prepare'],
                 volumeMounts=[runner, dict(name='sessions', mountPath='/sessions')])
     desktop = dict(name='desktop', image=image, command=['/lab-test/start', 'enroll' if enroll else lane, version, commit or 'enroll'],
@@ -76,7 +87,8 @@ def pod(version, lane='drives', enroll=False, commit=None):
                 annotations={'lab.put.gd/name': 'Nightly sign-in' if enroll else 'Nightly providers'},
                 labels={'mode': 'enroll' if enroll else 'check'}),
                 spec=dict(automountServiceAccountToken=False, enableServiceLinks=False, restartPolicy='Never',
-                          activeDeadlineSeconds=7200 if enroll else 2400, terminationGracePeriodSeconds=45,
+                          activeDeadlineSeconds=7200 if enroll else LANE_DEADLINES.get(lane, 2400),
+                          terminationGracePeriodSeconds=45,
                           volumes=volumes, initContainers=init_containers, containers=[desktop]))
 
 

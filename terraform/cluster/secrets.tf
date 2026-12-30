@@ -74,5 +74,6 @@ resource "helm_release" "secret_store" {
   name       = "secret-store"
   namespace  = kubernetes_namespace_v1.external_secrets.metadata[0].name
   chart      = "${path.module}/secret-store"
+  version    = yamldecode(file("${path.module}/secret-store/Chart.yaml")).version
   depends_on = [helm_release.external_secrets, kubernetes_secret_v1.aws_key, kubernetes_namespace_v1.nightly, kubernetes_namespace_v1.providers]
 }

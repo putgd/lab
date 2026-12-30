@@ -94,6 +94,26 @@ class Evidence(unittest.TestCase):
             self.assertFalse(pending.exists())
         run.assert_called_once()
 
+    def test_flushes_a_pending_report_from_before_b2_and_gcs(self):
+        queued = self.clean()
+        del queued['providers']['b2'], queued['providers']['gcs']
+        pending = self.root / 'pending.json'
+        evidence.save(pending, queued)
+        version = '26.1225.11795-nightly'
+        run = Mock(return_value=dict(self.result, release='v' + version))
+        with patch.object(evidence, 'read', return_value=None), patch.object(evidence, 'add', return_value='verified') as add, \
+             patch.object(report, 'publish'):
+            evidence.scheduled(self.root, version, self.rows, self.local, self.labels, run)
+        old, new = add.call_args_list
+        self.assertEqual(old.args[0], evidence.record(self.version))
+        self.assertIn('🟢 S3', old.args[1])
+        self.assertNotIn('Backblaze B2', old.args[1])
+        self.assertEqual(new.args[0], evidence.record(version))
+        self.assertIn('🟢 Backblaze B2', new.args[1])
+        self.assertIn('🟢 Google Cloud Storage', new.args[1])
+        self.assertFalse(pending.exists())
+        run.assert_called_once()
+
     def test_screenshots_and_record_resume_together(self):
         import base64
         import hashlib

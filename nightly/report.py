@@ -8,7 +8,15 @@ import urllib.request
 ISSUE = 'https://api.github.com/repos/putgd/put.gd-desktop/issues/1003'
 MARK = {'green': '🟢', 'red': '🔴', 'not_run': '⚪', 'unsupported': '➖'}
 NAMES = {'s3': 'S3', 'r2': 'R2', 'proton-drive': 'Proton Drive', 'google-drive': 'Google Drive',
-         'dropbox': 'Dropbox', 'imgur': 'Imgur (anonymous)'}
+         'dropbox': 'Dropbox', 'imgur': 'Imgur (anonymous)', 'b2': 'Backblaze B2', 'gcs': 'Google Cloud Storage'}
+
+
+def provider_names(providers):
+    # Pending reports from before these two lanes have neither row.
+    added = {'b2', 'gcs'}
+    if added.isdisjoint(providers):
+        return [name for name in NAMES if name not in added]
+    return list(NAMES)
 
 
 def publication_time(value):
@@ -47,8 +55,8 @@ def summary(result, local, labels):
                 raise ValueError('Invalid recording row')
             lines.append(f"- {MARK[row['cells']['long_recording']['status']]} {row['desktop']}")
     lines += ['', '#### Live destination tests on Mint', '']
-    for provider, label in NAMES.items():
-        lines.append(f"- {MARK[result['providers'][provider]['status']]} {label}")
+    for provider in provider_names(result['providers']):
+        lines.append(f"- {MARK[result['providers'][provider]['status']]} {NAMES[provider]}")
     lines += ['', '🟢 Passed · 🔴 Failed · ⚪ Not verified · ➖ Unsupported', '',
               'The recording checks use virtual displays. Provider checks use synthetic files.']
     repeats = [row['desktop'] for row in result['desktops'] if any(c.get('attempts') for c in row['cells'].values())]

@@ -35,7 +35,7 @@ provider "aws" {
 # aws.accessKeyId. The cluster can read all of it, so it holds only logins made for tests.
 resource "aws_secretsmanager_secret" "test_logins" {
   name                    = "putgd-lab/test-logins"
-  description             = "JSON with aws (can list), awsNoList, r2, b2 and imgur"
+  description             = "JSON with aws (can list), awsNoList, r2, b2, gcs and imgur"
   recovery_window_in_days = 30
 
   lifecycle {
