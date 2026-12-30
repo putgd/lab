@@ -51,6 +51,7 @@ import zlib
 
 LAB = pathlib.Path(__file__).resolve().parent
 CONFIG = json.loads((LAB / 'lab.json').read_text())
+SFTP_CHECK = 'destination_cards.sftp'  # the only check that gets an SFTP server beside its desktop
 KUBECTL = ['kubectl', '--kubeconfig', str(pathlib.Path.home() / '.kube/lab-agent')]
 CI_IMAGES = 'putgd/putgd-ci'  # on ghcr.io, public
 STARTED = time.monotonic()
@@ -1351,6 +1352,12 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
         else:
             values.update(putgd=f'putgd:{version}-{package}', catalog=f'putgd:{version}-catalog',
                           title=f'{recipes} on {desktop}, {version}')
+            if SFTP_CHECK in recipes.split(','):
+                # A pod waits for all its images. Without this one, the other checks still run and this one says that it is blocked.
+                if has_image(f"http://{CONFIG['registry']}/v2/{CONFIG['sftp'].replace(':', '/manifests/')}"):
+                    values['sftp'] = CONFIG['sftp']
+                else:
+                    say(desktop, f"{CONFIG['sftp']} is not in the lab registry, so {SFTP_CHECK} can't run")
     else:
         settings['privateSource'] = dict(identity, package=package, harness=source.commit)
         if ci is not None:
