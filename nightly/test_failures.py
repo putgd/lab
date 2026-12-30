@@ -110,17 +110,18 @@ class Failures(unittest.TestCase):
     def test_a_slow_read_and_a_slow_write_cost_only_their_own_desktop(self):
         self.check('editor.redo', 'failed', 'aurora-appimage-1')
         self.check('editor.redo', 'failed', 'mint-ubuntu24.04-2')
-        real = {'wanted': failures.wanted, 'copy': failures.copy}
+        real = {'wanted': failures.wanted, 'copy': failures.copy, 'receipt': Path.read_text}
 
         def slow(name):
             def wait(where, *rest):
-                if 'aurora' in str(where if name == 'wanted' else rest[0]):
+                if 'aurora' in str(rest[0] if name == 'copy' else where) and (name != 'receipt' or where.name == 'receipt.json'):
                     time.sleep(20)
                 return real[name](where, *rest)
             return wait
         for hour, name in enumerate(real):
             began = time.monotonic()
-            with patch.object(failures, name, slow(name)), patch.object(failures, 'SECONDS', .5):
+            where, what = (Path, 'read_text') if name == 'receipt' else (failures, name)
+            with patch.object(where, what, slow(name)), patch.object(failures, 'SECONDS', .5):
                 said = self.keep(NOW + datetime.timedelta(hours=hour))[0]
             self.assertLess(time.monotonic() - began, 10)
             self.assertIn('1 desktops incomplete', said)

@@ -23,6 +23,10 @@ TOGETHER = 240              # for all of them, the run has ten minutes left afte
 NAME = re.compile(r'[0-9]{8}-[0-9]{6}-[a-z]+-v[0-9.]+(-nightly)?')
 
 
+class TimeIsUp(Exception):
+    """Not an OSError, or the handler around a read would take it for a damaged file and go on without a limit."""
+
+
 def wanted(run):
     """(file, its place below the check's folder) of each check in the folder RUN that failed or couldn't run."""
     for row in json.loads((run / 'results.json').read_text())['results']:
@@ -52,7 +56,7 @@ def copy(files, target):
 def limited(seconds):
     """Whatever happens inside ends after that time, also a read or write that is slow."""
     def over(*_):
-        raise TimeoutError
+        raise TimeIsUp
     before = signal.signal(signal.SIGALRM, over)
     signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
@@ -130,7 +134,7 @@ def fill(work, root, tag, tier, now):
                 folder = folder or store.add(name)
                 sizes[name] += need         # also if the copy ends early: rather too much than too little
                 copy(files, folder / desktop.name)
-        except (OSError, ValueError, KeyError, TypeError):      # too slow, or one damaged reply: it costs only its own pictures
+        except (TimeIsUp, OSError, ValueError, KeyError, TypeError):      # too slow, or one damaged reply: it costs only its own pictures
             late += 1
     return f'Pictures of failed checks: kept {sizes[name] / 1e6:.0f} MB' + (f', {late} desktops incomplete' if late else '')
 
