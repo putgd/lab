@@ -211,7 +211,8 @@ def upload_and_remove(lane, profile, credentials, source):
 
     def submit():
         try:
-            return call('upload.files', paths=[str(source)], profileId=identity, installation='system')
+            return call('upload.files', paths=[str(source)], profileId=identity, installation='system',
+                        sensitiveText='report')
         except Refused as error:
             if error.args != ('initializing',):
                 raise
@@ -241,7 +242,8 @@ def upload_and_remove(lane, profile, credentials, source):
         reachable = status == 200 and hashlib.sha256(data).hexdigest() == digest
         if profile['settings']['linkMode'] == 'signed':
             unsigned = parts._replace(query='').geturl()
-            reachable = reachable and bool(parts.query) and download(unsigned, 1)[0] in (401, 403)
+            validity = urllib.parse.parse_qs(parts.query).get('X-Goog-Expires')
+            reachable = reachable and validity == ['86400'] and download(unsigned, 1)[0] in (401, 403)
 
     targets = [history_id]
     prepared = call('delete.prepare', ids=targets)

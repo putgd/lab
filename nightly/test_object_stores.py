@@ -62,12 +62,12 @@ class ObjectStores(unittest.TestCase):
             self.assertEqual(runner.object_store_uploads('gcs'), 'cleanup')
         self.assertEqual(upload.call_count, 2)
 
-    def signed_upload(self, replies, foreign=False, delete_status='removed', history_status='removed'):
+    def signed_upload(self, replies, foreign=False, delete_status='removed', history_status='removed', validity=86400):
         data = b'synthetic'
         digest = hashlib.sha256(data).hexdigest()
         owner = dict(providerId='gcs', profileId='nightly-gcs-signed')
         profile = dict(id=owner['profileId'], provider='gcs', settings=dict(linkMode='signed'))
-        url = 'https://storage.googleapis.com/example/object?signature=synthetic'
+        url = f'https://storage.googleapis.com/example/object?X-Goog-Expires={validity}&signature=synthetic'
         receipt = dict(destination=owner, publicationId='run',
                        objectReference=dict(key='', sha256=digest))
         row = dict(operationId='operation', profileId=profile['id'], uploadStatus='uploaded',
@@ -85,6 +85,7 @@ class ObjectStores(unittest.TestCase):
                 self.assertEqual(params, dict(ids=['file'], acknowledgement='confirmed'))
             if method == 'upload.files':
                 self.assertEqual(params['profileId'], profile['id'])
+                self.assertEqual(params['sensitiveText'], 'report')
             if method == 'history.detail' and 'delete.inspect' in methods:
                 return dict(row, remoteStatus=history_status, deleteOperationId='delete', link='')
             return {
@@ -124,6 +125,13 @@ class ObjectStores(unittest.TestCase):
         self.assertEqual(status, 'failed')
         self.assertFalse(marker)
         self.assertIn('delete.confirm', methods)
+
+    def test_signed_link_with_wrong_validity_still_cleans_up(self):
+        status, marker, methods, reads, _ = self.signed_upload([(200, b'synthetic')], validity=3600)
+        self.assertEqual(status, 'failed')
+        self.assertFalse(marker)
+        self.assertIn('delete.confirm', methods)
+        self.assertEqual(len(reads), 1)
 
     def test_unknown_deletion_leaves_recovery_marker(self):
         status, marker, _, _, _ = self.signed_upload([(200, b'synthetic'), (403, b'')], delete_status='unknown')
