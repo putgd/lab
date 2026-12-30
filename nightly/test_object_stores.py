@@ -62,7 +62,7 @@ class ObjectStores(unittest.TestCase):
             self.assertEqual(runner.object_store_uploads('gcs'), 'cleanup')
         self.assertEqual(upload.call_count, 2)
 
-    def signed_upload(self, replies, foreign=False, delete_status='removed'):
+    def signed_upload(self, replies, foreign=False, delete_status='removed', history_status='removed'):
         data = b'synthetic'
         digest = hashlib.sha256(data).hexdigest()
         owner = dict(providerId='gcs', profileId='nightly-gcs-signed')
@@ -85,6 +85,8 @@ class ObjectStores(unittest.TestCase):
                 self.assertEqual(params, dict(ids=['file'], acknowledgement='confirmed'))
             if method == 'upload.files':
                 self.assertEqual(params['profileId'], profile['id'])
+            if method == 'history.detail' and 'delete.inspect' in methods:
+                return dict(row, remoteStatus=history_status, deleteOperationId='delete', link='')
             return {
                 'upload.files': dict(operationId='operation'),
                 'operation.inspect': dict(state='completed', items=[dict(uploadStatus='uploaded', artifact=dict(id='file'))]),
@@ -109,21 +111,27 @@ class ObjectStores(unittest.TestCase):
             return result, (root / 'gcs').exists(), methods, download.call_args_list, url
 
     def test_signed_link_and_exact_history_deletion(self):
-        status, marker, methods, reads, link = self.signed_upload([(200, b'synthetic'), (403, b''), (404, b'')])
-        self.assertEqual(status, 'passed')
-        self.assertFalse(marker)
-        self.assertIn('delete.confirm', methods)
-        self.assertEqual(reads, [call(link, len(b'synthetic') + 1),
-                                 call(link.split('?')[0], 1), call(link, 1)])
+        for denied in (401, 403):
+            with self.subTest(denied=denied):
+                status, marker, methods, reads, link = self.signed_upload([(200, b'synthetic'), (denied, b'')])
+                self.assertEqual(status, 'passed')
+                self.assertFalse(marker)
+                self.assertEqual(methods[-3:], ['delete.confirm', 'delete.inspect', 'history.detail'])
+                self.assertEqual(reads, [call(link, len(b'synthetic') + 1), call(link.split('?')[0], 1)])
 
     def test_failed_read_still_cleans_up_its_own_file(self):
-        status, marker, methods, _, _ = self.signed_upload([(500, b''), (404, b'')])
+        status, marker, methods, _, _ = self.signed_upload([(500, b'')])
         self.assertEqual(status, 'failed')
         self.assertFalse(marker)
         self.assertIn('delete.confirm', methods)
 
     def test_unknown_deletion_leaves_recovery_marker(self):
         status, marker, _, _, _ = self.signed_upload([(200, b'synthetic'), (403, b'')], delete_status='unknown')
+        self.assertEqual(status, 'cleanup')
+        self.assertTrue(marker)
+
+    def test_keeps_recovery_marker_until_history_confirms_deletion(self):
+        status, marker, _, _, _ = self.signed_upload([(200, b'synthetic'), (403, b'')], history_status='present')
         self.assertEqual(status, 'cleanup')
         self.assertTrue(marker)
 

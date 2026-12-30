@@ -102,6 +102,7 @@ class Controller(unittest.TestCase):
             if lane in ('b2', 'gcs'):
                 self.assertEqual(secrets, {lane + '-login'})
                 self.assertEqual(manifest['metadata']['name'], lane)
+                self.assertLess(manifest['spec']['activeDeadlineSeconds'], 2400)
                 claim, = [v['persistentVolumeClaim'] for v in manifest['spec']['volumes']
                           if 'persistentVolumeClaim' in v]
                 self.assertEqual(claim['claimName'], lane)

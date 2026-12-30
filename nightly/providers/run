@@ -241,7 +241,7 @@ def upload_and_remove(lane, profile, credentials, source):
         reachable = status == 200 and hashlib.sha256(data).hexdigest() == digest
         if profile['settings']['linkMode'] == 'signed':
             unsigned = parts._replace(query='').geturl()
-            reachable = reachable and bool(parts.query) and download(unsigned, 1)[0] == 403
+            reachable = reachable and bool(parts.query) and download(unsigned, 1)[0] in (401, 403)
 
     targets = [history_id]
     prepared = call('delete.prepare', ids=targets)
@@ -255,7 +255,10 @@ def upload_and_remove(lane, profile, credentials, source):
     if (stopped['state'] != 'completed' or removed['historyId'] != history_id
             or removed['status'] not in ('removed', 'already_missing')):
         return 'cleanup'
-    if parts and download(link, 1)[0] != 404:
+    # A public cache can still serve the bytes after the provider deletes this version.
+    # Confirm History recorded the provider's deletion of the exact receipt.
+    after = call('history.detail', id=history_id)
+    if after.get('remoteStatus') != removed['status'] or after.get('deleteOperationId') != deleted:
         return 'cleanup'
     marker.unlink()
     return 'passed' if reachable else 'failed'

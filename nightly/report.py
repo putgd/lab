@@ -11,6 +11,14 @@ NAMES = {'s3': 'S3', 'r2': 'R2', 'proton-drive': 'Proton Drive', 'google-drive':
          'dropbox': 'Dropbox', 'imgur': 'Imgur (anonymous)', 'b2': 'Backblaze B2', 'gcs': 'Google Cloud Storage'}
 
 
+def provider_names(providers):
+    # Pending reports from before these two lanes have neither row.
+    added = {'b2', 'gcs'}
+    if added.isdisjoint(providers):
+        return [name for name in NAMES if name not in added]
+    return list(NAMES)
+
+
 def publication_time(value):
     if not isinstance(value, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', value):
         raise ValueError('Invalid publication time')
@@ -47,11 +55,8 @@ def summary(result, local, labels):
                 raise ValueError('Invalid recording row')
             lines.append(f"- {MARK[row['cells']['long_recording']['status']]} {row['desktop']}")
     lines += ['', '#### Live destination tests on Mint', '']
-    for provider, label in NAMES.items():
-        # Previously queued reports have neither of the new lanes.
-        if provider in ('b2', 'gcs') and provider not in result['providers']:
-            continue
-        lines.append(f"- {MARK[result['providers'][provider]['status']]} {label}")
+    for provider in provider_names(result['providers']):
+        lines.append(f"- {MARK[result['providers'][provider]['status']]} {NAMES[provider]}")
     lines += ['', '🟢 Passed · 🔴 Failed · ⚪ Not verified · ➖ Unsupported', '',
               'The recording checks use virtual displays. Provider checks use synthetic files.']
     repeats = [row['desktop'] for row in result['desktops'] if any(c.get('attempts') for c in row['cells'].values())]

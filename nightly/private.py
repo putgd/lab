@@ -18,6 +18,8 @@ LANES = {
     'b2': ('b2',),
     'gcs': ('gcs',),
 }
+# Leave time for desktop checks and publication if a new provider is unavailable.
+LANE_DEADLINES = {'b2': 900, 'gcs': 1500}
 
 
 def transfer(action):
@@ -85,7 +87,8 @@ def pod(version, lane='drives', enroll=False, commit=None):
                 annotations={'lab.put.gd/name': 'Nightly sign-in' if enroll else 'Nightly providers'},
                 labels={'mode': 'enroll' if enroll else 'check'}),
                 spec=dict(automountServiceAccountToken=False, enableServiceLinks=False, restartPolicy='Never',
-                          activeDeadlineSeconds=7200 if enroll else 2400, terminationGracePeriodSeconds=45,
+                          activeDeadlineSeconds=7200 if enroll else LANE_DEADLINES.get(lane, 2400),
+                          terminationGracePeriodSeconds=45,
                           volumes=volumes, initContainers=init_containers, containers=[desktop]))
 
 
