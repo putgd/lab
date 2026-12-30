@@ -78,7 +78,7 @@ in
 
       [Service]
       UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP WAYLAND_DISPLAY DISPLAY
-      ExecStart=${pkgs.dbus}/bin/dbus-run-session -- ${pkgs.kdePackages.kwin}/bin/kwin_wayland --virtual --width 1920 --height 1080 --socket parent-0
+      ExecStart=${pkgs.dbus}/bin/dbus-run-session -- ${pkgs.kdePackages.kwin}/bin/kwin_wayland --no-lockscreen --virtual --width 1920 --height 1080 --socket parent-0
       ExecStartPost=${pkgs.coreutils}/bin/timeout 10 ${pkgs.bash}/bin/sh -c 'until [ -S "$XDG_RUNTIME_DIR/parent-0" ]; do sleep 0.05; done'
       TimeoutStopSec=3
       Restart=on-failure
