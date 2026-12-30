@@ -306,6 +306,29 @@ def pod(name, what, cancelled=None):
         time.sleep(1)
 
 
+def commands_ready(where, what, limit=120):
+    """Waits until the desktop can run commands. NixOS sets up its program path while it boots,
+    a moment after its container counts as running."""
+    started = time.monotonic()
+    tries = 0
+    while True:
+        tries += 1
+        try:
+            run(*KUBECTL, 'exec', where, '--', 'runuser', '-u', 'lab', '--', 'true',
+                timeout=started + limit - time.monotonic())
+            break
+        except subprocess.TimeoutExpired as error:
+            raise Failed(f'{what} started, but did not answer a command within {limit} seconds.') from error
+        except Failed as error:
+            if 'executable file not found' not in str(error):
+                raise
+            if time.monotonic() + 1 >= started + limit:
+                raise Failed(f'{what} started, but NixOS did not set up its programs within {limit} seconds.') from error
+        time.sleep(1)
+    if tries > 1:
+        say(what, f'waited {time.monotonic() - started:.0f} s for NixOS to set up its programs')
+
+
 def follow(name, log, line_seen):
     """Copies the job's output to a file until line_seen returns true or the job ends. True if it passed."""
     seen = 0
@@ -1345,6 +1368,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     else:
         session.start(name, 'desktop', values)
     where = pod(name, desktop)
+    if config['image'].startswith('nixos:'):
+        commands_ready(where, desktop)
     if trial is not None:
         pair.transfer(trial, run, [*KUBECTL, 'exec', '-i', where, '--'])
     if gpu is not None:
