@@ -137,7 +137,8 @@ class Controller(unittest.TestCase):
                 ([(True, 'nothing'), (False, 'nothing')], 'not_run', None, 0)):
             left = list(tries)
 
-            def test(desktop, tag, script, node, title):
+            def test(desktop, tag, script, node, title, cancelled):
+                self.assertFalse(cancelled.is_set())
                 self.assertEqual((desktop, tag), ('kubuntu', f'putgd:{self.version}-ubuntu26.04'))
                 self.assertTrue(script.is_file())
                 found = left.pop(0)
@@ -150,6 +151,22 @@ class Controller(unittest.TestCase):
                     patch.object(controller.lab, 'LOGS', Path(folder)), patch.object(controller.lab, 'test', test):
                 result = controller.mcp(self.version)
                 self.assertEqual((result['status'], result.get('observedBuild'), len(left)), (status, seen, unused))
+
+    def test_mcp_never_waits_for_a_place_beyond_its_limit(self):
+        controller, asked = self.controller(), []
+
+        def pods(*command, **_):
+            asked.append(command)
+            self.assertLess(len(asked), 50)
+            return b'{"items": []}'  # no place, ever
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(controller, 'MCP_WAIT', .2), \
+                patch.object(controller.lab, 'LOGS', Path(folder)), patch.object(controller.lab, 'start') as start, \
+                patch.object(controller.lab, 'run', pods), patch.object(controller.lab, 'remove') as remove:
+            result = controller.mcp(self.version)
+        self.assertEqual(result['status'], 'not_run')
+        start.assert_called_once()
+        remove.assert_called_once_with(start.call_args.args[0])
 
     def test_controller_runs_every_private_lane_for_a_new_release(self):
         controller = self.controller()

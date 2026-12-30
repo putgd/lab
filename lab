@@ -518,7 +518,7 @@ def build(source, package, *, private=None, cancelled=None, baseline=None, sessi
     return tag
 
 
-def test(desktop, putgd, script, node, title, *, settings=None, ci=None):
+def test(desktop, putgd, script, node, title, *, settings=None, ci=None, cancelled=None):
     """Runs one script on a fresh desktop. True if it passed."""
     what = f'{script.stem} on {desktop}'
     name = f'test-{RUN}-{secrets.token_hex(2)}'
@@ -530,7 +530,11 @@ def test(desktop, putgd, script, node, title, *, settings=None, ci=None):
         values.update(private=True)
         values['settings'].update(profile=config.get('checks'), ciArtifacts=ci.settings())
     start(name, 'desktop', values)
-    where = pod(name, what)
+    try:
+        where = pod(name, what, cancelled)
+    except Failed:
+        remove(name)  # or it could still start later, beside something else
+        raise
     if ci is not None:
         try:
             ci.send(sys.modules[__name__], where)

@@ -15,10 +15,12 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
 LAB = pathlib.Path(__file__).resolve().parents[1]
+MCP_WAIT = 600
 RELEASES = 'https://api.github.com/repos/putgd/put.gd-desktop/releases'
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader('lab', str(LAB / 'lab'))
@@ -70,11 +72,25 @@ def recording(source, version, desktop, node):
 
 
 def mcp(version):
-    """put.gd's own tests of its MCP tools, once, with the published package. A second try only when they couldn't run."""
-    verdict = putgd.cell(assertion='the tests did not run')
+    """put.gd's own tests of its MCP tools, once, with the published package. A second try only when they couldn't run.
+    The report never waits for a free place for them: after MCP_WAIT seconds nothing starts any more. What runs then
+    ends within the desktop's own 15 minutes."""
+    verdict, late = putgd.cell(assertion='the tests did not run'), threading.Event()
+    clock = threading.Timer(MCP_WAIT, late.set)
+    clock.daemon = True
+    clock.start()
+    try:
+        return mcp_tries(version, verdict, late)
+    finally:
+        clock.cancel()
+
+
+def mcp_tries(version, verdict, late):
     for _ in range(2):
+        if late.is_set():
+            break
         try:
-            passed = lab.test('kubuntu', f'putgd:{version}-ubuntu26.04', LAB / 'tests/mcp_tools.py', '', version)
+            passed = lab.test('kubuntu', f'putgd:{version}-ubuntu26.04', LAB / 'tests/mcp_tools.py', '', version, cancelled=late)
             log = lab.LOGS / 'test-kubuntu-mcp_tools.log'
             ends = re.findall(r'^MCP tests (passed|failed) at ([0-9a-f]{40})$', log.read_text(errors='replace'), re.M)
         except (lab.Failed, OSError, subprocess.SubprocessError) as problem:
@@ -150,10 +166,10 @@ def run(version, folder, release=None):
         result['driver'] = source.commit
         tools = pool.submit(mcp, version)  # beside the others, on a desktop of its own
         result['desktops'] = list(pool.map(lambda r: row(source, version, *r), rows))
-        result['mcp'] = tools.result()
         # Both tests load the processor. Start them after the suite, one on each GPU vendor.
         result['desktops'].extend(pool.map(lambda r: recording(source, version, *r),
                                             [('kubuntu', 'lab71'), ('aurora', 'lab66')]))
+        result['mcp'] = tools.result()
     builds = {c['observedBuild'] for r in result['desktops'] for c in r['cells'].values() if c.get('observedBuild')}
     if len(builds) > 1:
         raise lab.Failed('The receipts disagree about the build')
