@@ -401,6 +401,14 @@ def run(lab, putgd, args, root, deadline):
                     print('Matrix screenshots skipped', flush=True)
         finally:
             lab.LOGS = previous
+            if args.scheduled:
+                save(root, report)      # before the pictures, which must never cost a result
+                try:
+                    import failures
+                    report['pictures'] = failures.keep(tmp, root / 'failures', args.tag, args.tier)
+                except Exception:
+                    report['pictures'] = 'Pictures of failed checks: none kept'
+                print(report['pictures'], flush=True)
     passed = all(row['passed'] == row['planned'] for row in results)
     report['stage'] = 'passed' if passed else 'incomplete'
     save(root, report)
