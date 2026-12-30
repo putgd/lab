@@ -177,10 +177,14 @@ def check_junit(path):
         raise ValueError('Empty or skipped contracts')
 
 
-# One report per surface suite. Older sources write a single one.
-surface = sorted(Path('build/contracts/surface-tests').glob('*.xml')) or [Path('build/contracts/surface-tests.xml')]
+# One report per surface suite, and none may be missing. Older sources write a single report.
+surface = ['surface-tests.xml']
+folder = Path('build/contracts/surface-tests')
+if folder.is_dir():
+    names = {Path(suite).stem + '.xml' for suite in contracts.suites('surface', pin)}
+    surface = [f'surface-tests/{name}' for name in sorted(names | {path.name for path in folder.glob('*.xml')})]
 for name, validate in [('lab-contracts.json', check_lab), ('lab-contracts.log', check_log),
-                       *((path.relative_to('build/contracts'), check_junit) for path in surface),
+                       *((name, check_junit) for name in surface),
                        ('desktop-provenance.xml', check_junit)]:
     try:
         validate(Path('build/contracts') / name)

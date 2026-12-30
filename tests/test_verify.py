@@ -19,7 +19,10 @@ def suite_command(name):
     return [sys.executable, name]
 
 def suites(group, root):
-    assert group == 'lab' and (root / 'tests/desktop/test_removed.py').is_file()
+    assert (root / 'tests/desktop/test_removed.py').is_file()
+    if group == 'surface':
+        return ['tests/desktop/test_a.py', 'tests/desktop/test_b.py']
+    assert group == 'lab'
     return ['tests/desktop/test_removed.py']
 
 if __name__ == '__main__':
@@ -43,7 +46,8 @@ if __name__ == '__main__':
             else:
                 (output / 'surface-tests').mkdir(exist_ok=True)
                 (output / 'surface-tests/test_a.xml').write_text(good)
-                (output / 'surface-tests/test_b.xml').write_text(xml.get(failure, good))
+                if failure != 'lost surface':
+                    (output / 'surface-tests/test_b.xml').write_text(xml.get(failure, good))
     if group == 'lab' and args:
         part = '::Case::test_one' if failure == 'parts' else ''
         rows = [] if failure == 'omitted' else [dict(command=['tests/desktop/test_removed.py' + part])]
@@ -247,6 +251,12 @@ sys.exit(os.environ['FAIL'] == '{name}')
                     self.assertIn('Invalid or missing ' + name, log)
                 self.assertNotIn('Traceback', log)
                 shutil.rmtree(self.root / 'tmp')
+
+    def test_one_lost_surface_report_fails_beside_the_others(self):
+        self.staged()
+        log = self.verify(self.calls(OLD), 'lost surface', 1)
+        self.assertIn('Invalid or missing surface-tests/test_b.xml', log)
+        self.assertNotIn('Invalid or missing surface-tests/test_a.xml', log)
 
     def test_desktop_unittest_skip_on_stderr_fails_even_with_green_provenance(self):
         self.staged()
