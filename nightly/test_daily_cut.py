@@ -456,7 +456,9 @@ class Selection(unittest.TestCase):
             providers = Mock()
             receipt = {'cells': {'flow': {'observedBuild': OTHER}}}
             main.__globals__.update(providers=providers, row=Mock(return_value=receipt),
-                                    recording=Mock(return_value=receipt), mcp=Mock(return_value=receipt['cells']['flow']))
+                                    recording=Mock(return_value=receipt), McpTests=Mock())
+            tests = main.__globals__['McpTests'].return_value.result
+            tests.return_value = receipt['cells']['flow']
             with self.assertRaisesRegex(RuntimeError, 'published nightly'):
                 run(VERSION, 'folder', RELEASE)
             providers.assert_not_called()
@@ -473,5 +475,5 @@ class Selection(unittest.TestCase):
 
             lab.has_image.return_value = True
             desktop.nightly_desktops.cell.return_value = dict(status='not_run')
-            main.__globals__['mcp'].return_value = dict(status='green', observedBuild=OTHER)
+            tests.return_value = dict(status='green', observedBuild=OTHER)
             self.assertEqual(run(VERSION, 'folder', RELEASE)['mcp']['status'], 'not_run')

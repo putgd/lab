@@ -20,7 +20,7 @@ import time
 import urllib.request
 
 LAB = pathlib.Path(__file__).resolve().parents[1]
-MCP_WAIT = 600
+MCP_LIMIT = 900
 RELEASES = 'https://api.github.com/repos/putgd/put.gd-desktop/releases'
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader('lab', str(LAB / 'lab'))
@@ -71,26 +71,32 @@ def recording(source, version, desktop, node):
     return dict(desktop=desktop + ' (appimage)', host=node, cells=cells, evidence=str(lab.LOGS))
 
 
-def mcp(version):
-    """put.gd's own tests of its MCP tools, once, with the published package. A second try only when they couldn't run.
-    The report never waits for a free place for them: after MCP_WAIT seconds nothing starts any more. What runs then
-    ends within the desktop's own 15 minutes."""
-    verdict, late = putgd.cell(assertion='the tests did not run'), threading.Event()
-    clock = threading.Timer(MCP_WAIT, late.set)
-    clock.daemon = True
-    clock.start()
-    try:
-        return mcp_tries(version, verdict, late)
-    finally:
-        clock.cancel()
+class McpTests(threading.Thread):
+    """put.gd's own tests of its MCP tools, once, with the published package, beside the other desktops. The report
+    never waits for them longer than MCP_LIMIT after their start, whatever the lab does. main() removes their job."""
+    def __init__(self, version):
+        super().__init__(daemon=True)
+        self.version, self.late, self.verdict = version, threading.Event(), None
+        self.ends = time.monotonic() + MCP_LIMIT
+        self.start()
+
+    def run(self):
+        self.verdict = mcp(self.version, self.late)
+
+    def result(self):
+        self.join(max(0, self.ends - time.monotonic()))
+        self.late.set()
+        return self.verdict or putgd.cell(assertion='the tests did not end in time')
 
 
-def mcp_tries(version, verdict, late):
+def mcp(version, late):
+    """The verdict of the tests. A second try only when they couldn't run."""
+    verdict = putgd.cell(assertion='the tests did not run')
     for _ in range(2):
         if late.is_set():
             break
         try:
-            passed = lab.test('kubuntu', f'putgd:{version}-ubuntu26.04', LAB / 'tests/mcp_tools.py', '', version, cancelled=late)
+            passed = lab.test('kubuntu', f'putgd:{version}-ubuntu26.04', LAB / 'tests/mcp_tools.py', '', version)
             log = lab.LOGS / 'test-kubuntu-mcp_tools.log'
             ends = re.findall(r'^MCP tests (passed|failed) at ([0-9a-f]{40})$', log.read_text(errors='replace'), re.M)
         except (lab.Failed, OSError, subprocess.SubprocessError) as problem:
@@ -161,15 +167,15 @@ def run(version, folder, release=None):
     if missing:
         subprocess.run([LAB / 'images/putgd.sh', version, *missing], check=True)
     result = {'scheduled': len(sys.argv) == 1, 'release': f'v{version}', 'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
-    with concurrent.futures.ThreadPoolExecutor(len(rows) + 1) as pool:
+    with concurrent.futures.ThreadPoolExecutor(len(rows)) as pool:
         source = lab.Harness()
         result['driver'] = source.commit
-        tools = pool.submit(mcp, version)  # beside the others, on a desktop of its own
+        tools = McpTests(version)
         result['desktops'] = list(pool.map(lambda r: row(source, version, *r), rows))
         # Both tests load the processor. Start them after the suite, one on each GPU vendor.
         result['desktops'].extend(pool.map(lambda r: recording(source, version, *r),
                                             [('kubuntu', 'lab71'), ('aurora', 'lab66')]))
-        result['mcp'] = tools.result()
+    result['mcp'] = tools.result()
     builds = {c['observedBuild'] for r in result['desktops'] for c in r['cells'].values() if c.get('observedBuild')}
     if len(builds) > 1:
         raise lab.Failed('The receipts disagree about the build')

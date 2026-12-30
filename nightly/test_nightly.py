@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from unittest.mock import call, patch
@@ -137,8 +139,7 @@ class Controller(unittest.TestCase):
                 ([(True, 'nothing'), (False, 'nothing')], 'not_run', None, 0)):
             left = list(tries)
 
-            def test(desktop, tag, script, node, title, cancelled):
-                self.assertFalse(cancelled.is_set())
+            def test(desktop, tag, script, node, title):
                 self.assertEqual((desktop, tag), ('kubuntu', f'putgd:{self.version}-ubuntu26.04'))
                 self.assertTrue(script.is_file())
                 found = left.pop(0)
@@ -149,24 +150,25 @@ class Controller(unittest.TestCase):
 
             with self.subTest(tries=tries), tempfile.TemporaryDirectory() as folder, \
                     patch.object(controller.lab, 'LOGS', Path(folder)), patch.object(controller.lab, 'test', test):
-                result = controller.mcp(self.version)
+                result = controller.McpTests(self.version).result()
                 self.assertEqual((result['status'], result.get('observedBuild'), len(left)), (status, seen, unused))
 
-    def test_mcp_never_waits_for_a_place_beyond_its_limit(self):
-        controller, asked = self.controller(), []
+    def test_the_report_never_waits_long_for_the_mcp_tests(self):
+        controller, answer, asked = self.controller(), threading.Event(), []
 
-        def pods(*command, **_):
-            asked.append(command)
-            self.assertLess(len(asked), 50)
-            return b'{"items": []}'  # no place, ever
+        def stuck(*_):
+            asked.append(1)
+            answer.wait(10)  # a cluster that says nothing
+            raise controller.lab.Failed('no answer')
 
-        with tempfile.TemporaryDirectory() as folder, patch.object(controller, 'MCP_WAIT', .2), \
-                patch.object(controller.lab, 'LOGS', Path(folder)), patch.object(controller.lab, 'start') as start, \
-                patch.object(controller.lab, 'run', pods), patch.object(controller.lab, 'remove') as remove:
-            result = controller.mcp(self.version)
-        self.assertEqual(result['status'], 'not_run')
-        start.assert_called_once()
-        remove.assert_called_once_with(start.call_args.args[0])
+        with patch.object(controller, 'MCP_LIMIT', .1), patch.object(controller.lab, 'test', stuck):
+            tests = controller.McpTests(self.version)
+            began = time.monotonic()
+            self.assertEqual(tests.result()['status'], 'not_run')
+            self.assertLess(time.monotonic() - began, 5)
+            answer.set()
+            tests.join(5)
+        self.assertEqual(asked, [1])  # nothing starts after the report went on
 
     def test_controller_runs_every_private_lane_for_a_new_release(self):
         controller = self.controller()
