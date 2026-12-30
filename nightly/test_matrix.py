@@ -42,7 +42,7 @@ class Matrix(unittest.TestCase):
         self.publish = Mock()
 
         def dispatch(config, desktop, package, names, tag):
-            return Mock(requested=tuple(names), rejection=None, run=None, termination=None)
+            return Mock(requested=tuple(names), rejection=None, run=None, termination=None, expected={})
 
         self.publisher = SimpleNamespace(publish=self.publish, flush=Mock(), ProvenanceError=ValueError,
                                          TransportError=ConnectionError, dispatch=dispatch)
@@ -268,6 +268,18 @@ class Matrix(unittest.TestCase):
         self.assertEqual(row['passed'], 0)
         self.assertEqual(row['failed'], ['editor.undo'])
         self.assertEqual(row['unverified'], ['editor.redo', 'editor.save'])
+
+    def test_a_known_failure_is_named_and_still_counts_as_failed(self):
+        names = ['editor.undo', 'editor.redo', 'editor.save']
+        expected = {'editor.undo': dict(result='failed', issue=2821), 'editor.redo': dict(result='failed'),
+                    'editor.save': dict(result='passed')}
+        for delivery, known in ((SimpleNamespace(rejection=None, expected=expected), {'editor.undo': 2821}),
+                                (SimpleNamespace(rejection=None), None), (None, None)):
+            row = dict(planned=3, passed=1, failed=names[:2], unverified=[])
+            with contextlib.redirect_stdout(io.StringIO()) as told:
+                matrix.summarize({}, [('mint', 'ubuntu24.04', names)], [row], [delivery])
+            self.assertEqual((row['passed'], row['failed'], row.get('known')), (1, names[:2], known))
+            self.assertIn('2 failed (1 known), 0 unverified' if known else '2 failed, 0 unverified', told.getvalue())
 
     def test_queue_integrity_failure_does_not_start_workers(self):
         self.publisher.flush.side_effect = ValueError('invalid queue')
