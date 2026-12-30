@@ -9,6 +9,8 @@ Only pin reviewed code. The driver runs inside a controller with publishing acce
   server. Failed or unverified local checks get one retry on a fresh desktop. The report names retried desktops.
 - After these checks, Kubuntu on lab71 and Aurora on lab66 record a virtual monitor under load for two minutes.
   These use the AMD and Intel workers. They do not exercise a physical panel.
+- Beside them, one more Kubuntu desktop runs put.gd's own [tests of its MCP tools](../tests/mcp_tools.py) with
+  the published package. They get a second try only when they could not run.
 - Five private Mint desktops check eight destinations once per release. They run S3 and R2, anonymous Imgur,
   Proton Drive, Google Drive and Dropbox, Backblaze B2, and Google Cloud Storage. The report separates these
   from the desktop rows. Each provider run
