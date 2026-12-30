@@ -314,12 +314,15 @@ def commands_ready(where, what, limit=120):
     while True:
         tries += 1
         try:
-            run(*KUBECTL, 'exec', where, '--', 'runuser', '-u', 'lab', '--', 'true', timeout=30)
+            run(*KUBECTL, 'exec', where, '--', 'runuser', '-u', 'lab', '--', 'true',
+                timeout=started + limit - time.monotonic())
             break
-        except (Failed, subprocess.TimeoutExpired) as error:
-            if isinstance(error, Failed) and 'executable file not found' not in str(error):
+        except subprocess.TimeoutExpired as error:
+            raise Failed(f'{what} started, but did not answer a command within {limit} seconds.') from error
+        except Failed as error:
+            if 'executable file not found' not in str(error):
                 raise
-            if time.monotonic() - started >= limit:
+            if time.monotonic() + 1 >= started + limit:
                 raise Failed(f'{what} started, but NixOS did not set up its programs within {limit} seconds.') from error
         time.sleep(1)
     if tries > 1:
