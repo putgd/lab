@@ -24,6 +24,7 @@ def suites(group, root):
 
 if __name__ == '__main__':
     assert os.environ['USER'] == 'putgd-ci' and 'PUTGD_MAP_HARNESS' not in os.environ
+    assert 'GIT_NO_LAZY_FETCH' not in os.environ
     group, *args = sys.argv[1:]
     print('call', group, *args)
     output = Path('build/contracts')
@@ -36,9 +37,16 @@ if __name__ == '__main__':
         if failure != 'missing reports':
             xml = {'corrupt reports': '<testsuite>', 'empty surface': '<testsuite/>',
                    'skipped surface': '<testsuite><testcase><skipped/></testcase></testsuite>'}
-            (output / 'surface-tests.xml').write_text(xml.get(failure, '<testsuite><testcase/></testsuite>'))
+            good = '<testsuite><testcase/></testsuite>'
+            if failure == 'one report':
+                (output / 'surface-tests.xml').write_text(good)
+            else:
+                (output / 'surface-tests').mkdir(exist_ok=True)
+                (output / 'surface-tests/test_a.xml').write_text(good)
+                (output / 'surface-tests/test_b.xml').write_text(xml.get(failure, good))
     if group == 'lab' and args:
-        rows = [] if failure == 'omitted' else [dict(command=['tests/desktop/test_removed.py'])]
+        part = '::Case::test_one' if failure == 'parts' else ''
+        rows = [] if failure == 'omitted' else [dict(command=['tests/desktop/test_removed.py' + part])]
         if failure != 'missing reports':
             report = '{' if failure == 'corrupt reports' else json.dumps(dict(suites=rows))
             (output / 'lab-contracts.json').write_text(report)
@@ -71,7 +79,7 @@ class VerifyContracts(unittest.TestCase):
         self.bin.mkdir()
         self.pin = str(self.root / 'tmp/test-harness')
         # Only these real commands can run. All other names are private doubles.
-        for name in ('bash', 'cat', 'env', 'grep', 'ln', 'mkdir', 'rm'):
+        for name in ('bash', 'cat', 'env', 'grep', 'ln', 'mkdir', 'nproc', 'rm'):
             (self.bin / name).symlink_to(shutil.which(name))
         (self.bin / 'python3').symlink_to(sys.executable)
         self.command('chown', 'exit 0')
@@ -142,7 +150,7 @@ sys.exit(os.environ['FAIL'] == 'provenance')
             self.write(f'tests/desktop/test_{name}.py', f"""
 import os, shutil, sys
 from pathlib import Path
-assert 'PUTGD_MAP_HARNESS' not in os.environ
+assert os.environ['PUTGD_MAP_HARNESS'] == str(Path.cwd() / 'tmp/test-harness')
 assert os.environ['CI'] == 'true'
 sleep = Path(shutil.which('sleep'))
 assert sleep == Path.cwd() / 'tmp/bin/sleep' and sleep.resolve().name == 'gnusleep'
@@ -186,6 +194,15 @@ sys.exit(os.environ['FAIL'] == '{name}')
                       'EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796\n', log)
         self.assertFalse(any(p.is_file() for p in self.system.rglob('*')))
         self.assertIn('ffmpeg', log)
+        self.assertIn('fonts-noto-core', log)
+
+    def test_parts_of_a_suite_and_a_single_surface_report_are_accepted(self):
+        self.staged()
+        for output in ('parts', 'one report'):
+            with self.subTest(output=output):
+                self.verify(self.calls(OLD), output)
+                shutil.rmtree(self.root / 'tmp')
+                shutil.rmtree(self.root / 'build')
 
     def test_chrome_failures_remove_sources_and_never_fall_back_to_a_direct_install(self):
         self.staged()
@@ -223,10 +240,10 @@ sys.exit(os.environ['FAIL'] == '{name}')
 
     def test_bad_reports_are_all_diagnosed_even_when_the_runners_exit_zero(self):
         self.staged()
-        for failure in ('missing reports', 'corrupt reports'):
+        for failure, surface in (('missing reports', 'surface-tests.xml'), ('corrupt reports', 'surface-tests/test_b.xml')):
             with self.subTest(failure=failure):
                 log = self.verify(self.calls(OLD), failure, 1)
-                for name in ('lab-contracts.json', 'lab-contracts.log', 'surface-tests.xml', 'desktop-provenance.xml'):
+                for name in ('lab-contracts.json', 'lab-contracts.log', surface, 'desktop-provenance.xml'):
                     self.assertIn('Invalid or missing ' + name, log)
                 self.assertNotIn('Traceback', log)
                 shutil.rmtree(self.root / 'tmp')
