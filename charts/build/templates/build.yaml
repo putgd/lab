@@ -73,6 +73,17 @@ spec:
                   - key: kubernetes.io/hostname
                     operator: In
                     values: [lab66, lab71]
+      {{- else if eq .Values.verify "contracts" }}
+      # The other machines have four cores. Contracts take longer there, but needn't wait for these two.
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [lab66, lab71]
       {{- end }}
       topologySpreadConstraints: # two builds at once go to two machines
         - maxSkew: 1

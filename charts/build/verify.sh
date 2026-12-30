@@ -11,7 +11,9 @@ case "$VERIFY" in
     echo "== Preparing Python contract dependencies"
     failed=0
     unset PUTGD_MAP_HARNESS PYTHONPATH
-    export GIT_NO_LAZY_FETCH=1 PYTHONDONTWRITEBYTECODE=1
+    # Leave Git's lazy fetching on: some contracts make partial clones of their own. The source's
+    # promisor is /dev/null (build.sh), so an object missing there still fails.
+    export PYTHONDONTWRITEBYTECODE=1
     umask 022
     packages=(dwz psmisc python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr zstd)
     runner=tools/ci/contracts.py
@@ -22,7 +24,7 @@ case "$VERIFY" in
     if [[ -f $stage || -f tools/maintenance/harness.py ]] || grep -q -- '--harness' "$runner"; then
       pinned=true
       if [[ -f tools/maintenance/harness.py ]]; then helper=tools/maintenance/harness.py; fi
-      packages+=(curl ffmpeg fontconfig fonts-liberation gnu-coreutils nodejs python3-gi qemu-utils)
+      packages+=(curl ffmpeg fontconfig fonts-liberation fonts-noto-core gnu-coreutils nodejs python3-gi qemu-utils)
     fi
     bash tools/ci/install-packages.sh --no-install-recommends "${packages[@]}" || failed=1
     if $pinned; then
@@ -96,7 +98,7 @@ EOF
         tests/desktop/test_surface_live_evidence.py::GatePinProvenance \
         tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
         --junitxml=build/contracts/desktop-provenance.xml
-      check desktop "${surface_env[@]}" python3 -B - "$pin" <<'PYTHON'
+      check desktop "${surface_env[@]}" PUTGD_MAP_HARNESS="$pin" python3 -B - "$pin" <<'PYTHON'
 import json
 from pathlib import Path
 import re
@@ -143,7 +145,8 @@ def check_lab(path):
         command = row['command']
         if not isinstance(command, list) or not command or not isinstance(command[-1], str):
             raise ValueError('Invalid lab suite command')
-        ran.add(command[-1])
+        # A long suite runs in parts, each named by its test ids.
+        ran.add(command[-1].partition('::')[0])
     expected = {s for s in contracts.suites('lab', pin) if s.startswith('tests/desktop/')}
     if not expected or expected - ran:
         raise ValueError(f'Missing pinned lab contracts: {sorted(expected - ran)}')
@@ -171,8 +174,15 @@ def check_junit(path):
         raise ValueError('Empty or skipped contracts')
 
 
+# One report per surface suite, and none may be missing. Older sources write a single report.
+surface = ['surface-tests.xml']
+folder = Path('build/contracts/surface-tests')
+if folder.is_dir():
+    names = {Path(suite).stem + '.xml' for suite in contracts.suites('surface', pin)}
+    surface = [f'surface-tests/{name}' for name in sorted(names | {path.name for path in folder.glob('*.xml')})]
 for name, validate in [('lab-contracts.json', check_lab), ('lab-contracts.log', check_log),
-                       ('surface-tests.xml', check_junit), ('desktop-provenance.xml', check_junit)]:
+                       *((name, check_junit) for name in surface),
+                       ('desktop-provenance.xml', check_junit)]:
     try:
         validate(Path('build/contracts') / name)
     except (OSError, ValueError, LookupError, TypeError, ElementTree.ParseError) as error:
