@@ -54,6 +54,9 @@ def summary(result, local, labels):
             if row['desktop'] not in ('kubuntu (appimage)', 'aurora (appimage)'):
                 raise ValueError('Invalid recording row')
             lines.append(f"- {MARK[row['cells']['long_recording']['status']]} {row['desktop']}")
+    # Pending records from before these tests must render as before, too.
+    if 'mcp' in result:
+        lines += ['', '#### Tools for AI helpers (MCP)', '', f"- {MARK[result['mcp']['status']]} put.gd's own tests, on Kubuntu"]
     lines += ['', '#### Live destination tests on Mint', '']
     for provider in provider_names(result['providers']):
         lines.append(f"- {MARK[result['providers'][provider]['status']]} {NAMES[provider]}")

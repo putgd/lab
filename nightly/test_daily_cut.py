@@ -456,7 +456,9 @@ class Selection(unittest.TestCase):
             providers = Mock()
             receipt = {'cells': {'flow': {'observedBuild': OTHER}}}
             main.__globals__.update(providers=providers, row=Mock(return_value=receipt),
-                                    recording=Mock(return_value=receipt))
+                                    recording=Mock(return_value=receipt), McpTests=Mock())
+            tests = main.__globals__['McpTests'].return_value.result
+            tests.return_value = receipt['cells']['flow']
             with self.assertRaisesRegex(RuntimeError, 'published nightly'):
                 run(VERSION, 'folder', RELEASE)
             providers.assert_not_called()
@@ -467,5 +469,11 @@ class Selection(unittest.TestCase):
                 result = run(VERSION, 'folder', RELEASE)
             self.assertEqual(result['published_at'], RELEASE.published_at)
             self.assertEqual(result['build'], SHA)
+            self.assertEqual(result['mcp'], dict(observedBuild=SHA))
             catalog.assert_called_once_with(SHA)
             download.assert_called_once()
+
+            lab.has_image.return_value = True
+            desktop.nightly_desktops.cell.return_value = dict(status='not_run')
+            tests.return_value = dict(status='green', observedBuild=OTHER)
+            self.assertEqual(run(VERSION, 'folder', RELEASE)['mcp']['status'], 'not_run')

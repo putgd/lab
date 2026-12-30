@@ -208,6 +208,10 @@ def compact(result, rows, local):
                     raise ValueError('Invalid retry')
                 cells[flow]['attempts'] = [dict(status=c['status']) for c in (first, final)]
         clean['desktops'].append(dict(desktop=name, cells=cells))
+    if 'mcp' in result:
+        if result['mcp']['status'] not in report.MARK:
+            raise ValueError('Unknown verdict')
+        clean['mcp'] = dict(status=result['mcp']['status'])
     for name in report.provider_names(result['providers']):
         cell = result['providers'][name]
         reason = cell['reasonCode']
@@ -279,6 +283,11 @@ def keep_failures(root, work, version, result):
                     raise ValueError('Unexpected recipe path')
                 target = root / 'failures' / version / relative
                 shutil.copytree(folder, target, symlinks=True)
+    tools = result.get('mcp', {})
+    if tools.get('status', 'green') != 'green' and tools.get('log'):
+        target = root / 'failures' / version
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy(tools['log'], target)
 
 
 def scheduled(root, version, rows, local, labels, run, *, expected=None):
