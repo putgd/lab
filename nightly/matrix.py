@@ -326,8 +326,14 @@ def summarize(report, rows, results, deliveries):
                 continue
             if error == 'transport':
                 row['delivery'] = 'queued'
+        # A check names the issue when it shows a fault that is already known. It still failed.
+        expected = getattr(delivery, 'expected', {})     # no map delivery, or none that could be staged
+        known = {name: expected[name]['issue'] for name in row['failed'] if 'issue' in expected.get(name, {})}
+        if known:
+            row['known'] = known
         print(f"{label}: {row['passed']}/{row['planned']} verified passes, "
-              f"{len(row['failed'])} failed, {len(row['unverified'])} unverified", flush=True)
+              f"{len(row['failed'])} failed" + (f" ({len(known)} known)" if known else '')
+              + f", {len(row['unverified'])} unverified", flush=True)
 
 
 def run(lab, putgd, args, root, deadline):
