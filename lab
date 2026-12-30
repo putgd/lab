@@ -251,7 +251,8 @@ def build_image(source, package, *, pin=False):
 def render(name, chart, values):
     files = LOGS / f'{name}.values.json'
     try:
-        files.write_text(json.dumps(values))
+        # Helm 4.2 loses the values when a JSON file fills whole 4 KiB blocks and has no line break at its end.
+        files.write_text(json.dumps(values) + '\n')
         return run('helm', 'template', name, str(LAB / 'charts' / chart), '--values', str(files))
     finally:
         files.unlink(missing_ok=True)

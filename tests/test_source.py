@@ -418,6 +418,16 @@ class Private(unittest.TestCase):
             image.assert_called_once_with(snap, 'sanitizers' if suite == 'sanitizers' else 'linux-26.04')
 
     @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
+    def test_values_of_any_size_reach_the_chart(self):
+        values = dict(image='example', test='driver', title='')
+        with patch.object(lab, 'LOGS', self.work):
+            for size in (4095, 4096, 4097, 8191, 8192, 12288):
+                values['title'] = ''
+                values['title'] = 'x' * (size - len(json.dumps(values)))
+                with self.subTest(size=size):
+                    self.assertIn(b'/example', lab.render('trial', 'desktop', values))
+
+    @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
     def test_rendered_private_jobs_have_no_creds_or_host_cache(self):
         for chart in ('build', 'desktop'):
             def render(private):
