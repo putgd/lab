@@ -68,10 +68,10 @@ class Choice(unittest.TestCase):
         self.assertNotIn('sftp', self.values('text.three_ways,destination_cards.webdav')[0])
         self.assertEqual(self.values('text.three_ways,destination_cards.sftp')[0]['sftp'], lab.CONFIG['sftp'])
 
-    def test_a_pattern_that_covers_it_gets_the_server_too(self):
-        for recipes in ('destination_cards.*', 'text.*,*.sftp'):
-            self.assertEqual(self.values(recipes)[0]['sftp'], lab.CONFIG['sftp'])
-        self.assertNotIn('sftp', self.values('destinations.*')[0])
+    def test_every_way_to_ask_for_it_gets_the_server_too(self):
+        for recipes in ('destination_cards.*', 'text.*,*.sftp', 'destination_cards', 'destinations.*', 'destinations.sftp'):
+            self.assertEqual(self.values(recipes)[0].get('sftp'), lab.CONFIG['sftp'], recipes)
+        self.assertNotIn('sftp', self.values('destinations.webdav,destination_cards.web*')[0])
 
     def test_a_private_build_gets_it_as_well(self):
         self.assertEqual(self.values('destination_cards.sftp', private=True)[0]['sftp'], lab.CONFIG['sftp'])
