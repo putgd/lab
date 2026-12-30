@@ -50,6 +50,31 @@ class Evidence(unittest.TestCase):
         with patch.dict(self.result['providers']['imgur'], reasonCode='failed'), self.assertRaises(ValueError):
             self.clean()
 
+    def test_mcp_tests(self):
+        before = evidence.render(self.clean(), self.local, self.labels)
+        self.assertNotIn('MCP', before)  # an older pending record stays as it was
+        for status, mark in report.MARK.items():
+            self.result['mcp'] = dict(status=status, assertion='private-text', log='private-text', observedBuild='a' * 40)
+            clean = self.clean()
+            self.assertEqual(clean['mcp'], dict(status=status))
+            text = evidence.render(clean, self.local, self.labels)
+            self.assertIn(f"\n#### Tools for AI helpers (MCP)\n\n- {mark} put.gd's own tests, on Kubuntu\n", text)
+            self.assertNotIn('private-text', text)
+        self.result['mcp'] = dict(status='private-text')
+        with self.assertRaises(ValueError):
+            self.clean()
+
+    def test_keep_the_log_of_failed_mcp_tests(self):
+        work = self.root / 'work'
+        work.mkdir()
+        log = work / 'test-kubuntu-mcp_tools.log'
+        log.write_text('private-text')
+        self.result['desktops'][0]['cells']['region'].pop('attempts')
+        for status, kept in (('green', 0), ('red', 1)):
+            self.result['mcp'] = dict(status=status, log=str(log))
+            evidence.keep_failures(self.root, work, self.version, self.result)
+            self.assertEqual(len(list((self.root / 'failures').rglob('*.log'))), kept)
+
     def test_publication_and_tested_commit(self):
         published = '2026-12-24T23:45:00Z'
         self.result['published_at'] = published

@@ -110,14 +110,49 @@ class Controller(unittest.TestCase):
                 self.assertTrue(secrets.isdisjoint({'b2-login', 'gcs-login'}))
         self.assertEqual(private.pod(self.version, enroll=True)['spec']['containers'][0]['ports'][0]['name'], 'vnc')
 
-    def test_controller_runs_every_private_lane_for_a_new_release(self):
+    def controller(self):
+        """nightly.py with a stand-in for the harness."""
         tools = types.ModuleType('tools')
         lab_tools = types.ModuleType('tools.lab')
-        lab_tools.nightly_desktops = types.SimpleNamespace(cell=lambda status, reason, **more: dict(status=status, **more))
+        lab_tools.nightly_desktops = types.SimpleNamespace(cell=lambda status='not_run', assertion='', **more: dict(status=status, **more))
         spec = importlib.util.spec_from_file_location('nightly_dispatch', Path(__file__).with_name('nightly.py'))
         controller = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {'tools': tools, 'tools.lab': lab_tools}), patch.object(sys, 'path', sys.path[:]):
             spec.loader.exec_module(controller)
+        return controller
+
+    def test_mcp_verdicts(self):
+        controller = self.controller()
+        build = 'a' * 40
+        passed, failed = (f'Ran 1 test\nMCP tests {word} at {build}\n' for word in ('passed', 'failed'))
+        broken = controller.lab.Failed('no place')
+        for tries, status, seen, unused in (
+                ([(True, passed), None], 'green', build, 1),
+                ([(False, failed), None], 'red', build, 1),   # a failed test gets no second try
+                ([(False, passed), None], 'red', build, 1),   # the exit code has to agree
+                ([(True, failed), None], 'red', build, 1),
+                ([(True, ''), (True, passed)], 'green', build, 0),
+                ([broken, (True, passed)], 'green', build, 0),
+                ([broken, broken], 'not_run', None, 0),
+                ([(True, 'nothing'), (False, 'nothing')], 'not_run', None, 0)):
+            left = list(tries)
+
+            def test(desktop, tag, script, node, title):
+                self.assertEqual((desktop, tag), ('kubuntu', f'putgd:{self.version}-ubuntu26.04'))
+                self.assertTrue(script.is_file())
+                found = left.pop(0)
+                if isinstance(found, Exception):
+                    raise found
+                (controller.lab.LOGS / f'test-{desktop}-{script.stem}.log').write_text(found[1])
+                return found[0]
+
+            with self.subTest(tries=tries), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(controller.lab, 'LOGS', Path(folder)), patch.object(controller.lab, 'test', test):
+                result = controller.mcp(self.version)
+                self.assertEqual((result['status'], result.get('observedBuild'), len(left)), (status, seen, unused))
+
+    def test_controller_runs_every_private_lane_for_a_new_release(self):
+        controller = self.controller()
         with patch.dict(os.environ, NIGHTLY_LIVE='yes'), patch.object(private, 'run') as run:
             run.side_effect = lambda _, lane, __: dict.fromkeys(private.LANES[lane], 'cleanup' if lane == 'b2' else 'passed')
             result = controller.providers(self.version, 'a' * 40)

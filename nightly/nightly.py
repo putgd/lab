@@ -69,6 +69,24 @@ def recording(source, version, desktop, node):
     return dict(desktop=desktop + ' (appimage)', host=node, cells=cells, evidence=str(lab.LOGS))
 
 
+def mcp(version):
+    """put.gd's own tests of its MCP tools, once, with the published package. A second try only when they couldn't run."""
+    verdict = putgd.cell(assertion='the tests did not run')
+    for _ in range(2):
+        try:
+            passed = lab.test('kubuntu', f'putgd:{version}-ubuntu26.04', LAB / 'tests/mcp_tools.py', '', version)
+            log = lab.LOGS / 'test-kubuntu-mcp_tools.log'
+            ends = re.findall(r'^MCP tests (passed|failed) at ([0-9a-f]{40})$', log.read_text(errors='replace'), re.M)
+        except (lab.Failed, OSError, subprocess.SubprocessError) as problem:
+            verdict = putgd.cell(assertion=str(problem)[-500:])
+            continue
+        verdict['log'] = str(log)
+        if ends:
+            word, build = ends[-1]
+            return {**verdict, **putgd.cell('green' if passed and word == 'passed' else 'red', observedBuild=build)}
+    return verdict
+
+
 def providers(version, commit):
     live = os.environ.get('NIGHTLY_LIVE') == 'yes'
     checks = {}
@@ -127,10 +145,12 @@ def run(version, folder, release=None):
     if missing:
         subprocess.run([LAB / 'images/putgd.sh', version, *missing], check=True)
     result = {'scheduled': len(sys.argv) == 1, 'release': f'v{version}', 'date': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
-    with concurrent.futures.ThreadPoolExecutor(len(rows)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(len(rows) + 1) as pool:
         source = lab.Harness()
         result['driver'] = source.commit
+        tools = pool.submit(mcp, version)  # beside the others, on a desktop of its own
         result['desktops'] = list(pool.map(lambda r: row(source, version, *r), rows))
+        result['mcp'] = tools.result()
         # Both tests load the processor. Start them after the suite, one on each GPU vendor.
         result['desktops'].extend(pool.map(lambda r: recording(source, version, *r),
                                             [('kubuntu', 'lab71'), ('aurora', 'lab66')]))
@@ -138,6 +158,8 @@ def run(version, folder, release=None):
     if len(builds) > 1:
         raise lab.Failed('The receipts disagree about the build')
     result['build'] = next(iter(builds), None)
+    if result['mcp'].get('observedBuild') not in (None, result['build']):
+        result['mcp'] = {**result['mcp'], **putgd.cell(assertion='the tests ran with another build')}
     if release:
         if result['build'] != release.sha:
             raise lab.Failed('The receipts do not identify the published nightly commit')
