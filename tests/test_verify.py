@@ -83,7 +83,7 @@ class VerifyContracts(unittest.TestCase):
         self.bin.mkdir()
         self.pin = str(self.root / 'tmp/test-harness')
         # Only these real commands can run. All other names are private doubles.
-        for name in ('bash', 'cat', 'env', 'grep', 'ln', 'mkdir', 'nproc', 'rm'):
+        for name in ('bash', 'cat', 'env', 'grep', 'ln', 'mkdir', 'rm'):
             (self.bin / name).symlink_to(shutil.which(name))
         (self.bin / 'python3').symlink_to(sys.executable)
         self.command('chown', 'exit 0')

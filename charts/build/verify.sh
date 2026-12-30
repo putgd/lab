@@ -14,9 +14,6 @@ case "$VERIFY" in
     # Leave Git's lazy fetching on: some contracts make partial clones of their own. The source's
     # promisor is /dev/null (build.sh), so an object missing there still fails.
     export PYTHONDONTWRITEBYTECODE=1
-    # One suite per CPU of the pod's limit in build.yaml, not per CPU of a larger machine.
-    cpus=$(nproc)
-    export PYTHON_CPU_COUNT=$((cpus < 10 ? cpus : 10))
     umask 022
     packages=(dwz psmisc python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr zstd)
     runner=tools/ci/contracts.py
