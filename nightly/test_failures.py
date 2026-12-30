@@ -2,6 +2,7 @@ import datetime
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -37,7 +38,7 @@ class Failures(unittest.TestCase):
         return folder
 
     def keep(self, now=NOW):
-        said = failures.keep(self.work, self.root, TAG, 'nightly', now)
+        said = failures.fill(self.work, self.root, TAG, 'nightly', now)
         return said, sorted(str(f.relative_to(self.root)).split('/', 1)[1] for f in self.root.rglob('*') if f.is_file() and f.name != 'kept.json')
 
     def test_only_what_did_not_pass_and_only_pictures_logs_and_result(self):
@@ -99,16 +100,40 @@ class Failures(unittest.TestCase):
         with patch.object(failures, 'MOST', 100):
             self.assertIn('too many', self.keep(NOW + datetime.timedelta(hours=1))[0])
 
-    def test_little_space_and_a_slow_copy_are_said_and_nothing_else(self):
+    def test_little_space_is_said_and_nothing_copied(self):
         self.check('editor.redo', 'failed')
         self.free = failures.FREE
         said, files = self.keep()
         self.free = 10**12
         self.assertEqual((files, 'too little space' in said), ([], True))
-        with patch.object(failures, 'SECONDS', 0):
-            self.assertIn('1 desktops incomplete', self.keep(NOW + datetime.timedelta(hours=1))[0])
-        with patch.object(failures, 'TOGETHER', 0):
-            self.assertIn('1 desktops incomplete', self.keep(NOW + datetime.timedelta(hours=2))[0])
+
+    def test_a_slow_read_and_a_slow_write_cost_only_their_own_desktop(self):
+        self.check('editor.redo', 'failed', 'aurora-appimage-1')
+        self.check('editor.redo', 'failed', 'mint-ubuntu24.04-2')
+        real = {'wanted': failures.wanted, 'copy': failures.copy}
+
+        def slow(name):
+            def wait(where, *rest):
+                if 'aurora' in str(where if name == 'wanted' else rest[0]):
+                    time.sleep(20)
+                return real[name](where, *rest)
+            return wait
+        for hour, name in enumerate(real):
+            began = time.monotonic()
+            with patch.object(failures, name, slow(name)), patch.object(failures, 'SECONDS', .5):
+                said = self.keep(NOW + datetime.timedelta(hours=hour))[0]
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertIn('1 desktops incomplete', said)
+            new = max(f for f in self.root.iterdir() if f.is_dir())
+            self.assertEqual([f.name for f in new.iterdir()], ['mint-ubuntu24.04-2'])
+
+    def test_the_run_goes_on_when_all_of_it_is_too_slow_or_breaks(self):
+        self.check('editor.redo', 'failed')
+        self.assertIn('kept 0 MB', failures.keep(self.work, self.root, TAG, 'nightly'))      # the real process
+        self.assertTrue(any(self.root.rglob('*.png')))
+        with patch.object(failures, 'TOGETHER', .001):
+            self.assertIn('took too long', failures.keep(self.work, self.root, TAG, 'nightly'))
+        self.assertIn('none kept', failures.keep(self.work, self.root, 'no version', 'nightly'))
 
     def test_a_run_without_failures_leaves_no_folder(self):
         self.check('editor.redo', 'passed')

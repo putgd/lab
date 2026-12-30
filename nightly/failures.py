@@ -1,17 +1,19 @@
-"""Keep the pictures, logs and result of every check that didn't pass, privately and for a few days.
+"""Keep the pictures, logs and result in the folder of every check that didn't pass, privately and for a few days.
 
 They may show anything that was on a test desktop, so they never leave the results volume.
-Nothing here may change a result or hold up a run: each desktop is copied by a process of its own with a time limit.
+Nothing here may change a result or hold up a run: a process of its own does all of it, with a time limit.
+What the driver itself printed lies beside a check's folder, in NAME.log. The harness doesn't search that for logins, so it isn't kept.
 """
+import contextlib
 import datetime
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
-import time
 
 DAYS = 7
 MOST = 3 * 10**9            # all folders together
@@ -40,17 +42,24 @@ def wanted(run):
                 yield file, Path(name) / file.relative_to(folder)
 
 
-def copy(desktop, target, most):
-    """Copy what is wanted of one DESKTOP's folder, at most MOST bytes. Runs in its own process."""
-    left = most
-    for results in sorted(desktop.glob('*/results.json')):
-        for file, place in wanted(results.parent):
-            left -= file.stat().st_size
-            if left < 0:
-                return False
-            (target / place).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            shutil.copyfile(file, target / place, follow_symlinks=False)
-    return True
+def copy(files, target):
+    for file, place in files:
+        (target / place).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        shutil.copyfile(file, target / place, follow_symlinks=False)
+
+
+@contextlib.contextmanager
+def limited(seconds):
+    """Whatever happens inside ends after that time, also a read or write that is slow."""
+    def over(*_):
+        raise TimeoutError
+    before = signal.signal(signal.SIGALRM, over)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def size(folder):
@@ -90,10 +99,9 @@ class Store:
         return self.root / name
 
 
-def keep(work, root, tag, tier, now=None):
+def fill(work, root, tag, tier, now):
     """Copy what didn't pass below WORK. Says in one line how it went."""
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    store, until = Store(root), time.monotonic() + TOGETHER
+    store = Store(root)
     oldest = f'{now - datetime.timedelta(days=DAYS):%Y%m%d-%H%M%S}'
     for name in sorted(store.names):
         if name[:15] < oldest:
@@ -106,34 +114,37 @@ def keep(work, root, tag, tier, now=None):
     sizes[name] = 0
     for desktop in sorted({results.parent.parent for results in Path(work).rglob('results.json')}):
         try:
-            need = sum(file.stat().st_size for results in desktop.glob('*/results.json') for file, _ in wanted(results.parent))
-        except (OSError, ValueError, KeyError, TypeError):      # one damaged reply costs only its own pictures
+            with limited(SECONDS):
+                files = [found for results in sorted(desktop.glob('*/results.json')) for found in wanted(results.parent)]
+                need = sum(file.stat().st_size for file, _ in files)
+                if not files:
+                    continue
+                while sum(sizes.values()) + need > MOST and len(sizes) > 1:
+                    first = min(sizes)
+                    store.drop(first)
+                    del sizes[first]
+                if sum(sizes.values()) + need > MOST:
+                    return 'Pictures of failed checks: stopped, there are too many'
+                if shutil.disk_usage(store.root.parent).free - need < FREE:
+                    return 'Pictures of failed checks: stopped, too little space is free'
+                folder = folder or store.add(name)
+                sizes[name] += need         # also if the copy ends early: rather too much than too little
+                copy(files, folder / desktop.name)
+        except (OSError, ValueError, KeyError, TypeError):      # too slow, or one damaged reply: it costs only its own pictures
             late += 1
-            continue
-        if not need:
-            continue
-        while sum(sizes.values()) + need > MOST and len(sizes) > 1:
-            first = min(sizes)
-            store.drop(first)
-            del sizes[first]
-        if sum(sizes.values()) + need > MOST:
-            return 'Pictures of failed checks: stopped, there are too many'
-        if shutil.disk_usage(store.root.parent).free - need < FREE:
-            return 'Pictures of failed checks: stopped, too little space is free'
-        left = min(SECONDS, until - time.monotonic())
-        if left <= 0:
-            late += 1
-            continue
-        folder = folder or store.add(name)
-        try:
-            subprocess.run([sys.executable, '-B', __file__, str(desktop), str(folder / desktop.name), str(need)],
-                           timeout=left, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except subprocess.SubprocessError:
-            late += 1
-        sizes[name] = size(folder)
     return f'Pictures of failed checks: kept {sizes[name] / 1e6:.0f} MB' + (f', {late} desktops incomplete' if late else '')
+
+
+def keep(work, root, tag, tier):
+    """In a process of its own, which ends with its time: the run goes on, whatever this one hangs on."""
+    try:
+        done = subprocess.run([sys.executable, '-B', __file__, str(work), str(root), tag, tier], timeout=TOGETHER,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except subprocess.TimeoutExpired:
+        return 'Pictures of failed checks: stopped, it took too long'
+    return done.stdout.strip() if done.returncode == 0 else 'Pictures of failed checks: none kept'
 
 
 if __name__ == '__main__':
     os.umask(0o077)
-    sys.exit(0 if copy(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])) else 1)
+    print(fill(*sys.argv[1:], datetime.datetime.now(datetime.timezone.utc)))
