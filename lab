@@ -27,6 +27,7 @@ import concurrent.futures
 from contextlib import contextmanager
 import datetime
 import errno
+import fnmatch
 import functools
 import gzip
 import hashlib
@@ -51,6 +52,8 @@ import zlib
 
 LAB = pathlib.Path(__file__).resolve().parent
 CONFIG = json.loads((LAB / 'lab.json').read_text())
+SFTP_CHECK = 'destination_cards.sftp'  # the only check that gets an SFTP server beside its desktop
+SFTP_NAMES = (SFTP_CHECK, 'destination_cards', 'destinations.sftp')  # the harness also finds it by its group and by its row on the map
 KUBECTL = ['kubectl', '--kubeconfig', str(pathlib.Path.home() / '.kube/lab-agent')]
 CI_IMAGES = 'putgd/putgd-ci'  # on ghcr.io, public
 STARTED = time.monotonic()
@@ -1292,6 +1295,19 @@ def github_artifacts(desktop, args):
     return Artifacts(args.ci_run, args.commit, requested or package)
 
 
+def sftp_image(desktop):
+    """Whether the lab registry has the SFTP server. A pod waits for all its images, so without this one the job goes without:
+    its other checks run, and the one that needs the server says that it couldn't."""
+    try:
+        if has_image(f"http://{CONFIG['registry']}/v2/{CONFIG['sftp'].replace(':', '/manifests/')}"):
+            return True
+        why = f"{CONFIG['sftp']} is not in the lab registry"
+    except (Failed, OSError) as error:
+        why = f'the lab registry gave no answer about its server ({error})'
+    say(desktop, f"{SFTP_CHECK} can't run: {why}")
+    return False
+
+
 def checks(source, desktop, version, recipes, package, node, minutes, red=False, *, gpu=None, archive=None,
            identity=None, session=None, trial=None, delivery=None, comparison=None, compress=False, inventory=None,
            logs=None, ci=None):
@@ -1363,6 +1379,9 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
             values.update(putgd=f'putgd:{nightly}-{package}', catalog=f'putgd:{nightly}-catalog')
         (folder / 'source.json').write_text(json.dumps(settings, indent=2) + '\n')
         values.update(private=True, title=f'Private checks on {desktop}')
+    asked = any(fnmatch.fnmatchcase(name, wanted) for wanted in recipes.split(',') for name in SFTP_NAMES)
+    if trial is None and asked and sftp_image(desktop):
+        values['sftp'] = CONFIG['sftp']
     if session is None:
         start(name, 'desktop', values)
     else:

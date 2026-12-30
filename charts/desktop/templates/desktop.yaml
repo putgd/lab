@@ -139,6 +139,28 @@ spec:
             - { name: putgd, mountPath: /source, readOnly: true }
             - { name: staged-arch, mountPath: /stage }
       {{- end }}
+      {{- with .Values.sftp }}
+      {{- if not $archChecks }}
+      initContainers:
+      {{- end }}
+        # A real SFTP server for the one check that needs it. It runs beside the desktop and ends with it.
+        # It has no probe: if it doesn't come up, only that check says so.
+        - name: sftp
+          image: {{ $.Values.registry }}/{{ . }}
+          restartPolicy: Always
+          command: [/usr/local/bin/beside]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL], add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID, SYS_CHROOT] }
+          volumeMounts:
+            - { name: sftp-server, mountPath: /server }
+            - { name: sftp, mountPath: /client, subPath: client }
+            - { name: sftp, mountPath: /srv/sftp, subPath: files }
+            - { name: sftp-full, mountPath: /srv/sftp/full }
+      {{- end }}
       containers:
         - name: desktop
           image: {{ .Values.registry }}/{{ required "image" .Values.image }}
@@ -202,6 +224,9 @@ spec:
             {{- if .Values.test }}
             - { name: test, mountPath: /lab-test }
             {{- end }}
+            {{- if .Values.sftp }}
+            - { name: sftp, mountPath: /sftp, readOnly: true }
+            {{- end }}
       volumes:
         # Tests may keep put.gd's files here, and put.gd refuses a disk with less than 1 GiB free.
         - { name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }
@@ -221,4 +246,10 @@ spec:
         {{- end }}
         {{- if .Values.test }}
         - { name: test, configMap: { name: {{ .Release.Name }}, defaultMode: 0755 } }
+        {{- end }}
+        {{- if .Values.sftp }}
+        # The server makes its keys and password here, in memory, for this run. The desktop gets only what a person would have.
+        - { name: sftp, emptyDir: { medium: Memory, sizeLimit: 16Mi } }
+        - { name: sftp-server, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
+        - { name: sftp-full, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
         {{- end }}

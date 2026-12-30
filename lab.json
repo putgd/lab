@@ -1,5 +1,6 @@
 {
   "registry": "192.168.68.72:30500",
+  "sftp": "sftp:6dac727acb46",
   "desktops": {
     "gnome": { "image": "gnome:9516bf5c75d5", "package": "fedora45", "checks": "fedora45-gnome-wayland" },
     "gnome44": { "image": "gnome:ad9e0e041027", "package": "fedora44", "checks": "fedora-gnome-wayland" },
