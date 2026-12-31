@@ -41,8 +41,12 @@ variable "desktops_per_worker" {
 
 variable "workers_without_gpu" {
   # The graphics card of lab69 hung 82 times from Dec 29 to 31, 2026. Each time a desktop there could lose its picture or
-  # its whole session. lab70 and lab74 have the same card and kernel, and it never happened there (#109).
-  description = "Workers that don't offer their GPU, so no desktop starts there. Builds and other jobs still do."
+  # its whole session. lab70 and lab74 have the same card and kernel, and no hang in their logs of those days (#109).
+  description = "Workers that offer neither their GPU nor FUSE, so no desktop starts there. Builds and other jobs still do."
   type        = set(string)
   default     = ["lab69"]
+  validation {
+    condition     = alltrue([for name in var.workers_without_gpu : can(regex("^lab[0-9]+$", name))])
+    error_message = "workers_without_gpu must hold names of workers, such as lab69."
+  }
 }

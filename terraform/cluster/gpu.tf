@@ -17,7 +17,7 @@ resource "kubernetes_daemon_set_v1" "gpu" {
   spec {
     selector { match_labels = { app = "gpu" } }
     # Until this pod answers again, its worker refuses every desktop that starts. So an apply restarts none. For each
-    # worker without a quiet mark (this pod would not come back there):
+    # worker without a quiet mark and not in workers_without_gpu (this pod would not come back there):
     # 1. Cordon it, and wait until none of its desktops is still starting. Running ones can stay.
     # 2. Delete its gpu pod, and wait until the new one is ready and the node's allocatable has the right numbers for
     #    both lab.put.gd/gpu and lab.put.gd/fuse.
@@ -28,8 +28,11 @@ resource "kubernetes_daemon_set_v1" "gpu" {
       spec {
         automount_service_account_token = false
         priority_class_name             = "system-node-critical"
-        # A gpu pod ends by itself on a worker that this leaves out. Cordon that worker before the apply, or a desktop that
-        # is just starting there is refused. Running desktops can stay.
+        # To add a worker to workers_without_gpu, without a desktop being refused there:
+        # 1. Cordon it, and wait until none of its desktops is still starting. Running ones can stay.
+        # 2. Apply. Its gpu pod then ends by itself.
+        # 3. Wait until that pod is gone and the node's allocatable has 0 or nothing for lab.put.gd/gpu and lab.put.gd/fuse.
+        # 4. Uncordon it, so that builds can use it again.
         dynamic "affinity" {
           for_each = length(var.workers_without_gpu) > 0 ? [var.workers_without_gpu] : []
           content {
