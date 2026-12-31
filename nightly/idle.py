@@ -126,6 +126,7 @@ class Guard(threading.Thread):
         self.given_up = {}                      # each job, and an event for when it will get no place any more
         self.placed, self.away = set(), set()   # jobs that got one, and jobs that made room
         self.unwanted = set()                   # jobs to delete, until that worked
+        self.on = {}                            # the machine of each desktop, once it was seen on one
         self.done, self.seen = threading.Event(), time.monotonic()
 
     def look(self):
@@ -142,6 +143,7 @@ class Guard(threading.Thread):
         self.seen = time.monotonic()
         late = self.seen > self.starts
         nodes = {p['metadata']['labels']['job-name']: p['spec'].get('nodeName') for p in pods if label(p, 'queue') == 'idle'}
+        self.on.update({name: node for name, node in nodes.items() if node})
         clear = []
         for job in found:
             name = job['metadata']['name']
@@ -262,13 +264,14 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
             guard.away.add(mine.job)    # it was gone before anyone followed it
         if mine.job:
             guard.remove(mine.job)
+        who = f'{row[0]} on {guard.on[mine.job]}' if mine.job in guard.on else row[0]   # a broken machine shows here first
         # Also when its results arrived: a check may have failed because its desktop was already ending.
         if mine.job in guard.away and (delivery.run is None or result['failed'] or result['unverified']):
             if delivery.run is not None:
                 shutil.rmtree(delivery.run)     # the publisher takes no folder that isn't in the record
-            say(f'{row[0]}: made room, its {len(row[2])} checks stay in the queue')
+            say(f'{who}: made room, its {len(row[2])} checks stay in the queue')
             return None
-        say(f"{row[0]}: {result['passed']} passed, {len(result['failed'])} failed, {len(result['unverified'])} without a result"
+        say(f"{who}: {result['passed']} passed, {len(result['failed'])} failed, {len(result['unverified'])} without a result"
             + (f" ({result['batch_error']})" if 'batch_error' in result else '')
             + ''.join(f'\n  failed: {name}' for name in result['failed']))
         return result
