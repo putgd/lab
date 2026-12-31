@@ -107,6 +107,10 @@ spec:
       {{- with .Values.node }}
       nodeSelector: { kubernetes.io/hostname: {{ . }} }
       {{- end }}
+      {{- with .Values.quiet }}
+      # The machine is kept quiet for this very measurement, and only for that one.
+      tolerations: [{ key: lab.put.gd/quiet, operator: Equal, value: {{ . | quote }}, effect: NoSchedule }]
+      {{- end }}
       {{- with .Values.gpuNodes }}
       affinity:
         nodeAffinity:
