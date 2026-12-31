@@ -54,6 +54,26 @@ python3 -B ../lab/nightly/matrix.py v26.1225.11794-nightly --desktop mint --tier
 This command orchestrates a cluster trial. It keeps a summary, discards temporary desktop files
 and never publishes. Use the [direct checks command](../tests/README.md) to inspect private receipts.
 
+## Checks on idle machines
+
+The [idle queue](idle.py) runs the checks that have waited longest, whenever a machine has room. Every check on
+every desktop is sorted by the age of its last public result, and what never ran comes first. It tests the newest
+published nightly and publishes one record per round, in the same way as the matrix controller.
+
+Everything else goes first. Its desktops have a lower priority than any other pod, so Kubernetes removes them when
+something needs their place. They also leave a machine where a build starts, or that has the taint `lab.put.gd/quiet`
+for a measurement. A check that was cut short goes back in the queue and leaves no result. No desktop of the queue
+runs from 12:15 to 13:30 UTC or from 18:15 to 20:40 UTC.
+
+```sh
+nightly/idle.sh status   # what it does now, and its last rounds
+nightly/idle.sh stop     # ends it at once and keeps it off
+nightly/idle.sh start    # turns it on again, within ten minutes
+```
+
+These need the admin login of the lab. A check that fails here may have shared a busy machine. Run it once more on
+a quiet one before you report a bug. Its pictures and logs are under `/results/idle/failures`.
+
 ## Find a nightly result
 
 Follow the details link in [the desktop report](https://github.com/putgd/put.gd-desktop/issues/1003).
