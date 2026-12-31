@@ -174,6 +174,16 @@ class Room(unittest.TestCase):
         self.look()
         self.assertEqual(self.choices(5), ['lab2', 'lab2', 'lab1', 'lab2', 'lab1'])
 
+    def test_leaves_the_last_place_at_the_graphics_chip_to_others(self):
+        self.nodes = [node('lab1', gpu='8')]
+        for others, places in ((0, 7), (6, 1), (7, 0)):
+            with self.subTest(others=others):
+                self.runs = [pod(f'person{n}', 'lab1') for n in range(others)]
+                for person in self.runs:
+                    person['spec']['containers'][0]['resources']['requests']['lab.put.gd/gpu'] = 1
+                self.look()
+                self.assertEqual(self.choices(), ['lab1'] * places)
+
     def test_a_number_it_cannot_read_costs_only_that_machine(self):
         for unread in ('2Pi', 'x', ''):
             with self.subTest(unread=unread):
