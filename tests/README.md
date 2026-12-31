@@ -50,7 +50,8 @@ Neither provides passing evidence.
 
 A measurement needs a machine without other work. An administrator marks it with the taint
 `lab.put.gd/quiet=NAME:NoSchedule`, which keeps new jobs away and makes the [idle queue](../nightly/README.md) leave.
-`lab checks` with `--node MACHINE --quiet NAME` still starts its desktops there. Jobs that already run on the machine
+`lab checks` with `--node MACHINE --quiet NAME` still starts its desktops there. NAME can have lowercase letters,
+digits, dots and hyphens. Jobs that already run on the machine
 stay, so check that it is empty first.
 
 [checks.py](checks.py) is the part that runs on the desktop.

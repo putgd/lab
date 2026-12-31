@@ -62,8 +62,8 @@ published nightly and publishes one record per round, in the same way as the mat
 
 Everything else goes first. Its desktops have a lower priority than any other pod, so Kubernetes removes them when
 something needs their place. They also leave a machine where a build starts, or that has the taint `lab.put.gd/quiet`
-for a measurement. A check that was cut short goes back in the queue and leaves no result. No desktop of the queue
-runs from 12:15 to 13:30 UTC or from 18:15 to 20:40 UTC.
+for a measurement. A check that was cut short keeps its place in the queue and leaves no result. No desktop of
+the queue runs from 12:15 to 13:30 UTC, from 18:15 to 20:40 UTC, or while a scheduled nightly or matrix run is active.
 
 ```sh
 nightly/idle.sh status   # what it does now, and its last rounds
