@@ -15,8 +15,12 @@ resource "kubernetes_daemon_set_v1" "gpu" {
   wait_for_rollout = false # nothing rolls out by itself
   spec {
     selector { match_labels = { app = "gpu" } }
-    # Until this pod answers again, its worker refuses every new desktop. So an apply restarts none: cordon a worker,
-    # delete its gpu pod, wait for the new number in the node's allocatable, then uncordon it.
+    # Until this pod answers again, its worker refuses every desktop that starts. So an apply restarts none. For each
+    # worker without a quiet mark (this pod would not come back there):
+    # 1. Cordon it, and wait until none of its desktops is still starting. Running ones can stay.
+    # 2. Delete its gpu pod, and wait until the new one is ready and the node's allocatable has the right numbers for
+    #    both lab.put.gd/gpu and lab.put.gd/fuse.
+    # 3. Uncordon it.
     strategy { type = "OnDelete" }
     template {
       metadata { labels = { app = "gpu" } }

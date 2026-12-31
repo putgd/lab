@@ -33,4 +33,8 @@ variable "desktops_per_worker" {
   description = "How many containers may use one worker's GPU at once."
   type        = number
   default     = 8
+  validation {
+    condition     = var.desktops_per_worker >= 1 && floor(var.desktops_per_worker) == var.desktops_per_worker
+    error_message = "desktops_per_worker must be a whole number, at least 1."
+  }
 }
