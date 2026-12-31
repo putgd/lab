@@ -74,9 +74,12 @@ def alive(pod):
     return pod['status'].get('phase') in ('Pending', 'Running')
 
 
-def evicted(job):
-    """Kubernetes took its desktop away: charts/desktop has it say so, also when the pod is gone."""
-    return any(c.get('reason') == 'PodFailurePolicy' for c in job['status'].get('conditions', []))
+def end(job):
+    """'evicted' when Kubernetes took its desktop away: charts/desktop has the job say so, also when the pod is gone."""
+    for condition in job['status'].get('conditions', []):
+        if condition['type'] in ('Complete', 'Failed'):
+            return 'evicted' if condition.get('reason') == 'PodFailurePolicy' else condition['type']
+    return None
 
 
 class Guard(threading.Thread):
@@ -85,6 +88,7 @@ class Guard(threading.Thread):
         super().__init__(daemon=True)
         self.lab, self.starts, self.ends, self.over = lab, starts, ends, None
         self.away, self.given_up = set(), {}     # jobs that made room, and an event for each job that will get no place
+        self.complete = set()                   # jobs that ended with success
         self.done, self.seen = threading.Event(), time.monotonic()
 
     def look(self):
@@ -104,10 +108,17 @@ class Guard(threading.Thread):
         self.clear(name for name, node in nodes.items() if self.over or node in taken or late and node is None)
         for job in found:
             if job['kind'] == 'Job' and job['metadata']['name'] in self.given_up and job['metadata']['name'] not in nodes:
-                if evicted(job):
-                    self.away.add(job['metadata']['name'])
-                if any(c['type'] == 'Failed' for c in job['status'].get('conditions', [])):
-                    self.given_up[job['metadata']['name']].set()
+                self.ended(job['metadata']['name'], end(job))
+
+    def ended(self, name, how):
+        if how:
+            self.given_up[name].set()
+        if how in ('evicted', 'Complete'):
+            (self.away if how == 'evicted' else self.complete).add(name)
+
+    def made_room(self, name, announced):
+        """A desktop that is told to stop may still end with success. By itself it does that only after it announced its results."""
+        return name in self.away or name in self.complete and not announced
 
     def clear(self, names):
         names = self.given_up.keys() & set(names) - self.away
@@ -139,7 +150,7 @@ def replaced(module, **functions):
 def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
     """The result of each desktop, or None for one that didn't start or made room."""
     mine, places = threading.local(), threading.Semaphore(WAITING)
-    start, pod, termination = lab.start, lab.pod, lab.desktop_termination
+    start, pod, follow = lab.start, lab.pod, lab.follow
 
     # The scheduled runs share lab.checks and lab.py stays as it is for them. These three see each job of the queue on its way.
     def low(name, chart, values):
@@ -153,11 +164,11 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
             mine.waits = False
             places.release()
 
-    def ended(name, where):
+    def followed(name, log, line_seen):
+        passed = follow(name, log, line_seen)
         with contextlib.suppress(OSError, ValueError, LookupError, lab.Failed, subprocess.SubprocessError):
-            if evicted(json.loads(lab.run(*lab.KUBECTL, 'get', 'job', name, '-o', 'json', timeout=20))):
-                guard.away.add(name)
-        return termination(name, where)
+            guard.ended(name, 'Complete' if passed else end(json.loads(lab.run(*lab.KUBECTL, 'get', 'job', name, '-o', 'json', timeout=20))))
+        return passed
 
     def one(row, delivery):
         places.acquire()
@@ -172,15 +183,16 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
         if delivery.run is None and mine.job in lab.jobs:   # it broke off before its job could say why
             guard.done.wait(2 * LOOK)
         lab.remove(*[mine.job] if mine.job else [])
-        if delivery.run is None and mine.job in guard.away:
+        if delivery.run is None and guard.made_room(mine.job, delivery.announced):
             say(f'{row[0]}: made room, its {len(row[2])} checks stay in the queue')
             return None
         say(f"{row[0]}: {result['passed']} passed, {len(result['failed'])} failed, {len(result['unverified'])} without a result"
+            + (f" ({result['batch_error']})" if 'batch_error' in result else '')
             + ''.join(f'\n  failed: {name}' for name in result['failed']))
         return result
 
     # lab.say includes text from the worker. Only print counts and the names of checks.
-    with replaced(lab, start=low, pod=placed, desktop_termination=ended), open(os.devnull, 'w') as quiet, \
+    with replaced(lab, start=low, pod=placed, follow=followed), open(os.devnull, 'w') as quiet, \
             contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
             concurrent.futures.ThreadPoolExecutor(desktops) as pool:
         return list(pool.map(one, rows, deliveries))

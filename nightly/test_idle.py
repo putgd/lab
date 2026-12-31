@@ -123,6 +123,14 @@ class Room(unittest.TestCase):
         self.assertEqual(self.guard.away, {'one'})
         self.assertEqual([self.guard.given_up[n].is_set() for n in ('one', 'two', 'three')], [True, True, False])
 
+    def test_success_without_results_means_that_it_was_told_to_stop(self):
+        self.runs = [job('one', ('SuccessCriteriaMet', 'CompletionsReached'), ('Complete', 'CompletionsReached')), job('two', ('Failed', 'BackoffLimitExceeded'))]
+        self.look()
+        self.assertTrue(self.guard.given_up['one'].is_set())
+        self.assertTrue(self.guard.made_room('one', False))
+        self.assertFalse(self.guard.made_room('one', True))
+        self.assertFalse(self.guard.made_room('two', False))
+
     def test_ends_when_the_cluster_does_not_answer(self):
         self.guard.seen = 0
         self.guard.done = Mock(wait=Mock(side_effect=[False, True]))
@@ -141,13 +149,13 @@ class Round(unittest.TestCase):
         self.fate, self.started, self.condition = {}, [], 'BackoffLimitExceeded'
         self.lab = SimpleNamespace(
             KUBECTL=['agent'], jobs=set(), LOGS=None, LAB=self.root, Failed=RuntimeError, start=self.start, pod=self.pod,
-            desktop_termination=lambda name, where: None, Harness=Mock(return_value=SimpleNamespace(commit='a' * 40)), checks=self.checks,
+            follow=self.follow, Harness=Mock(return_value=SimpleNamespace(commit='a' * 40)), checks=self.checks,
             remove=lambda *names: self.lab.jobs.difference_update(names), run=lambda *a, **k: json.dumps(job('x', ('Failed', self.condition))),
             CONFIG=dict(nightly=[], desktops={'mint': dict(checks=MINT, package='ubuntu24.04'), 'kde': dict(checks=KDE, package='fedora45')}))
         self.published, self.staged = Mock(), Mock(return_value='record')
         modules = dict(
             map_publish=SimpleNamespace(publish=self.published, stage=self.staged, flush=Mock(), TransportError=ConnectionError,
-                                        dispatch=lambda c, d, p, n, t: SimpleNamespace(requested=tuple(n), run=None, termination=None, rejection=None)),
+                                        dispatch=lambda c, d, p, n, t: SimpleNamespace(requested=tuple(n), run=None, announced=False, termination=None, rejection=None)),
             suite_plan=SimpleNamespace(_pool=lambda profile: ['a.one', 'a.two']))
         inventory = dict(checks=[dict(check=c, results={p: dict(status='never_run') for p in (MINT, KDE)}) for c in ('a.one', 'a.two')])
         surface_map = SimpleNamespace(coverage_inventory=SimpleNamespace(build_inventory=lambda *a: inventory),
@@ -167,6 +175,9 @@ class Round(unittest.TestCase):
         self.assertFalse(cancelled.is_set())
         return name + '-x'
 
+    def follow(self, name, log, line_seen):
+        return self.fate.get(name.removeprefix('checks-')) != 'ended'
+
     def checks(self, source, desktop, version, recipes, package, chosen, minutes, *, delivery):
         name = 'checks-' + desktop
         self.lab.start(name, 'desktop', dict(image='x'))
@@ -174,18 +185,22 @@ class Round(unittest.TestCase):
         fate = self.fate.get(desktop, 'passed')
         if fate == 'broken':
             raise RuntimeError('kubectl exec')
-        if fate == 'ended':
-            self.lab.desktop_termination(name, where)
+        self.assertEqual(where, name + '-x')
+        if not self.lab.follow(name, None, None):
             self.lab.remove(name)
             return [dict(recipe=recipes, result='couldnt-run', reason='private')]
+        if fate in ('stopped', 'lost'):
+            delivery.announced = fate == 'lost'
+            self.lab.remove(name)
+            raise RuntimeError('No results')
         delivery.run = self.root
         self.lab.remove(name)
         return [dict(recipe=r, result=fate, folder=str(self.root), reason='private') for r in recipes.split(',')]
 
     def round(self, publish=True, desktops=2):
-        before = self.lab.start, self.lab.pod, self.lab.desktop_termination
+        before = self.lab.start, self.lab.pod, self.lab.follow
         idle.run(self.lab, None, TAG, 7200, desktops, publish)
-        self.assertEqual((self.lab.start, self.lab.pod, self.lab.desktop_termination), before)
+        self.assertEqual((self.lab.start, self.lab.pod, self.lab.follow), before)
         self.assertFalse(self.lab.jobs)
         return json.loads((idle.STATE / 'tried.json').read_text())
 
@@ -209,6 +224,13 @@ class Round(unittest.TestCase):
         self.assertEqual([d.run for d in self.published.call_args.args[1]], [self.root])
         self.assertIn('kde: made room, its 2 checks stay in the queue', self.output.getvalue())
         self.assertIn('0 failed, 0 without a result', self.output.getvalue())
+
+    def test_a_desktop_that_was_told_to_stop_and_ended_with_success_keeps_its_place(self):
+        self.fate.update(kde='stopped', mint='lost')
+        self.assertEqual(set(self.round()), {MINT + ' a.one', MINT + ' a.two'})
+        self.assertIn('kde: made room', self.output.getvalue())
+        self.assertIn('mint: 0 passed, 0 failed, 2 without a result (worker.', self.output.getvalue())
+        self.published.assert_not_called()
 
     def test_a_desktop_that_ends_by_itself_goes_to_the_back(self):
         self.fate['kde'] = 'ended'
