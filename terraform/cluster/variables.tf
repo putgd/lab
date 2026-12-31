@@ -38,3 +38,11 @@ variable "desktops_per_worker" {
     error_message = "desktops_per_worker must be a whole number, at least 1."
   }
 }
+
+variable "workers_without_gpu" {
+  # The graphics card of lab69 hung 82 times from Dec 29 to 31, 2026. Each time a desktop there could lose its picture or
+  # its whole session. lab70 and lab74 have the same card and kernel, and it never happened there (#109).
+  description = "Workers that don't offer their GPU, so no desktop starts there. Builds and other jobs still do."
+  type        = set(string)
+  default     = ["lab69"]
+}

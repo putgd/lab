@@ -2,6 +2,7 @@
 # "lab.put.gd/gpu" = 1. The GPU is shared, not split: up to desktops_per_worker containers can use it at once.
 # A desktop also asks for 1 CPU and 2 GiB, so a smaller worker is full before it reaches that number.
 # "lab.put.gd/fuse" = 1 is the same for /dev/fuse, which an AppImage needs to start.
+# A worker in workers_without_gpu offers neither, so no desktop starts there.
 
 resource "kubernetes_namespace_v1" "gpu" {
   metadata { name = "gpu" }
@@ -27,6 +28,24 @@ resource "kubernetes_daemon_set_v1" "gpu" {
       spec {
         automount_service_account_token = false
         priority_class_name             = "system-node-critical"
+        # A gpu pod ends by itself on a worker that this leaves out. Cordon that worker before the apply, or a desktop that
+        # is just starting there is refused. Running desktops can stay.
+        dynamic "affinity" {
+          for_each = length(var.workers_without_gpu) > 0 ? [var.workers_without_gpu] : []
+          content {
+            node_affinity {
+              required_during_scheduling_ignored_during_execution {
+                node_selector_term {
+                  match_expressions {
+                    key      = "kubernetes.io/hostname"
+                    operator = "NotIn"
+                    values   = affinity.value
+                  }
+                }
+              }
+            }
+          }
+        }
         container {
           name  = "plugin"
           image = "ghcr.io/squat/generic-device-plugin@sha256:80bb979734d44e73c1a1905c93c9d84a41dcfd1713b71de16650c66188ae6d55"
