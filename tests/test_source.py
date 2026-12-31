@@ -448,6 +448,22 @@ class Private(unittest.TestCase):
         for path in lab.SDK_INPUTS:
             with self.subTest(path=path), patch.dict(files, {path: b'2'}):
                 self.assertEqual(given(), '')
+        self.assertEqual(given(has=OSError), '')
+        with patch.object(source, 'blob', side_effect=lab.Failed('an older commit without one of these files')):
+            self.assertEqual(given(), '')
+
+    @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
+    def test_the_job_that_builds_the_sdk_has_no_login(self):
+        def render(*values):
+            return subprocess.run(['helm', 'template', 'trial', lab.LAB / 'charts/sdk', *values], capture_output=True, text=True)
+        job = render('--set', 'image=example,commit=' + self.head)
+        self.assertEqual(job.returncode, 0, job.stderr)
+        self.assertIn('automountServiceAccountToken: false', job.stdout)
+        self.assertIn(self.head, job.stdout)
+        for word in ('secret', 'hostPath', 'privileged'):
+            self.assertNotIn(word, job.stdout)
+        for value in ('image=example', 'commit=' + self.head):
+            self.assertNotEqual(render('--set', value).returncode, 0)
 
     @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
     def test_the_finished_sdk_is_mounted_read_only(self):

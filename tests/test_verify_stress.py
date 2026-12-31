@@ -84,9 +84,17 @@ class Stress(unittest.TestCase):
         self.assertNotIn('Building the pinned SDK', said)
         self.assertEqual(used, 'finished')
         shutil.rmtree(self.root / 'build')
+        (self.root / 'finished/build/sdk/extra').write_text('finished')
         said, used = check(False)
         self.assertIn('== Building the pinned SDK: the lab has no finished one', said)
         self.assertEqual(used, 'own')
+        self.assertFalse((self.root / 'build/sdk/extra').exists())
+        self.assertFalse((self.root / 'build/sdk-cache.json').exists())
+        shutil.rmtree(self.root / 'build')
+        (self.root / 'finished/build/sdk-cache.json').unlink()      # only half of it arrived
+        said, used = check(True)
+        self.assertEqual(used, 'own')
+        self.assertFalse((self.root / 'build/sdk/extra').exists())
 
     def test_missing_extra_duplicate_skipped_or_failed(self):
         for names in (NAMES[1:], NAMES + ('extra',), NAMES[1:] + (NAMES[1],)):

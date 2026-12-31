@@ -208,7 +208,7 @@ if finished_sdk; then
   echo "== Using the finished SDK"
 else
   echo "== Building the pinned SDK: the lab has no finished one for this source and image"
-  [[ ! -e build/sdk ]] || find build/sdk -delete # one that does not match
+  find build/sdk build/sdk-cache.json build/ci-sdk-environment.json -delete 2>/dev/null || true # one that does not match
   export PUTGD_SDK_JOBS=8
   bash tools/ci/provision-linux-sdk.sh
 fi

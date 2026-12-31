@@ -2,6 +2,7 @@
 # Builds the AWS SDK with put.gd's own scripts, as its CI does, and waits until nightly/sdk.py has collected it.
 set -euo pipefail
 umask 022
+export LC_ALL=C.UTF-8 LANG=C.UTF-8 # as in a check
 mkdir /work/src && cd /work/src # the same path as in a check: it is part of the key
 git init -q
 git fetch -q --depth 1 "$REPOSITORY" "$COMMIT"

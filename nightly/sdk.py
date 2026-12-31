@@ -3,10 +3,12 @@
 The idle queue calls this before a round. Nobody has to look after it: when nightly has a new pin or CI a new test
 image, the registry has no SDK for them. Checks then build their own, and this builds the missing one from the public
 nightly branch, with put.gd's own scripts. The job that builds has no login. Only the controller pushes, and only its
-login may write there: that of the package builds, which run any branch, can't.
+login may write there: that of the package builds, which run any branch, can't. No check can reach the job either. Who
+may start jobs in the lab could, as with any check while it runs. Nothing that is released is built from this SDK.
 """
 import contextlib
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -30,7 +32,7 @@ class Nightly:
             return reply.read()
 
 
-def build(lab, source, image, archive):
+def build(lab, remove, source, image, archive):
     name, digest = f'verify-{lab.RUN}-sdk', []      # lab.pod waits fifteen minutes for a place
 
     def ready(line):
@@ -41,17 +43,18 @@ def build(lab, source, image, archive):
         where = lab.pod(name, 'sdk')
         lab.follow(name, lab.LOGS / 'sdk.log', ready)
         if not digest:
-            raise lab.Failed('The AWS SDK did not build')
+            raise lab.Failed('The AWS SDK did not build:\n' + (lab.LOGS / 'sdk.log').read_text(errors='replace')[-4000:])
         with archive.open('wb') as out:
-            subprocess.run([*lab.KUBECTL, 'exec', where, '--', 'cat', '/work/sdk.tar.gz'], stdout=out, check=True, timeout=300)
+            subprocess.run([*lab.KUBECTL, 'exec', where, '--', 'cat', '/work/sdk.tar.gz'], stdout=out, stderr=subprocess.PIPE,
+                           check=True, timeout=300)
     finally:
-        lab.remove(name)
+        remove(lab, [name])
     if hashlib.sha256(archive.read_bytes()).hexdigest() != digest[0]:
         raise lab.Failed('The AWS SDK arrived damaged')
 
 
-def refresh(lab, state):
-    """One line about what it did, or None when the registry has the SDK already."""
+def refresh(lab, remove, state):
+    """One line about what it did, or None when the registry has the SDK already. REMOVE deletes jobs, as idle.remove."""
     source = Nightly(lab)
     image = lab.build_image(source, 'linux-26.04', pin=True)
     tag, failed = lab.sdk_image(source, image), state / 'sdk-failed'
@@ -61,11 +64,15 @@ def refresh(lab, state):
         if failed.read_text() == tag and time.time() - failed.stat().st_mtime < AGAIN:
             return None
     failed.write_text(tag)
-    began = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix='sdk-') as tmp:
-        lab.LOGS = Path(tmp)
-        archive = lab.LOGS / 'sdk.tar.gz'
-        build(lab, source, image, archive)
+    began, logs = time.monotonic(), lab.LOGS
+    with tempfile.TemporaryDirectory(prefix='sdk-') as tmp, open(os.devnull, 'w') as quiet:
+        archive = Path(tmp) / 'sdk.tar.gz'
+        try:
+            lab.LOGS = Path(tmp)
+            with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):      # it may name a machine
+                build(lab, remove, source, image, archive)
+        finally:
+            lab.LOGS = logs
         subprocess.run(['crane', 'append', '--oci-empty-base', '--insecure', '-f', archive, '-t',
                         f"{lab.CONFIG['registry']}/{tag}"], check=True, timeout=300, capture_output=True)
     if not lab.has_sdk(tag):

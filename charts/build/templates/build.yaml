@@ -223,7 +223,7 @@ spec:
         - { name: work, emptyDir: {} }
         {{- end }}
         {{- with .Values.sdk }}
-        - { name: sdk, image: { reference: "localhost:30500/{{ . }}" } }
+        - { name: sdk, image: { reference: {{ printf "localhost:30500/%s" . | quote }} } }
         {{- end }}
         {{- if .Values.private }}
         - { name: cache, emptyDir: {} }

@@ -278,7 +278,7 @@ class Round(unittest.TestCase):
 
     def round(self, publish=True, desktops=2):
         before = self.lab.start, self.lab.pod, self.lab.follow
-        idle.run(self.lab, None, TAG, time.monotonic() + 7200, desktops, publish)
+        idle.run(self.lab, None, TAG, time.monotonic() + idle.STARTS + idle.FINISH, desktops, publish)
         self.assertEqual((self.lab.start, self.lab.pod, self.lab.follow), before)
         self.assertFalse(self.lab.jobs)
         return json.loads((idle.STATE / 'tried.json').read_text())
@@ -485,11 +485,14 @@ class Start(unittest.TestCase):
                     patch.object(idle, 'listed', return_value=[]), patch.object(idle.signal, 'signal'), patch.object(idle.signal, 'alarm'), \
                     patch.object(idle.sdk, 'refresh', side_effect=made) as refresh, \
                     patch.object(idle, 'run') as run, contextlib.redirect_stdout(io.StringIO()) as told:
+                began = time.monotonic()
                 idle.main(None, lambda: TAG[1:], putgd)
-            run.assert_called_once()
+            # The time for the SDK is part of the round: Kubernetes ends the whole job after two hours.
+            self.assertAlmostEqual(run.call_args.args[3] - began, min(left - idle.PUBLISH, 5400), delta=5)
             self.assertEqual(refresh.called, made is not None)
             self.assertIn(word, told.getvalue())
             self.assertNotIn('machine', told.getvalue())
+        self.assertIn('machine', (idle.STATE / 'sdk-error.txt').read_text())
 
     def test_an_error_keeps_its_text_to_itself(self):
         state = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'idle'
