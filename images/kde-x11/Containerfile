@@ -20,7 +20,7 @@ RUN set -e; \
       xkb-data xfonts-base x11vnc xauth libxtst6 \
       kubuntu-settings-desktop kubuntu-wallpapers plasma-workspace-wallpapers \
       plasma-desktop plasma-workspace plasma-session-x11 kwin-x11 kwin-common kglobalacceld \
-      breeze breeze-gtk-theme kde-config-gtk-style frameworkintegration6 plasma-integration \
+      breeze breeze-gtk-theme librsvg2-common kde-config-gtk-style frameworkintegration6 plasma-integration \
       kde-style-oxygen-qt6 oxygen-sounds \
       kactivitymanagerd kde-cli-tools kde-config-screenlocker kgamma kinfocenter kio6 kio-extras \
       kio-fuse kmenuedit kscreen ksystemstats kwrited milou plasma-pa plasma-systemmonitor \

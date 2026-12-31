@@ -17,7 +17,7 @@ RUN set -e; \
       gnome-keyring libpam-gnome-keyring libsecret-tools \
       xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
       xdg-user-dirs xdg-user-dirs-gtk desktop-file-utils \
-      nautilus gnome-text-editor gnome-terminal adwaita-icon-theme fonts-noto-color-emoji \
+      nautilus gnome-text-editor gnome-terminal adwaita-icon-theme librsvg2-common fonts-noto-color-emoji \
       libgl1-mesa-dri libegl-mesa0 libgbm1 libglx-mesa0 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
       pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils gstreamer1.0-pipewire \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-tools gstreamer1.0-gtk3 gstreamer1.0-x gir1.2-gstreamer-1.0 \

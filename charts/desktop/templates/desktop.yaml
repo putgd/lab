@@ -1,4 +1,7 @@
 {{- $labels := dict "app" .Release.Name "lab.put.gd/run" "desktop" }}
+{{- if .Values.idle }}
+{{- $labels = set $labels "lab.put.gd/queue" "idle" }}
+{{- end }}
 {{- $scratch := "" }}
 {{- $mib := 0 }}
 {{- if and .Values.test (hasPrefix "checks-" .Release.Name) (not .Values.private) (not .Values.settings.privateSource) (not .Values.settings.gpu) (eq .Values.settings.profile "kubuntu-kde-wayland") (hasSuffix "-ubuntu26.04" .Values.putgd) }}
@@ -82,6 +85,11 @@ spec:
   {{- if .Values.test }}
   backoffLimit: 0
   ttlSecondsAfterFinished: 86400
+  {{- if .Values.idle }}
+  activeDeadlineSeconds: {{ int .Values.idle }} # also while it waits for a place
+  podFailurePolicy: # so the job says that its desktop was taken away, and didn't fail by itself
+    rules: [{ action: FailJob, onPodConditions: [{ type: DisruptionTarget, status: "True" }] }]
+  {{- end }}
   {{- else }}
   replicas: 1
   strategy: { type: Recreate }
@@ -99,13 +107,22 @@ spec:
           labelSelector: { matchLabels: { lab.put.gd/run: desktop } }
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- if .Values.idle }}
+      priorityClassName: idle
+      terminationGracePeriodSeconds: 1 # whoever needs the place waits for this
+      {{- else }}
       terminationGracePeriodSeconds: 15
+      {{- end }}
       {{- if .Values.test }}
       restartPolicy: Never
       activeDeadlineSeconds: {{ mul .Values.minutes 60 }} # from its start, not while it waits for a free place
       {{- end }}
       {{- with .Values.node }}
       nodeSelector: { kubernetes.io/hostname: {{ . }} }
+      {{- end }}
+      {{- with .Values.quiet }}
+      # The machine is kept quiet for this very measurement, and only for that one.
+      tolerations: [{ key: lab.put.gd/quiet, operator: Equal, value: {{ . | quote }}, effect: NoSchedule }]
       {{- end }}
       {{- with .Values.gpuNodes }}
       affinity:
@@ -116,6 +133,13 @@ spec:
                   - key: kubernetes.io/hostname
                     operator: In
                     values: {{ . | toJson }}
+      {{- end }}
+      {{- if .Values.idle }}
+      affinity:
+        podAntiAffinity: # a build may use every core of its machine
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: { matchLabels: { lab.put.gd/run: build } }
       {{- end }}
       {{- if $archChecks }}
       # Some workers still have a root-only Arch package in their read-only image cache.
