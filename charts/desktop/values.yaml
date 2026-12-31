@@ -4,6 +4,7 @@ putgd: ""       # the put.gd to install, for example putgd:26.1224.11720-nightly
 test: ""        # a script to run once put.gd is ready. The pod then ends, and passes or fails with it.
 catalog: ""     # pictures and controls of every put.gd window of that version, for its own checks; images/putgd.sh makes it
 sftp: ""        # the SFTP server to run beside the desktop, for example sftp:0123456789ab; empty for none
+graphics: false # notes resets of the machine's graphics chip for the checks. See graphics.py.
 settings: {}    # what the test script finds in /lab-test/settings.json
 node: ""        # the machine to run on; empty for any worker
 quiet: ""       # runs also on a machine with the taint lab.put.gd/quiet of this name

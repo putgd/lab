@@ -408,6 +408,32 @@ class Round(unittest.TestCase):
         self.assertIn('kde on lab70: made room, its 2 checks stay in the queue\n', self.output.getvalue())
         self.assertIn('mint on lab71: 2 passed, 0 failed, 0 without a result\n', self.output.getvalue())
 
+    def test_a_desktop_that_starts_a_second_time_keeps_its_waiting_place(self):
+        checks, pod, seen = self.lab.checks, self.lab.pod, []
+
+        def unwatched(name, desktop, *args):
+            seen.append(name)
+            time.sleep(.05)     # long enough for the other one, if it could
+            if 'first' in name:
+                raise self.lab.Failed('the container beside it does not start')
+            return pod(name, desktop, *args)
+
+        def twice(source, desktop, *args, **options):
+            self.lab.start('checks-first-' + desktop, 'desktop', dict(image='x'))
+            with self.assertRaisesRegex(self.lab.Failed, 'beside it'):
+                self.lab.pod('checks-first-' + desktop, desktop)
+            self.lab.remove('checks-first-' + desktop)
+            time.sleep(.05)
+            return checks(source, desktop, *args, **options)
+        self.lab.checks, self.lab.pod = twice, unwatched
+        with patch.object(idle, 'WAITING', 1), patch.object(idle.threading, 'Semaphore', threading.BoundedSemaphore):  # refuses one too many
+            self.assertEqual(len(self.round()), 4)
+        self.assertEqual(len(self.started), 4)
+        one, other = seen[0].removeprefix('checks-first-'), seen[2].removeprefix('checks-first-')
+        self.assertEqual({one, other}, {'kde', 'mint'})
+        self.assertEqual(seen, ['checks-first-' + one, 'checks-' + one, 'checks-first-' + other, 'checks-' + other])
+        self.assertNotIn('without a result (', self.output.getvalue())
+
     def test_says_when_a_desktop_could_not_be_removed(self):
         with patch.object(idle.subprocess, 'run', side_effect=OSError):
             idle.run(self.lab, None, TAG, time.monotonic() + 7200, 2, True)
