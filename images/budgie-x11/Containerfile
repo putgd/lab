@@ -15,7 +15,7 @@ RUN set -e; \
       ubuntu-budgie-themes ubuntu-wallpapers nemo \
       gnome-keyring libpam-gnome-keyring libsecret-tools dconf-cli \
       xdg-desktop-portal xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk xdg-utils desktop-file-utils \
-      adwaita-icon-theme fonts-ubuntu fonts-noto-color-emoji \
+      adwaita-icon-theme librsvg2-common fonts-ubuntu fonts-noto-color-emoji \
       libgl1-mesa-dri libegl-mesa0 libgbm1 libglx-mesa0 mesa-utils mesa-va-drivers intel-media-va-driver vainfo \
       pipewire wireplumber pipewire-pulse pipewire-bin pulseaudio-utils gstreamer1.0-pipewire \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-tools gstreamer1.0-gtk3 gstreamer1.0-x gir1.2-gstreamer-1.0 \
