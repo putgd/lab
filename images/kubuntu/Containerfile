@@ -34,7 +34,7 @@ RUN set -e; \
       policykit-desktop-privileges locales \
       kubuntu-settings-desktop kubuntu-wallpapers plasma-workspace-wallpapers \
       plasma-desktop plasma-workspace plasma-session-wayland kwin-wayland kwin-common kglobalacceld \
-      breeze breeze-gtk-theme kde-config-gtk-style frameworkintegration6 plasma-integration \
+      breeze breeze-gtk-theme librsvg2-common kde-config-gtk-style frameworkintegration6 plasma-integration \
       kde-style-oxygen-qt6 oxygen-sounds layer-shell-qt \
       kactivitymanagerd kde-cli-tools kde-config-screenlocker kgamma kinfocenter kio6 kio-extras \
       kio-fuse kmenuedit kscreen ksystemstats kwrited milou plasma-pa plasma-systemmonitor \
