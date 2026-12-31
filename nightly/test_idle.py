@@ -157,11 +157,11 @@ class Room(unittest.TestCase):
 
     def test_a_desktop_starts_only_where_there_is_room_to_spare(self):
         self.nodes = [node('lab1', cpu='4', memory='16Gi')]
-        for others, places in (([], 3), ([pod('person', 'lab1', cpu='2')], 1), ([pod('person', 'lab1', cpu='2100m')], 0),
+        for others, places in (([], 2), ([pod('person', 'lab1', cpu='1750m')], 1), ([pod('person', 'lab1', cpu='2')], 0),
                                ([pod('unit', 'lab1', memory='11Gi')], 1), ([pod('unit', 'lab1', memory='11500Mi')], 0),
-                               ([pod('done', 'lab1', 'Succeeded', cpu='4')], 3),
-                               ([pod('elsewhere', 'lab2', cpu='4'), pod('later', cpu='4', phase='Pending')], 3),
-                               ([pod('one', 'lab1', queue='idle')], 3)):     # its own ones count from the choice on, not twice
+                               ([pod('done', 'lab1', 'Succeeded', cpu='4')], 2),
+                               ([pod('elsewhere', 'lab2', cpu='4'), pod('later', cpu='4', phase='Pending')], 2),
+                               ([pod('one', 'lab1', queue='idle')], 2)):     # its own ones count from the choice on, not twice
             with self.subTest(others=[p['metadata']['name'] for p in others]):
                 self.runs = others
                 self.look()
@@ -182,7 +182,7 @@ class Room(unittest.TestCase):
                 self.assertEqual(set(self.guard.free), {'lab2'})
 
     def test_one_that_could_not_be_deleted_still_takes_its_room(self):
-        self.nodes, self.answers = [node('lab1', cpu='2')], False
+        self.nodes, self.answers = [node('lab1', cpu='3')], False
         self.runs = [pod('one', 'lab1', queue='idle')]
         self.guard.remove('one')
         self.kubectl.reset_mock()
