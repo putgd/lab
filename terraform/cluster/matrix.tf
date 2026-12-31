@@ -20,8 +20,9 @@ locals {
 
 resource "kubernetes_cron_job_v1" "matrix" {
   for_each = {
-    # UTC. The existing 12:30 nightly can start an hour late and run for four hours.
-    nightly = { schedule = "30 18 * * *", hours = 5 }
+    # UTC. The daily one runs at night in the US and is over before the nightly controller starts at 12:30. The weekly one
+    # took 83 minutes on December 27. If it ever still runs at 07:00, the daily one stops at their shared lock.
+    nightly = { schedule = "0 7 * * *", hours = 5 }
     weekly  = { schedule = "30 0 * * 0", hours = 10 }
   }
   metadata {

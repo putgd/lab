@@ -41,8 +41,8 @@ def node(name, *taints):
 
 class Order(unittest.TestCase):
     def test_closed_times(self):
-        for clock, seconds in (('12:14:00', 60), ('12:15:00', 0), ('13:29:59', 0), ('13:30:00', 285 * 60),
-                               ('18:15:00', 0), ('20:39:59', 0), ('20:40:00', 935 * 60), ('00:15:00', 720 * 60)):
+        for clock, seconds in (('06:44:00', 60), ('06:45:00', 0), ('09:09:59', 0), ('09:10:00', 185 * 60),
+                               ('12:15:00', 0), ('13:29:59', 0), ('13:30:00', 1035 * 60), ('00:15:00', 390 * 60)):
             self.assertEqual(idle.left(at(clock)), seconds, clock)
         self.assertEqual(idle.left(at('05:00:00'), '05:32'), 32 * 60)
 

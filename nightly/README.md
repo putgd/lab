@@ -27,7 +27,7 @@ canary issues. Keep all six old d69 timers off. Only the cluster uses the active
 ## Automated results on map.put.gd
 
 The [matrix controller](matrix.py) runs independently of the desktop report. It rotates through
-30 local checks per profile daily at 18:30 UTC and 32 per profile on Sundays at 00:30 UTC.
+30 local checks per profile daily at 07:00 UTC and 32 per profile on Sundays at 00:30 UTC.
 It uses the configured package for each profile with the nightly overrides, including AppImage
 on NixOS and Omarchy. It starts at most six desktops at once. Live destinations are disabled.
 
@@ -63,7 +63,7 @@ published nightly and publishes one record per round, in the same way as the mat
 Everything else goes first. Its desktops have a lower priority than any other pod, so Kubernetes removes them when
 something needs their place. They also leave a machine where a build starts, or that has the taint `lab.put.gd/quiet`
 for a measurement. A check that was cut short keeps its place in the queue and leaves no result. No desktop of
-the queue runs from 12:15 to 13:30 UTC, from 18:15 to 20:40 UTC, or while a scheduled nightly or matrix run is active.
+the queue runs from 06:45 to 09:10 UTC, from 12:15 to 13:30 UTC, or while a scheduled nightly or matrix run is active.
 
 ```sh
 nightly/idle.sh status   # what it does now, and its last rounds

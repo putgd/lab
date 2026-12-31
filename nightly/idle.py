@@ -29,7 +29,7 @@ WAITING = 3         # desktops that wait for a place at the same time
 STARTS = 75 * 60    # no new desktop after this
 FINISH = 15 * 60    # for the last ones to end
 PUBLISH = 10 * 60   # before a closed time
-CLOSED = ((12 * 60 + 15, 13 * 60 + 30), (18 * 60 + 15, 20 * 60 + 40))   # minutes of the day, UTC, for the scheduled runs
+CLOSED = ((6 * 60 + 45, 9 * 60 + 10), (12 * 60 + 15, 13 * 60 + 30))   # minutes of the day, UTC, for the scheduled runs
 LOOK = 8            # seconds between two looks at who needs the machines
 BLIND = 60          # without one for this long, the round ends
 
