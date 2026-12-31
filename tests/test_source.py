@@ -710,7 +710,8 @@ class Transfers(unittest.TestCase):
         row = dict(recipe='one', result='passed', seconds=1, reason='ok')
         with tempfile.TemporaryDirectory() as folder, patch.object(lab, 'LOGS', Path(folder)), \
                 patch.object(lab, 'start') as start, patch.object(lab, 'pod'), patch.object(lab, 'run') as run, \
-                patch.object(lab, 'private_transfer') as take, patch.object(lab, 'follow') as follow:
+                patch.object(lab, 'take_results', side_effect=lambda as_lab, folder, *_: folder.mkdir()) as take, \
+                patch.object(lab, 'follow') as follow:
             package = Path(folder) / 'private.tar'
             package.touch()
             source = argparse.Namespace(commit='a' * 40, bundle=b'')
@@ -718,21 +719,21 @@ class Transfers(unittest.TestCase):
             def logs(name, log, step):
                 prefix = 'RESULTS ' + start.call_args.args[2]['settings']['resultsId'] + ' '
                 step('RESULTS []')
-                step('suite: ' + prefix + '[]')
+                step('suite: ' + prefix + '{"results": []}')
                 take.assert_not_called()
                 step(prefix + message)
                 step(prefix + message)
                 self.fail('accepted duplicate results')
 
             follow.side_effect = logs
-            for message in ('{', '{}', '[null]', '[{}]', json.dumps([row, row]), json.dumps([dict(row, seconds=True)]),
-                            json.dumps([dict(row, result=[])]), json.dumps([dict(row, recipe={})]),
-                            '[]', json.dumps([row])):
+            good = [[], [row]]
+            bad = [None], [{}], [row, row], [dict(row, seconds=True)], [dict(row, result=[])], [dict(row, recipe={})]
+            for message in ('{', '{}', '[]', json.dumps([row]), *(json.dumps(dict(results=rows)) for rows in (*bad, *good))):
                 take.reset_mock()
                 run.reset_mock()
                 with self.subTest(message=message), self.assertRaises(lab.Failed):
                     lab.checks(source, 'ubuntu', None, 'one', 'ubuntu26.04', '', 30, archive=package, identity={})
-                expected = int(message in ('[]', json.dumps([row])))
+                expected = int(message in [json.dumps(dict(results=rows)) for rows in good])
                 self.assertEqual(take.call_count, expected)
                 self.assertEqual(sum(c.args[-1] == 'touch ~/results-taken' for c in run.call_args_list), expected)
 

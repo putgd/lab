@@ -143,7 +143,7 @@ class Receipt(unittest.TestCase):
         with patch.object(lab, 'LOGS', self.root), patch.object(lab, 'start') as start, \
                 patch.object(lab, 'pod', return_value='pod'), patch.object(lab, 'remove'), \
                 patch.object(lab, 'run', return_value=b'lab66') as run, patch.object(lab, 'follow') as follow, \
-                patch.object(lab, 'private_transfer'):
+                patch.object(lab, 'take_results', side_effect=lambda as_lab, folder, *_: folder.mkdir()):
             def check():
                 lab.checks(source, 'ubuntu', None, 'one', 'ubuntu26.04', '', 30, gpu='amd', archive=archive, identity={})
 
@@ -160,7 +160,7 @@ class Receipt(unittest.TestCase):
                 self.assertEqual(values['gpuNodes'], ['lab71'])
                 self.assertEqual(values['settings']['gpu'], 'amd')
                 rows = [dict(recipe='one', result='passed', seconds=1, reason='ok')]
-                step('RESULTS ' + values['settings']['resultsId'] + ' ' + json.dumps(rows))
+                step('RESULTS ' + values['settings']['resultsId'] + ' ' + json.dumps(dict(results=rows)))
                 return True
             follow.side_effect = logs
             with self.assertRaisesRegex(lab.Failed, 'Expected one GPU'):
@@ -181,7 +181,7 @@ class Receipt(unittest.TestCase):
         with patch.object(lab, 'LOGS', self.root), patch.object(lab, 'start'), patch.object(lab, 'say') as say, \
                 patch.object(lab, 'pod', return_value='pod'), patch.object(lab, 'remove'), \
                 patch.object(lab, 'run', return_value=b'lab71'), patch.object(lab, 'follow', side_effect=logs), \
-                patch.object(lab, 'private_transfer'):
+                patch.object(lab, 'take_results', side_effect=lambda as_lab, folder, *_: folder.mkdir()):
             lab.checks(source, 'ubuntu', None, 'one,two,three', 'ubuntu26.04', '', 30, archive=archive, identity={})
         lines = [call.args[1] for call in say.call_args_list]
         self.assertIn('passed, 12 s, one', lines)
@@ -197,7 +197,7 @@ class Receipt(unittest.TestCase):
         def logs(name, path, step):
             path.write_text('suite: could not load catalog\n')
             settings = start.call_args.args[2]['settings']
-            step('RESULTS ' + settings['resultsId'] + ' ' + json.dumps(rows))
+            step('RESULTS ' + settings['resultsId'] + ' ' + json.dumps(dict(results=rows)))
             return passed
 
         def check():
@@ -207,7 +207,7 @@ class Receipt(unittest.TestCase):
         with patch.object(lab, 'LOGS', self.root), patch.object(lab, 'start') as start, \
                 patch.object(lab, 'pod', return_value='pod'), patch.object(lab, 'remove'), \
                 patch.object(lab, 'run', return_value=b'lab71'), patch.object(lab, 'follow', side_effect=logs), \
-                patch.object(lab, 'private_transfer'):
+                patch.object(lab, 'take_results', side_effect=lambda as_lab, folder, *_: folder.mkdir()):
             passed = False
             row, = check()
             self.assertEqual(row['result'], 'couldnt-run')
