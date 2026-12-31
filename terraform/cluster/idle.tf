@@ -152,7 +152,7 @@ resource "kubernetes_cron_job_v1" "idle" {
               dynamic "env" {
                 for_each = {
                   NIGHTLY       = "/results/idle"
-                  IDLE_DESKTOPS = "4" # at once, on all machines
+                  IDLE_DESKTOPS = "8" # at once, on all machines
                   IDLE_PUBLISH  = "yes"
                   DOCKER_CONFIG = "/secrets"
                 }

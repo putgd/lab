@@ -37,8 +37,9 @@ GIB = 2 ** 30
 DESKTOP = {'cpu': 1, 'memory': 2 * GIB, 'lab.put.gd/gpu': 1, 'lab.put.gd/fuse': 1}     # what charts/desktop asks for
 # Must stay free beside it, or the next desktop takes its place at once. The rest is for the small containers and services
 # that unbooked() doesn't count. A unit check (2 cores, 6 GiB) can still take its place: with room for one of those too,
-# a busy lab would finish fewer of the queue's desktops.
-SPARE = {'cpu': 1.25, 'memory': 3 * GIB}
+# a busy lab would finish fewer of the queue's desktops. A machine has eight places at its graphics chip, and the last one
+# stays free for somebody else's desktop.
+SPARE = {'cpu': 1.25, 'memory': 3 * GIB, 'lab.put.gd/gpu': 1}
 AGAIN = 5 * 60      # no new desktop on a machine that needed room less than this ago
 UNPLACED = 60       # the room was gone before the desktop got there
 
