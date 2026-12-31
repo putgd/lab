@@ -1403,7 +1403,7 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     except Unwatched as error:
         say(desktop, f'{error} The desktop starts again without it.')
         drop(name)
-        name = f'checks-{RUN}-{secrets.token_hex(2)}'
+        name = f'{name[:-4]}{int(name[-4:], 16) ^ 1:04x}'   # never the same: the first may still be going away
         begin(name, 'desktop', values)
         where = pod(name, desktop)
     if config['image'].startswith('nixos:'):

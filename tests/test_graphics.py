@@ -143,8 +143,11 @@ class Chart(unittest.TestCase):
 
     def test_other_desktops_have_none(self):
         arch = {'putgd': 'putgd:1-archlinux', 'settings': {'profile': 'omarchy-hyprland-wayland', 'recipes': 'x.y'}}
-        for values in ({}, {'test': ''}, arch, {'sftp': 'sftp:2'}, {**arch, 'sftp': 'sftp:2'}):
-            self.assertNotIn('graphics', self.render(**{'graphics': False, **values}))
+        for values, others in (({}, 0), ({'test': '', 'graphics': True}, 0), (arch, 1), ({'sftp': 'sftp:2'}, 1), ({**arch, 'sftp': 'sftp:2'}, 1)):
+            with self.subTest(values=values):
+                rendered = self.render(**{'graphics': False, **values})
+                self.assertNotIn('graphics', rendered)
+                self.assertEqual(rendered.count('initContainers:'), others)
 
 
 def pods(state, desktop=None):

@@ -57,7 +57,7 @@ def main():
         with contextlib.suppress(OSError):
             if not RESETS.stat().st_size:   # what is written stays true
                 RESETS.unlink()
-        print(f'Resets of the graphics chip stay unnoticed: {type(error).__name__} {getattr(error, "errno", "")}', flush=True)
+        print(f'Resets of the graphics chip stay unnoticed: {type(error).__name__} {getattr(error, "errno", None) or ""}', flush=True)
         signal.pause()
 
 
