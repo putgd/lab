@@ -103,6 +103,9 @@ It builds on a worker, pushes to the lab's registry and prints the tag. Set `WOR
 only decides which dependencies are downloaded into the image in advance. If a newer put.gd needs more, the desktop gets
 it from the network.
 
+After the push, [clean.sh](clean.sh) removes our own old images from that worker's disk, not from the registry.
+The images in `lab.json`, the newest of each name, put.gd's last two versions and everything from the last two days stay.
+
 ## Refresh desktop images
 
 Run this by hand from a clean branch off current `origin/main`. There is no timer. Use the

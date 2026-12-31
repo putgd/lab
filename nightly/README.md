@@ -27,7 +27,7 @@ canary issues. Keep all six old d69 timers off. Only the cluster uses the active
 ## Automated results on map.put.gd
 
 The [matrix controller](matrix.py) runs independently of the desktop report. It rotates through
-30 local checks per profile daily at 07:00 UTC and 32 per profile on Sundays at 00:30 UTC.
+32 local checks per profile daily at 07:00 UTC, and again on Sundays at 00:30 UTC.
 It uses the configured package for each profile with the nightly overrides, including AppImage
 on NixOS and Omarchy. It starts at most six desktops at once. Live destinations are disabled.
 
