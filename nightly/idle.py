@@ -11,7 +11,6 @@ import datetime
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import signal
 import subprocess
@@ -36,7 +35,9 @@ LOOK = 8            # seconds between two looks at who needs the machines
 BLIND = 60          # without one for this long, the round ends
 GIB = 2 ** 30
 DESKTOP = {'cpu': 1, 'memory': 2 * GIB, 'lab.put.gd/gpu': 1, 'lab.put.gd/fuse': 1}     # what charts/desktop asks for
-SPARE = {'cpu': 2, 'memory': 6 * GIB}   # must stay free beside it, or the next unit check takes its place at once
+# Must stay free beside it, or the next unit check (2 cores, 6 GiB) takes its place at once. The rest is for the small
+# containers and services that unbooked() doesn't count.
+SPARE = {'cpu': 2.25, 'memory': 6.5 * GIB}
 AGAIN = 5 * 60      # no new desktop on a machine that needed room less than this ago
 UNPLACED = 60       # the room was gone before the desktop got there
 
@@ -104,21 +105,22 @@ def alive(pod):
 
 
 def amount(value):
-    """A number of Kubernetes, such as 250m or 2Gi."""
-    number, unit = re.fullmatch(r'([0-9.]+)([a-zA-Z]*)', str(value)).groups()
-    return float(number) * {'': 1, 'm': .001, 'Ki': 2 ** 10, 'Mi': 2 ** 20, 'Gi': GIB, 'Ti': 2 ** 40, 'k': 1e3, 'M': 1e6, 'G': 1e9}[unit]
+    """A quantity of Kubernetes, such as 250m, 2Gi or 1e3."""
+    units = {'m': .001, 'k': 1e3, 'M': 1e6, 'G': 1e9, 'Ki': 2 ** 10, 'Mi': 2 ** 20, 'Gi': GIB, 'Ti': 2 ** 40}
+    unit = next((unit for unit in units if str(value).endswith(unit)), '')
+    return float(str(value).removesuffix(unit)) * units.get(unit, 1)
 
 
 def unbooked(nodes, pods):
-    """What PODS leave of each machine that takes desktops. The few small services outside the namespace `runs` aren't counted."""
-    free = {n['metadata']['name']: {key: amount(n['status']['allocatable'].get(key, 0)) for key in DESKTOP} for n in nodes
-            if not n['spec'].get('unschedulable') and all(t.get('effect') == 'PreferNoSchedule' for t in n['spec'].get('taints', []))}
-    for pod in pods:
-        if machine := free.get(pod['spec'].get('nodeName')):
-            for container in pod['spec']['containers']:
-                for key, value in container.get('resources', {}).get('requests', {}).items():
-                    if key in machine:
-                        machine[key] -= amount(value)
+    """What the main containers of PODS leave of each machine that takes desktops. One with a number it can't read is left out."""
+    free = {}
+    for node in nodes:
+        if node['spec'].get('unschedulable') or any(t.get('effect') != 'PreferNoSchedule' for t in node['spec'].get('taints', [])):
+            continue
+        name = node['metadata']['name']
+        asked = [c.get('resources', {}).get('requests', {}) for p in pods if p['spec'].get('nodeName') == name for c in p['spec']['containers']]
+        with contextlib.suppress(ValueError):
+            free[name] = {key: amount(node['status']['allocatable'].get(key, 0)) - sum(amount(a.get(key, 0)) for a in asked) for key in DESKTOP}
     return free
 
 
@@ -181,11 +183,13 @@ class Guard(threading.Thread):
             node, how = nodes.get(name), end(job)
             if how and name not in nodes:
                 self.ended(name, how)
-            elif not how and (self.over or node in taken or node is None and name not in self.placed
+            elif not how and (self.over or (node or self.on.get(name)) in taken or node is None and name not in self.placed
                               and (late or self.seen - self.begun[name] > UNPLACED)):
                 clear.append(name)
         self.clear(clear)
-        self.free = unbooked(machines, [p for p in pods if p['metadata'].get('labels', {}).get('job-name') not in self.given_up])
+        # choose() counts the desktops of this round. Here is only one that ended but couldn't be deleted yet.
+        others = lambda job: job not in self.given_up or job in self.unwanted  # noqa: E731
+        self.free = unbooked(machines, [p for p in pods if others(p['metadata'].get('labels', {}).get('job-name'))])
 
     def choose(self):
         """The machine with the most room to spare, for the desktop of this thread, or None."""
@@ -334,7 +338,8 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
         try:
             return one(row, delivery)
         finally:
-            guard.chosen.pop(threading.get_ident(), None)
+            with guard.choice:
+                guard.chosen.pop(threading.get_ident(), None)
 
     # lab.say includes text from the worker. Only print counts and the names of checks.
     with replaced(lab, start=low, pod=placed, follow=followed, remove=guard.remove), open(os.devnull, 'w') as quiet, \
