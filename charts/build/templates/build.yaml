@@ -20,6 +20,8 @@
 {{- if and (or .Values.prepareSeed $restore) (or (not $session) (ne .Values.package "ubuntu26.04") (ne .Values.format "DEB")) }}
 {{- fail "only the Ubuntu 26.04 compiler can prepare the development seed" }}
 {{- end }}
+{{- /* A check of one unit test, by far the most common build. */}}
+{{- $focusedUnit := and .Values.private (eq .Values.verify "unit") (ne .Values.target "") (ne .Values.testName "") }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -101,7 +103,7 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
-          command: [sh, /lab/space.sh, /work, /cache]
+          command: [sh, /lab/space.sh, {{ if not $focusedUnit }}/work, {{ end }}/cache] # only what is on the disk
           terminationMessagePolicy: FallbackToLogsOnError
           env:
             - name: NODE_NAME
@@ -175,12 +177,11 @@ spec:
             # A cold private build compiles the package and renderer before its deadline.
             # Contract checks are serial. Reserve enough memory for the
             # desktop guard tests to set their subprocess OOM priority.
-            {{- $focusedUnit := and .Values.private (eq .Values.verify "unit") (ne .Values.target "") (ne .Values.testName "") }}
             {{- $privateCPU := ternary "2" "6" $focusedUnit }}
             {{- $buildMemory := ternary "6Gi" "8Gi" $focusedUnit }}
             requests: { cpu: {{ ternary "1" (ternary $privateCPU "250m" .Values.private) (eq .Values.verify "contracts") | quote }}, memory: {{ ternary "10Gi" $buildMemory $session }} }
             limits:
-              memory: {{ ternary "8Gi" (ternary "10Gi" "20Gi" (ne $restore "")) $focusedUnit }}
+              memory: {{ ternary "13Gi" (ternary "10Gi" "20Gi" (ne $restore "")) $focusedUnit }}
               {{- if .Values.private }}
               cpu: {{ ternary "6" "10" (or (ne $restore "") (eq .Values.verify "stress")) | quote }}
               {{- end }}
@@ -211,7 +212,13 @@ spec:
         - { name: dev, hostPath: { path: /var/lib/lab/build-cache, type: Directory } }
         {{- end }}
         - { name: script, configMap: { name: {{ .Release.Name }} } }
+        {{- if $focusedUnit }}
+        # About 2 GB, thrown away minutes later. Many of these at once kept a worker's disk busy, so it stays in
+        # memory. It counts towards the memory limit above.
+        - { name: work, emptyDir: { medium: Memory, sizeLimit: 5Gi } }
+        {{- else }}
         - { name: work, emptyDir: {} }
+        {{- end }}
         {{- if .Values.private }}
         - { name: cache, emptyDir: {} }
         {{- if $session }}
