@@ -166,6 +166,28 @@ class Receipt(unittest.TestCase):
             with self.assertRaisesRegex(lab.Failed, 'Expected one GPU'):
                 check()
 
+    def test_a_cleanup_that_failed_after_a_pass_is_told(self):
+        source = SimpleNamespace(commit='a' * 40, bundle=b'')
+        archive = self.root / 'package.tar'
+        archive.touch()
+
+        def logs(name, path, step):
+            path.write_text('')
+            step('suite:   1/3 passed        12s one: all of it was seen: yes')
+            step('suite:   2/3 passed         3s two: all of it was seen: yes; cleanup after it failed: not removed: mounted in it: x')
+            step('suite:   3/3 failed         4s three: it was missing: no')
+            return False
+
+        with patch.object(lab, 'LOGS', self.root), patch.object(lab, 'start'), patch.object(lab, 'say') as say, \
+                patch.object(lab, 'pod', return_value='pod'), patch.object(lab, 'remove'), \
+                patch.object(lab, 'run', return_value=b'lab71'), patch.object(lab, 'follow', side_effect=logs), \
+                patch.object(lab, 'private_transfer'):
+            lab.checks(source, 'ubuntu', None, 'one,two,three', 'ubuntu26.04', '', 30, archive=archive, identity={})
+        lines = [call.args[1] for call in say.call_args_list]
+        self.assertIn('passed, 12 s, one', lines)
+        self.assertIn('passed, 3 s, two; cleanup after it failed: not removed: mounted in it: x', lines)
+        self.assertIn('failed, 4 s, three: it was missing: no', lines)
+
     def test_private_failure_before_first_result_keeps_the_log_tail(self):
         source = SimpleNamespace(commit='a' * 40, bundle=b'')
         archive = self.root / 'package.tar'

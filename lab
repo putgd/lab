@@ -1477,7 +1477,10 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     def step(line):
         nonlocal received, published
         if match := re.match(r' *\d+/\d+ (\S+) +(\d+)s (.*)', line.removeprefix('suite: ')):
-            say(desktop, f'{match[1]}, {match[2]} s, {match[3] if match[1] != "passed" else match[3].split(":")[0]}'[:400])
+            said = match[3]
+            if match[1] == 'passed':    # its name is enough, but a cleanup that failed after it is told
+                said = said.split(':')[0] + ''.join(said.partition('; cleanup after it failed: ')[1:])
+            say(desktop, f'{match[1]}, {match[2]} s, {said}'[:400])
         if line.startswith(prefix):
             if delivery is not None:
                 # A rejected transfer must not silently drop a failure from the map.
