@@ -141,6 +141,15 @@ class Room(unittest.TestCase):
         self.runs = [pod('one', 'lab1', queue='idle'), pod('two', 'lab2', queue='idle')]
         self.assertEqual(self.look(), {'two'})
 
+    def test_remembers_the_machine_of_each_desktop(self):
+        self.runs = [pod('one', 'lab1', queue='idle'), pod('two', 'lab2', 'Failed', queue='idle'), pod('three', queue='idle', phase='Pending'),
+                     pod('person', 'lab1', run='desktop')]
+        self.look()
+        self.assertEqual(self.guard.on, {'one': 'lab1', 'two': 'lab2'})
+        self.runs = []      # they are gone before their lines are written
+        self.look()
+        self.assertEqual(self.guard.on, {'one': 'lab1', 'two': 'lab2'})
+
     def test_a_scheduled_run_or_the_end_clears_everything(self):
         self.runs = [pod('one', 'lab1', queue='idle'), pod('two', queue='idle', phase='Pending'), pod('stranger', 'lab1', queue='idle'),
                      job('three')]  # its pod isn't there yet
@@ -389,6 +398,15 @@ class Round(unittest.TestCase):
         with patch.object(idle, 'Guard', side_effect=lambda *a: setattr(self, 'guard', made(*a)) or self.guard):
             self.assertEqual(self.round(), {})
         self.assertFalse(self.started)
+
+    def test_says_which_machine_a_desktop_was_on(self):
+        self.fate['kde'], self.condition = 'ended', EVICTED
+        pods = [pod('checks-kde', 'lab70', queue='idle'), pod('checks-mint', 'lab71', 'Succeeded', queue='idle')]
+        jobs = [job('checks-kde', EVICTED)]
+        with patch.object(idle, 'listed', side_effect=lambda *command: pods + jobs if 'jobs,pods' in command else []):
+            self.round()
+        self.assertIn('kde on lab70: made room, its 2 checks stay in the queue\n', self.output.getvalue())
+        self.assertIn('mint on lab71: 2 passed, 0 failed, 0 without a result\n', self.output.getvalue())
 
     def test_says_when_a_desktop_could_not_be_removed(self):
         with patch.object(idle.subprocess, 'run', side_effect=OSError):
