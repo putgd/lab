@@ -122,6 +122,7 @@ class Guard(threading.Thread):
         self.seen = time.monotonic()
         late = self.seen > self.starts
         nodes = {p['metadata']['labels']['job-name']: p['spec'].get('nodeName') for p in pods if label(p, 'queue') == 'idle'}
+        clear = []
         for job in found:
             name = job['metadata']['name']
             if job['kind'] != 'Job' or name not in self.given_up:
@@ -130,7 +131,8 @@ class Guard(threading.Thread):
             if how and name not in nodes:
                 self.ended(name, how)
             elif not how and (self.over or node in taken or late and node is None and name not in self.placed):
-                self.clear([name])
+                clear.append(name)
+        self.clear(clear)
 
     def ended(self, name, how):
         if how:
@@ -139,10 +141,11 @@ class Guard(threading.Thread):
             self.away.add(name)
 
     def clear(self, names):
+        """All of them are marked before the first is deleted: that can take a while."""
         for name in names:
             self.away.add(name)
             self.given_up[name].set()
-        self.remove(*names)
+            self.unwanted.add(name)
 
     def remove(self, *names):
         self.unwanted.update(names)
@@ -212,8 +215,8 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
         passed = None
 
         def seen(line):
-            result = line_seen(line)
-            if line.startswith('RESULTS '):     # they arrived. Until then a desktop doesn't end by itself with success.
+            before, result = mine.delivery.archive_sha256, line_seen(line)
+            if before is None and mine.delivery.archive_sha256:     # lab.checks took this line, and any other is only text
                 rows = json.loads(line.split(' ', 2)[2])['results']
                 mine.green = all(row['result'] == 'passed' for row in rows)
             return result
@@ -227,7 +230,7 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
 
     def one(row, delivery):
         places.acquire()
-        mine.job, mine.waits, mine.green = None, True, False
+        mine.job, mine.waits, mine.green, mine.delivery = None, True, False, delivery
         try:
             if guard.over or time.monotonic() > guard.starts:
                 return None
@@ -332,9 +335,6 @@ def main(lab, newest, putgd):
     if seconds < FINISH + 5 * 60:
         print('Closed for the scheduled runs')
         return
-    if scheduled():
-        print('A scheduled run needs the machines')
-        return
 
     def stop(*_):
         remove(lab, list(lab.jobs))
@@ -345,6 +345,9 @@ def main(lab, newest, putgd):
     signal.alarm(seconds + PUBLISH - 60)
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
+        if scheduled():
+            print('A scheduled run needs the machines')
+            return
         tag = 'v' + newest()
         if not putgd.TAG.fullmatch(tag):
             raise ValueError('Expected a published nightly')

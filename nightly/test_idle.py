@@ -93,6 +93,10 @@ class Room(unittest.TestCase):
             return self.nodes if 'nodes' in command else self.scheduled
         with patch.object(idle, 'listed', listed):
             self.guard.look()
+        self.kubectl.assert_not_called()
+        self.guard.sweep()
+        self.assertLessEqual(self.kubectl.call_count, 1)    # one that hangs must not hold up the others
+        self.kubectl.reset_mock()
         return {'one', 'two', 'three'} - self.lab.jobs
 
     def test_leaves_only_the_machine_of_a_build(self):
@@ -115,7 +119,7 @@ class Room(unittest.TestCase):
         self.scheduled = [pod('matrix', 'lab3')]
         self.assertEqual(self.look(), {'one', 'two', 'three'})
         self.assertIn('scheduled', self.guard.over)
-        self.assertNotIn('job/stranger', str(self.kubectl.call_args_list))
+        self.assertNotIn('stranger', self.guard.away)
         self.setUp()
         self.runs = [pod('one', 'lab1', queue='idle')]
         self.guard.ends = 0
@@ -138,7 +142,7 @@ class Room(unittest.TestCase):
 
     def test_deletes_again_what_it_could_not_delete(self):
         self.answers = False
-        self.guard.clear(['one'])
+        self.guard.remove('one')
         self.assertIn('one', self.lab.jobs)
         self.guard.sweep()
         self.assertIn('one', self.lab.jobs)
@@ -179,7 +183,7 @@ class Round(unittest.TestCase):
         self.published, self.staged = Mock(), Mock(return_value='record')
         modules = dict(
             map_publish=SimpleNamespace(publish=self.published, stage=self.staged, flush=Mock(), TransportError=ConnectionError,
-                                        dispatch=lambda c, d, p, n, t: SimpleNamespace(requested=tuple(n), run=None, announced=False, termination=None, rejection=None)),
+                                        dispatch=lambda c, d, p, n, t: SimpleNamespace(requested=tuple(n), run=None, archive_sha256=None, termination=None, rejection=None)),
             suite_plan=SimpleNamespace(_pool=lambda profile: ['a.one', 'a.two']))
         inventory = dict(checks=[dict(check=c, results={p: dict(status='never_run') for p in (MINT, KDE)}) for c in ('a.one', 'a.two')])
         surface_map = SimpleNamespace(coverage_inventory=SimpleNamespace(build_inventory=lambda *a: inventory),
@@ -203,7 +207,8 @@ class Round(unittest.TestCase):
     def follow(self, name, log, line_seen):
         """The end of a desktop: 'passed' and 'failed' deliver results, 'lost' breaks off in the middle of that."""
         fate = self.fate.get(name.removeprefix('checks-'), 'passed')
-        line_seen('suite: ...')
+        line_seen('RESULTS x {"results": []}')     # a desktop can print this too
+        line_seen('RESULTS of a check')
         if fate in ('passed', 'failed', 'stopped after its results'):
             line_seen('RESULTS id ' + json.dumps(dict(results=[dict(recipe='a.one', result='passed' if fate == 'passed' else 'failed')])))
         if fate == 'lost':
@@ -219,7 +224,7 @@ class Round(unittest.TestCase):
             raise RuntimeError('kubectl exec')
         try:
             self.assertEqual(where, name + '-x')
-            passed = self.lab.follow(name, None, lambda line: None)
+            passed = self.lab.follow(name, None, lambda line: line.startswith('RESULTS id ') and setattr(delivery, 'archive_sha256', 'f' * 64))
             if passed and fate != 'passed':
                 raise RuntimeError('No results, or they disagree')
             if fate == 'ended':
@@ -323,6 +328,8 @@ class Start(unittest.TestCase):
     def test_only_the_cronjob_and_only_outside_closed_times(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(SystemExit):
             idle.main(None, None, None)
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'idle'
+        self.enterContext(patch.object(idle, 'STATE', state))
         for left, there, word in ((1200, [], 'Closed'), (7200, [pod('matrix')], 'scheduled')):
             with patch.dict(os.environ, NIGHTLY=str(idle.STATE), IDLE_DESKTOPS='4'), patch.object(idle, 'left', return_value=left), \
                     patch.object(idle, 'listed', return_value=there), \
