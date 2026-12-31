@@ -35,9 +35,9 @@ LOOK = 8            # seconds between two looks at who needs the machines
 BLIND = 60          # without one for this long, the round ends
 GIB = 2 ** 30
 DESKTOP = {'cpu': 1, 'memory': 2 * GIB, 'lab.put.gd/gpu': 1, 'lab.put.gd/fuse': 1}     # what charts/desktop asks for
-# Must stay free beside it, or the next unit check (2 cores, 6 GiB) takes its place at once. The rest is for the small
-# containers and services that unbooked() doesn't count.
-SPARE = {'cpu': 2.25, 'memory': 6.5 * GIB}
+# Must stay free beside it, or the next small job takes its place at once. A unit check (2 cores, 6 GiB) can still do
+# that: with room for one of those too, a busy lab would finish fewer of the queue's desktops.
+SPARE = {'cpu': 1, 'memory': 3 * GIB}
 AGAIN = 5 * 60      # no new desktop on a machine that needed room less than this ago
 UNPLACED = 60       # the room was gone before the desktop got there
 

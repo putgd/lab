@@ -155,12 +155,13 @@ class Room(unittest.TestCase):
         self.guard.chosen.clear()
         return [node for node in chosen if node]
 
-    def test_a_desktop_starts_only_where_a_unit_check_still_fits_beside_it(self):
+    def test_a_desktop_starts_only_where_there_is_room_to_spare(self):
         self.nodes = [node('lab1', cpu='4', memory='16Gi')]
-        for others, places in (([], 1), ([pod('person', 'lab1', cpu='500m')], 1), ([pod('person', 'lab1')], 0),
-                               ([pod('unit', 'lab1', cpu='250m', memory='9Gi')], 0), ([pod('done', 'lab1', 'Succeeded', cpu='4')], 1),
-                               ([pod('elsewhere', 'lab2', cpu='4'), pod('later', cpu='4', phase='Pending')], 1),
-                               ([pod('one', 'lab1', queue='idle')], 1)):     # its own ones count from the choice on, not twice
+        for others, places in (([], 3), ([pod('person', 'lab1', cpu='2')], 1), ([pod('person', 'lab1', cpu='2100m')], 0),
+                               ([pod('unit', 'lab1', memory='11Gi')], 1), ([pod('unit', 'lab1', memory='11500Mi')], 0),
+                               ([pod('done', 'lab1', 'Succeeded', cpu='4')], 3),
+                               ([pod('elsewhere', 'lab2', cpu='4'), pod('later', cpu='4', phase='Pending')], 3),
+                               ([pod('one', 'lab1', queue='idle')], 3)):     # its own ones count from the choice on, not twice
             with self.subTest(others=[p['metadata']['name'] for p in others]):
                 self.runs = others
                 self.look()
@@ -181,7 +182,7 @@ class Room(unittest.TestCase):
                 self.assertEqual(set(self.guard.free), {'lab2'})
 
     def test_one_that_could_not_be_deleted_still_takes_its_room(self):
-        self.nodes, self.answers = [node('lab1', cpu='4')], False
+        self.nodes, self.answers = [node('lab1', cpu='2')], False
         self.runs = [pod('one', 'lab1', queue='idle')]
         self.guard.remove('one')
         self.kubectl.reset_mock()
@@ -486,7 +487,7 @@ class Round(unittest.TestCase):
         self.assertIn('mint on lab7: 2 passed, 0 failed, 0 without a result\n', self.output.getvalue())
 
     def test_the_next_desktop_takes_the_room_of_the_one_before(self):
-        only_one = node('lab1', cpu='4', memory='9Gi')
+        only_one = node('lab1', cpu='4', memory='6Gi')
         with patch.object(idle, 'listed', side_effect=lambda *command: [only_one] if 'nodes' in command else []), patch.object(idle, 'STARTS', 2):
             self.assertEqual(len(self.round()), 4)
         self.assertEqual(len(self.started), 2)
