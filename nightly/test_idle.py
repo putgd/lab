@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -59,6 +60,25 @@ class Order(unittest.TestCase):
         tried = {KDE + ' a.old': dict(at='2026-12-31T02:00:00Z', build=TAG), KDE + ' c.absent': dict(at='2026-12-30T12:00:00Z', build=OLD)}
         self.assertEqual([(c, p) for _, c, p in idle.waiting(inventory, tried, TAG, pool)],
                          [('b.older', MINT), ('a.old', MINT), ('c.absent', KDE)])
+
+    def test_a_failure_after_a_pass_comes_first_and_only_once(self):
+        passed = dict(status='passed', build=OLD, at='2026-12-30T10:00:00Z')
+        failed = dict(status='failed_unexplained', build=TAG, at='2026-12-31T02:00:00Z')
+        inventory = lambda cell: dict(checks=[dict(check='a.new', results={MINT: dict(status='never_run')}),  # noqa: E731
+                                              dict(check='b.broke', results={MINT: cell})])
+        pool, key = (lambda profile: {'a.new', 'b.broke'}), MINT + ' b.broke'
+        order = lambda cell, tried: [c for _, c, _ in idle.waiting(inventory(cell), tried, TAG, pool)]  # noqa: E731
+        ran = [(MINT, ['a.new', 'b.broke'], ['a.new', 'b.broke'])]
+        first = idle.remembered(inventory(passed), {}, TAG, ran, '2026-12-31T02:00:00Z')
+        self.assertEqual([k for k, v in first.items() if v.get('again')], [key])     # a.new never passed
+        fine = idle.remembered(inventory(passed), {}, TAG, [(MINT, ['b.broke'], [])], '2026-12-31T02:00:00Z')
+        self.assertEqual(fine, {key: dict(at='2026-12-31T02:00:00Z', build=TAG)})
+        due = {key: first[key]}
+        for cell in (failed, passed):   # also when its failure didn't get into the public record
+            self.assertEqual(order(cell, due), ['b.broke', 'a.new'])
+            second = idle.remembered(inventory(cell), due, TAG, [(MINT, ['b.broke'], ['b.broke'])], '2026-12-31T03:00:00Z')
+            self.assertEqual(second, {key: dict(at='2026-12-31T03:00:00Z', build=TAG)})
+            self.assertEqual(order(cell, second), ['a.new'])
 
     def test_every_desktop_gets_a_turn_and_its_own_package(self):
         config = dict(nightly=[['kde', 'appimage']], desktops={
@@ -185,7 +205,8 @@ class Round(unittest.TestCase):
             map_publish=SimpleNamespace(publish=self.published, stage=self.staged, flush=Mock(), TransportError=ConnectionError,
                                         dispatch=lambda c, d, p, n, t: SimpleNamespace(requested=tuple(n), run=None, archive_sha256=None, termination=None, rejection=None)),
             suite_plan=SimpleNamespace(_pool=lambda profile: ['a.one', 'a.two']))
-        inventory = dict(checks=[dict(check=c, results={p: dict(status='never_run') for p in (MINT, KDE)}) for c in ('a.one', 'a.two')])
+        self.inventory = inventory = dict(checks=[dict(check=c, results={p: dict(status='never_run') for p in (MINT, KDE)})
+                                                  for c in ('a.one', 'a.two')])
         surface_map = SimpleNamespace(coverage_inventory=SimpleNamespace(build_inventory=lambda *a: inventory),
                                       evidence_results=SimpleNamespace(fetch=Mock()))
         self.enterContext(patch.dict(sys.modules, {**modules, 'tools': Mock(), 'tools.lab': Mock(), 'tools.lab.surface_map': surface_map}))
@@ -253,6 +274,38 @@ class Round(unittest.TestCase):
         for _, chart, values in self.started:
             self.assertEqual((chart, values['image']), ('desktop', 'x'))
             self.assertTrue(60 <= values['idle'] <= idle.STARTS + idle.FINISH + 60)
+
+    def test_what_passed_before_and_fails_runs_once_more_in_a_record_of_its_own(self):
+        self.inventory['checks'][0]['results'][KDE] = dict(status='passed', build=OLD, at='2026-12-30T10:00:00Z')
+        self.fate['kde'] = 'failed'
+        self.round()
+        self.assertIn('failed now, runs once more in the next round: a.one on ' + KDE, self.output.getvalue())
+        self.assertNotIn('next round: a.two', self.output.getvalue())
+        self.inventory['checks'][0]['results'][KDE] = dict(status='failed_unexplained', build=TAG, at='2026-12-31T02:00:00Z')
+
+        def again():
+            shutil.rmtree(self.root / 'run', ignore_errors=True)
+            self.published.reset_mock()
+            return self.round()
+        self.fate['kde'], self.condition = 'ended', EVICTED
+        self.assertTrue(again()[KDE + ' a.one']['again'])       # it made room, so it is still due
+        self.published.assert_not_called()
+        self.fate['kde'], self.condition = 'failed', ('Failed', 'BackoffLimitExceeded')
+        self.assertNotIn('again', again()[KDE + ' a.one'])
+        self.assertEqual([d.requested for d in self.published.call_args.args[1]], [('a.one',)])
+        self.assertIn(f'Second run of a.one on {KDE}: failed', self.output.getvalue())
+        again()
+        self.published.assert_not_called()
+
+    def test_says_how_the_second_run_ended(self):
+        for fate, how in (('passed', 'passed'), ('failed', 'failed'), ('couldnt-run', 'gave no result')):
+            with self.subTest(fate):
+                shutil.rmtree(self.root / 'run', ignore_errors=True)
+                (idle.STATE / 'tried.json').write_text(json.dumps({KDE + ' a.one': dict(at='2026-12-31T02:00:00Z', build=TAG, again=True)}))
+                self.fate['kde'] = fate
+                self.assertNotIn('again', self.round()[KDE + ' a.one'])
+                self.assertIn(f'Second run of a.one on {KDE}: {how}', self.output.getvalue())
+                self.assertNotIn('Second run of a.two', self.output.getvalue())
 
     def test_an_evicted_desktop_leaves_no_result_and_keeps_its_place(self):
         self.condition = EVICTED

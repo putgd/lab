@@ -2,7 +2,8 @@
 
 A round sorts every check on every desktop by the age of its last public result, runs them on desktops that give way
 to everything else, and publishes one record the way matrix.py does. A check that was cut short leaves no result and
-keeps its place in the queue. See idle.sh for its state and how to stop it.
+keeps its place in the queue. One that fails and has passed before runs once more in the next round, and both results
+are published. See idle.sh for its state and how to stop it.
 """
 import concurrent.futures
 import contextlib
@@ -45,15 +46,31 @@ def left(now, stop=''):
 
 
 def waiting(inventory, tried, tag, pool):
-    """(when it last ran, check, desktop profile), oldest first. What never ran has no time and comes first."""
+    """(when it last ran, check, desktop profile), oldest first. What never ran has no time and comes first, behind only
+    what failed after it had passed: that runs again on the same nightly."""
     pairs = []
     for check in inventory['checks']:
         for profile, cell in check['results'].items():
             last = tried.get(profile + ' ' + check['check'], {})
-            if cell['status'] == 'not_here' or check['check'] not in pool(profile) or tag in (cell.get('build'), last.get('build')):
+            again = last.get('again', False)
+            if (cell['status'] == 'not_here' or check['check'] not in pool(profile)
+                    or not again and tag in (cell.get('build'), last.get('build'))):
                 continue
-            pairs.append((max(cell.get('at') or '', last.get('at', '')), check['check'], profile))
-    return sorted(pairs)
+            pairs.append((not again, max(cell.get('at') or '', last.get('at', '')), check['check'], profile))
+    return [pair[1:] for pair in sorted(pairs)]
+
+
+def remembered(inventory, tried, tag, ran, now):
+    """What to keep about the checks of the desktops that RAN, as (profile, its checks, those that failed). A failure of one
+    that had passed is due again, and only once: the second run is remembered without that."""
+    passed = {(profile, check['check']) for check in inventory['checks']
+              for profile, cell in check['results'].items() if cell['status'] == 'passed'}
+    found = {}
+    for profile, names, failed in ran:
+        for name in names:
+            again = name in failed and (profile, name) in passed and not tried.get(f'{profile} {name}', {}).get('again')
+            found[f'{profile} {name}'] = dict(at=now, build=tag, **(dict(again=True) if again else {}))
+    return found
 
 
 def batches(config, pairs):
@@ -316,10 +333,18 @@ def run(lab, putgd, tag, ends, desktops, publish):
         finally:
             # What couldn't run has no public result. Without this it would be first again in every round.
             now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-            tried.update({f"{lab.CONFIG['desktops'][desktop]['checks']} {name}": dict(at=now, build=tag)
-                          for (desktop, _, names), _, _ in ran for name in names})
+            done = [(lab.CONFIG['desktops'][desktop]['checks'], names, result) for (desktop, _, names), _, result in ran]
+            for profile, names, result in done:
+                for name in names:
+                    if tried.get(f'{profile} {name}', {}).get('again'):
+                        how = 'failed' if name in result['failed'] else 'gave no result' if name in result['unverified'] else 'passed'
+                        say(f'Second run of {name} on {profile}: {how}')
+            found = remembered(inventory, tried, tag, [(profile, names, result['failed']) for profile, names, result in done], now)
+            tried.update(found)
             file.with_suffix('.tmp').write_text(json.dumps(tried))
             file.with_suffix('.tmp').replace(file)
+            for key in sorted(key for key, value in found.items() if value.get('again')):
+                say('Passed before, failed now, runs once more in the next round: ' + ' on '.join(reversed(key.split(' '))))
             say(failures.keep(tmp, STATE / 'failures', tag, 'idle'))
             say(f"Round: {len(ran)} of {len(rows)} desktops, {sum(r['passed'] for _, _, r in ran)} passed, "
                 f"{sum(len(r['failed']) for _, _, r in ran)} failed, {sum(len(r['unverified']) for _, _, r in ran)} without a result, "
