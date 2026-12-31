@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 import idle
 
 TAG = 'v26.1231.12657-nightly'
+EVICTED = 'Failed', 'PodFailurePolicy'
 OLD = 'v26.1230.12563-nightly'
 MINT, KDE = 'mint-cinnamon-x11', 'fedora45-kde-wayland'
 
@@ -71,19 +72,28 @@ class Order(unittest.TestCase):
 
 class Room(unittest.TestCase):
     def setUp(self):
-        self.lab = SimpleNamespace(KUBECTL=['agent'], jobs=set(), remove=Mock())
+        self.lab = SimpleNamespace(KUBECTL=['agent'], jobs={'one', 'two', 'three'})
         self.guard = idle.Guard(self.lab, time.monotonic() + 100, time.monotonic() + 200)
         self.guard.given_up = {name: threading.Event() for name in ('one', 'two', 'three')}
-        self.runs, self.nodes, self.scheduled = [], [node('lab1'), node('lab2')], []
+        self.runs, self.nodes, self.scheduled, self.answers = [], [node('lab1'), node('lab2')], [], True
+        self.kubectl = self.enterContext(patch.object(idle.subprocess, 'run', side_effect=self.delete))
+
+    def delete(self, command, **options):
+        self.assertEqual(command[:2], ['agent', 'delete'])
+        self.assertLess(options['timeout'], 60)
+        if not self.answers:
+            raise idle.subprocess.CalledProcessError(1, 'kubectl')
 
     def look(self):
         def listed(*command):
             if command[0] == 'agent':
-                return self.runs
+                own = [p['metadata']['labels']['job-name'] for p in self.runs if p['kind'] == 'Pod']
+                known = [j['metadata']['name'] for j in self.runs if j['kind'] == 'Job']
+                return self.runs + [job(name) for name in own if name not in known]
             return self.nodes if 'nodes' in command else self.scheduled
         with patch.object(idle, 'listed', listed):
             self.guard.look()
-        return {name for call in self.lab.remove.call_args_list for name in call.args}
+        return {'one', 'two', 'three'} - self.lab.jobs
 
     def test_leaves_only_the_machine_of_a_build(self):
         self.runs = [pod('one', 'lab1', queue='idle'), pod('two', 'lab2', queue='idle'), pod('person', 'lab1', run='desktop'),
@@ -98,46 +108,60 @@ class Room(unittest.TestCase):
         self.assertEqual(self.look(), {'two'})
 
     def test_a_scheduled_run_or_the_end_clears_everything(self):
-        self.runs = [pod('one', 'lab1', queue='idle'), pod('two', queue='idle', phase='Pending'), pod('stranger', 'lab1', queue='idle')]
+        self.runs = [pod('one', 'lab1', queue='idle'), pod('two', queue='idle', phase='Pending'), pod('stranger', 'lab1', queue='idle'),
+                     job('three')]  # its pod isn't there yet
         self.scheduled = [pod('nightly', 'lab3', 'Succeeded')]
         self.assertEqual(self.look(), set())
         self.scheduled = [pod('matrix', 'lab3')]
-        self.assertEqual(self.look(), {'one', 'two'})
+        self.assertEqual(self.look(), {'one', 'two', 'three'})
         self.assertIn('scheduled', self.guard.over)
+        self.assertNotIn('job/stranger', str(self.kubectl.call_args_list))
         self.setUp()
         self.runs = [pod('one', 'lab1', queue='idle')]
         self.guard.ends = 0
         self.assertEqual(self.look(), {'one'})
 
     def test_late_ones_without_a_place_are_given_up(self):
-        self.runs = [pod('one', 'lab1', queue='idle'), pod('two', queue='idle', phase='Pending')]
+        self.runs = [pod('one', 'lab1', queue='idle'), pod('two', queue='idle', phase='Pending'), job('three')]
+        self.guard.placed.add('three')  # it ran, and its job ends in a moment
         self.assertEqual(self.look(), set())
         self.guard.starts = 0
         self.assertEqual(self.look(), {'two'})
         self.assertTrue(self.guard.given_up['two'].is_set())
 
     def test_a_job_whose_pod_was_taken_away_is_not_waited_for(self):
-        self.runs = [job('one', ('Failed', 'PodFailurePolicy')), job('two', ('Failed', 'DeadlineExceeded')), job('three'),
-                     job('person', ('Failed', 'PodFailurePolicy'))]
+        self.runs = [job('one', ('FailureTarget', 'PodFailurePolicy'), ('Failed', 'PodFailurePolicy')), job('two', ('Failed', 'DeadlineExceeded')),
+                     job('three'), job('person', ('Failed', 'PodFailurePolicy'))]
         self.look()
         self.assertEqual(self.guard.away, {'one'})
         self.assertEqual([self.guard.given_up[n].is_set() for n in ('one', 'two', 'three')], [True, True, False])
 
-    def test_success_without_results_means_that_it_was_told_to_stop(self):
-        self.runs = [job('one', ('SuccessCriteriaMet', 'CompletionsReached'), ('Complete', 'CompletionsReached')), job('two', ('Failed', 'BackoffLimitExceeded'))]
-        self.look()
-        self.assertTrue(self.guard.given_up['one'].is_set())
-        self.assertTrue(self.guard.made_room('one', False))
-        self.assertFalse(self.guard.made_room('one', True))
-        self.assertFalse(self.guard.made_room('two', False))
+    def test_deletes_again_what_it_could_not_delete(self):
+        self.answers = False
+        self.guard.clear(['one'])
+        self.assertIn('one', self.lab.jobs)
+        self.guard.sweep()
+        self.assertIn('one', self.lab.jobs)
+        self.answers = True
+        self.guard.sweep()
+        self.assertEqual((self.lab.jobs, self.guard.unwanted), ({'two', 'three'}, set()))
 
-    def test_ends_when_the_cluster_does_not_answer(self):
-        self.guard.seen = 0
-        self.guard.done = Mock(wait=Mock(side_effect=[False, True]))
-        with patch.object(idle, 'listed', side_effect=OSError):
+    def test_the_watch_survives_any_error_and_ends_the_round_when_the_cluster_does_not_answer(self):
+        self.answers = False
+        self.guard.done = Mock(wait=Mock(side_effect=[False, False, False, True]))
+        with patch.object(idle, 'listed', side_effect=RuntimeError):
+            self.guard.run()
+            self.assertIsNone(self.guard.over)
+            self.guard.done.wait.side_effect = [False, True]
+            self.guard.seen = 0
             self.guard.run()
         self.assertIn('not answer', self.guard.over)
         self.assertEqual(self.guard.away, {'one', 'two', 'three'})
+        self.answers = True
+        self.guard.done.wait.side_effect = [False, True]
+        with patch.object(self.guard, 'look'):
+            self.guard.run()
+        self.assertFalse(self.lab.jobs)
 
 
 class Round(unittest.TestCase):
@@ -146,11 +170,11 @@ class Round(unittest.TestCase):
         self.enterContext(patch.object(idle, 'STATE', self.root / 'idle'))
         self.enterContext(patch.object(idle, 'LOOK', 0.01))
         (self.root / 'idle').mkdir()
-        self.fate, self.started, self.condition = {}, [], 'BackoffLimitExceeded'
+        self.fate, self.started, self.condition = {}, [], ('Failed', 'BackoffLimitExceeded')
         self.lab = SimpleNamespace(
             KUBECTL=['agent'], jobs=set(), LOGS=None, LAB=self.root, Failed=RuntimeError, start=self.start, pod=self.pod,
             follow=self.follow, Harness=Mock(return_value=SimpleNamespace(commit='a' * 40)), checks=self.checks,
-            remove=lambda *names: self.lab.jobs.difference_update(names), run=lambda *a, **k: json.dumps(job('x', ('Failed', self.condition))),
+            remove=Mock(side_effect=AssertionError), run=lambda *a, **k: json.dumps(job('x', *[self.condition] if self.condition else [])),
             CONFIG=dict(nightly=[], desktops={'mint': dict(checks=MINT, package='ubuntu24.04'), 'kde': dict(checks=KDE, package='fedora45')}))
         self.published, self.staged = Mock(), Mock(return_value='record')
         modules = dict(
@@ -165,6 +189,7 @@ class Round(unittest.TestCase):
         self.enterContext(patch.object(idle.matrix, 'audit', return_value=None))
         self.enterContext(patch.object(idle.failures, 'keep', return_value='pictures'))
         self.enterContext(patch.object(idle, 'listed', return_value=[]))
+        self.enterContext(patch.object(idle.subprocess, 'run'))
         self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
     def start(self, name, chart, values):
@@ -176,7 +201,14 @@ class Round(unittest.TestCase):
         return name + '-x'
 
     def follow(self, name, log, line_seen):
-        return self.fate.get(name.removeprefix('checks-')) != 'ended'
+        """The end of a desktop: 'passed' and 'failed' deliver results, 'lost' breaks off in the middle of that."""
+        fate = self.fate.get(name.removeprefix('checks-'), 'passed')
+        line_seen('suite: ...')
+        if fate in ('passed', 'failed', 'stopped after its results'):
+            line_seen('RESULTS id ' + json.dumps(dict(results=[dict(recipe='a.one', result='passed' if fate == 'passed' else 'failed')])))
+        if fate == 'lost':
+            raise RuntimeError('copying results from kde failed')
+        return fate in ('passed', 'stopped', 'stopped after its results')
 
     def checks(self, source, desktop, version, recipes, package, chosen, minutes, *, delivery):
         name = 'checks-' + desktop
@@ -185,21 +217,22 @@ class Round(unittest.TestCase):
         fate = self.fate.get(desktop, 'passed')
         if fate == 'broken':
             raise RuntimeError('kubectl exec')
-        self.assertEqual(where, name + '-x')
-        if not self.lab.follow(name, None, None):
+        try:
+            self.assertEqual(where, name + '-x')
+            passed = self.lab.follow(name, None, lambda line: None)
+            if passed and fate != 'passed':
+                raise RuntimeError('No results, or they disagree')
+            if fate == 'ended':
+                return [dict(recipe=recipes, result='couldnt-run', reason='private')]
+            delivery.run = self.root / 'run' / name
+            delivery.run.mkdir(parents=True)
+            return [dict(recipe=r, result=fate, folder=str(self.root), reason='private') for r in recipes.split(',')]
+        finally:
             self.lab.remove(name)
-            return [dict(recipe=recipes, result='couldnt-run', reason='private')]
-        if fate in ('stopped', 'lost'):
-            delivery.announced = fate == 'lost'
-            self.lab.remove(name)
-            raise RuntimeError('No results')
-        delivery.run = self.root
-        self.lab.remove(name)
-        return [dict(recipe=r, result=fate, folder=str(self.root), reason='private') for r in recipes.split(',')]
 
     def round(self, publish=True, desktops=2):
         before = self.lab.start, self.lab.pod, self.lab.follow
-        idle.run(self.lab, None, TAG, 7200, desktops, publish)
+        idle.run(self.lab, None, TAG, time.monotonic() + 7200, desktops, publish)
         self.assertEqual((self.lab.start, self.lab.pod, self.lab.follow), before)
         self.assertFalse(self.lab.jobs)
         return json.loads((idle.STATE / 'tried.json').read_text())
@@ -217,34 +250,51 @@ class Round(unittest.TestCase):
             self.assertTrue(60 <= values['idle'] <= idle.STARTS + idle.FINISH + 60)
 
     def test_an_evicted_desktop_leaves_no_result_and_keeps_its_place(self):
-        self.condition = 'PodFailurePolicy'
+        self.condition = EVICTED
         self.fate['kde'] = 'ended'
         tried = self.round()
         self.assertEqual(set(tried), {MINT + ' a.one', MINT + ' a.two'})
-        self.assertEqual([d.run for d in self.published.call_args.args[1]], [self.root])
+        self.assertEqual([d.run for d in self.published.call_args.args[1]], [self.root / 'run' / 'checks-mint'])
         self.assertIn('kde: made room, its 2 checks stay in the queue', self.output.getvalue())
         self.assertIn('0 failed, 0 without a result', self.output.getvalue())
 
-    def test_a_desktop_that_was_told_to_stop_and_ended_with_success_keeps_its_place(self):
-        self.fate.update(kde='stopped', mint='lost')
-        self.assertEqual(set(self.round()), {MINT + ' a.one', MINT + ' a.two'})
-        self.assertIn('kde: made room', self.output.getvalue())
-        self.assertIn('mint: 0 passed, 0 failed, 2 without a result (worker.', self.output.getvalue())
-        self.published.assert_not_called()
+    def test_a_desktop_that_was_told_to_stop_keeps_its_place_however_far_it_came(self):
+        # (what became of it, what its job says)
+        for fate, condition in (('stopped', None), ('stopped after its results', None), ('lost', EVICTED), ('lost', ('Complete', 'CompletionsReached')),
+                                ('broken', EVICTED), ('broken', ('Complete', 'CompletionsReached')), ('failed', EVICTED)):
+            with self.subTest(fate=fate, condition=condition):
+                self.fate['kde'], self.condition = fate, condition
+                (idle.STATE / 'tried.json').unlink(missing_ok=True)
+                idle.shutil.rmtree(self.root / 'run', ignore_errors=True)
+                self.assertEqual(set(self.round()), {MINT + ' a.one', MINT + ' a.two'})
+                self.assertEqual([d.requested for d in self.published.call_args.args[1]], [('a.one', 'a.two')])
+                self.assertEqual([p.name for p in (self.root / 'run').iterdir()], ['checks-mint'])  # or the publisher refuses all
 
     def test_a_desktop_that_ends_by_itself_goes_to_the_back(self):
-        self.fate['kde'] = 'ended'
-        self.assertIn(KDE + ' a.one', self.round())
+        for fate in ('ended', 'lost', 'broken'):
+            with self.subTest(fate=fate):
+                self.fate['kde'] = fate
+                (idle.STATE / 'tried.json').unlink(missing_ok=True)
+                idle.shutil.rmtree(self.root / 'run', ignore_errors=True)
+                self.assertIn(KDE + ' a.one', self.round())
         self.assertIn('kde: 0 passed, 0 failed, 2 without a result', self.output.getvalue())
 
-    def test_an_eviction_seen_only_by_the_guard_counts_too(self):
-        self.fate.update(kde='broken', mint='broken')
+    def test_nothing_starts_once_the_round_is_over_even_if_it_had_its_turn(self):
+        checks = self.lab.checks
 
-        def listed(*command):
-            return [job('checks-kde', ('Failed', 'PodFailurePolicy'))] if command[0] == 'agent' else []
-        with patch.object(idle, 'listed', listed), patch.object(idle, 'LOOK', 0.05):
-            self.assertEqual(set(self.round()), {MINT + ' a.one', MINT + ' a.two'})
-        self.published.assert_not_called()
+        def slow(*args, **options):
+            self.guard.over = 'its time is up'
+            return checks(*args, **options)
+        self.lab.checks = slow
+        made = idle.Guard
+        with patch.object(idle, 'Guard', side_effect=lambda *a: setattr(self, 'guard', made(*a)) or self.guard):
+            self.assertEqual(self.round(), {})
+        self.assertFalse(self.started)
+
+    def test_says_when_a_desktop_could_not_be_removed(self):
+        with patch.object(idle.subprocess, 'run', side_effect=OSError):
+            idle.run(self.lab, None, TAG, time.monotonic() + 7200, 2, True)
+        self.assertIn('Could not remove 2 desktops', self.output.getvalue())
 
     def test_a_trial_publishes_nothing(self):
         self.round(publish=False)
@@ -273,11 +323,23 @@ class Start(unittest.TestCase):
     def test_only_the_cronjob_and_only_outside_closed_times(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(SystemExit):
             idle.main(None, None, None)
-        with patch.dict(os.environ, NIGHTLY=str(idle.STATE), IDLE_DESKTOPS='4'), patch.object(idle, 'left', return_value=1200), \
-                patch.object(idle, 'run') as run, contextlib.redirect_stdout(io.StringIO()) as told:
-            idle.main(None, None, None)
-        run.assert_not_called()
-        self.assertIn('Closed', told.getvalue())
+        for left, there, word in ((1200, [], 'Closed'), (7200, [pod('matrix')], 'scheduled')):
+            with patch.dict(os.environ, NIGHTLY=str(idle.STATE), IDLE_DESKTOPS='4'), patch.object(idle, 'left', return_value=left), \
+                    patch.object(idle, 'listed', return_value=there), \
+                    patch.object(idle, 'run') as run, contextlib.redirect_stdout(io.StringIO()) as told:
+                idle.main(None, None, None)
+            run.assert_not_called()
+            self.assertIn(word, told.getvalue())
+
+    def test_an_error_keeps_its_text_to_itself(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'idle'
+        with patch.object(idle, 'STATE', state), patch.dict(os.environ, NIGHTLY=str(state), IDLE_DESKTOPS='4'), \
+                patch.object(idle, 'left', return_value=7200), patch.object(idle, 'listed', return_value=[]), \
+                patch.object(idle.signal, 'signal'), patch.object(idle.signal, 'alarm'), self.assertRaises(SystemExit) as end:
+            idle.main(None, Mock(side_effect=ValueError('http://machine')), None)
+        self.assertIn('ValueError', str(end.exception))
+        self.assertNotIn('machine', str(end.exception))
+        self.assertIn('machine', (state / 'error.txt').read_text())
 
 
 if __name__ == '__main__':

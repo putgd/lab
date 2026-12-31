@@ -234,4 +234,6 @@ resource "kubernetes_cron_job_v1" "idle" {
     }
   }
   lifecycle { ignore_changes = [spec[0].suspend] }
+  # So a targeted apply of the CronJob brings what it needs.
+  depends_on = [kubernetes_priority_class_v1.idle, kubernetes_cluster_role_binding_v1.idle, kubernetes_role_binding_v1.idle]
 }
