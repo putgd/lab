@@ -24,7 +24,7 @@ compiled, installed or tested on this computer.
 """
 import argparse
 import concurrent.futures
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import datetime
 import errno
 import fnmatch
@@ -250,6 +250,24 @@ def build_image(source, package, *, pin=False):
     raise Failed(f'GitHub has no build image for {package} with your build dependencies. CI makes it when you push.')
 
 
+# What put.gd's finished AWS SDK is made from, besides the build image. put.gd's CI keys its own copy the same way.
+SDK_INPUTS = ('cmake/dependency-lock.json', 'tools/ci/provision-linux-sdk.sh', 'tools/ci/sdk-source.sh', 'tools/ci/sdk_cache.py',
+              'tools/releases/provision-sdk.sh', 'tools/verify_dependencies.py')
+
+
+def sdk_image(source, image):
+    """The registry's name for the finished SDK of this source in this image, or nothing if the image has no digest."""
+    digest = image.partition('@')[2]
+    if not digest:
+        return ''
+    recipe = [digest, *(hashlib.sha256(source.blob(path)).hexdigest() for path in SDK_INPUTS)]
+    return f'sdk:{hashlib.sha256(json.dumps(recipe).encode()).hexdigest()[:16]}'
+
+
+def has_sdk(tag):
+    return has_image(f"http://{CONFIG['registry']}/v2/sdk/manifests/{tag.partition(':')[2]}")
+
+
 # Jobs
 
 def render(name, chart, values):
@@ -458,7 +476,12 @@ def verify(source, args, *, stress_problems=None):
     log = LOGS / f'{name}.log'
     say(args.suite, f'job {name}' if stress_problems is not None else f'job {name}, log {log}')
     count, pack = source.private_input
-    start(name, 'build', dict(image=build_image(source, profile), package=profile, private=True,
+    image, sdk = build_image(source, profile, pin=True), ''
+    if args.suite in ('unit', 'stress'):
+        with suppress(Failed, OSError):  # without it, the check builds its own
+            tag = sdk_image(source, image)
+            sdk = tag if tag and has_sdk(tag) else ''
+    start(name, 'build', dict(image=image, sdk=sdk, package=profile, private=True,
                               minutes=90 if args.suite == "sanitizers" else 60,
                               commit=source.commit, commitCount=count, verify=args.suite,
                               target=args.target, testName=args.test))

@@ -59,6 +59,44 @@ class Stress(unittest.TestCase):
         self.assertIn('ctest --preset dev --parallel 4 --no-tests=error', command)
         self.assertIn('--repeat until-fail:10 -R ^(' + '|'.join(NAMES) + ')$', command)
 
+    def test_a_finished_sdk_replaces_the_build_only_if_the_check_accepts_it(self):
+        (self.root / 'tools/ci/provision-linux-sdk.sh').write_text('mkdir -p build/sdk; echo own > build/sdk/lib')
+        script = self.root / 'verify.sh'
+        script.write_text(VERIFY.read_text().replace('/sdk/build', str(self.root / 'finished/build')))
+        shutil.copy(VERIFY.parent / 'stress-tests.txt', self.root)
+        self.enterContext(patch.dict(globals(), VERIFY=script))
+
+        def check(accepts):
+            (self.root / 'tools/ci/sdk_cache.py').write_text(
+                "import sys\nif sys.argv[1] == 'key': open('build/ci-sdk-environment.json', 'w'); print('k')\n"
+                f"else: sys.exit(sys.argv[2:] != ['--key', 'k'] or not {accepts})")
+            result = self.verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout, (self.root / 'build/sdk/lib').read_text().strip()
+        said, used = check(True)
+        self.assertIn('== Building the pinned SDK: the lab has no finished one', said)
+        self.assertEqual(used, 'own')
+        shutil.rmtree(self.root / 'build')
+        (self.root / 'finished/build/sdk').mkdir(parents=True)
+        (self.root / 'finished/build/sdk/lib').write_text('finished')
+        (self.root / 'finished/build/sdk-cache.json').write_text('{}')
+        said, used = check(True)
+        self.assertIn('== Using the finished SDK', said)
+        self.assertNotIn('Building the pinned SDK', said)
+        self.assertEqual(used, 'finished')
+        shutil.rmtree(self.root / 'build')
+        (self.root / 'finished/build/sdk/extra').write_text('finished')
+        said, used = check(False)
+        self.assertIn('== Building the pinned SDK: the lab has no finished one', said)
+        self.assertEqual(used, 'own')
+        self.assertFalse((self.root / 'build/sdk/extra').exists())
+        self.assertEqual([path.name for path in (self.root / 'build').iterdir() if 'sdk' in path.name], ['sdk'])
+        shutil.rmtree(self.root / 'build')
+        (self.root / 'finished/build/sdk-cache.json').unlink()      # only half of it arrived
+        said, used = check(True)
+        self.assertEqual(used, 'own')
+        self.assertFalse((self.root / 'build/sdk/extra').exists())
+
     def test_missing_extra_duplicate_skipped_or_failed(self):
         for names in (NAMES[1:], NAMES + ('extra',), NAMES[1:] + (NAMES[1],)):
             self.assertNotEqual(self.verify(names).returncode, 0)

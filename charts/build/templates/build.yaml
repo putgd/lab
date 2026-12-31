@@ -197,6 +197,9 @@ spec:
             - { name: work, mountPath: /work }
             - { name: cache, mountPath: /cache }
             {{- end }}
+            {{- if .Values.sdk }}
+            - { name: sdk, mountPath: /sdk, readOnly: true }
+            {{- end }}
             {{- if not .Values.private }}
             - { name: crane, mountPath: /crane }
             - { name: login, mountPath: /login }
@@ -218,6 +221,9 @@ spec:
         - { name: work, emptyDir: { medium: Memory, sizeLimit: 5Gi } }
         {{- else }}
         - { name: work, emptyDir: {} }
+        {{- end }}
+        {{- with .Values.sdk }}
+        - { name: sdk, image: { reference: {{ printf "localhost:30500/%s" . | quote }} } }
         {{- end }}
         {{- if .Values.private }}
         - { name: cache, emptyDir: {} }

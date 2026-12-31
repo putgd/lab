@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -277,7 +278,7 @@ class Round(unittest.TestCase):
 
     def round(self, publish=True, desktops=2):
         before = self.lab.start, self.lab.pod, self.lab.follow
-        idle.run(self.lab, None, TAG, time.monotonic() + 7200, desktops, publish)
+        idle.run(self.lab, None, TAG, time.monotonic() + idle.STARTS + idle.FINISH, desktops, publish)
         self.assertEqual((self.lab.start, self.lab.pod, self.lab.follow), before)
         self.assertFalse(self.lab.jobs)
         return json.loads((idle.STATE / 'tried.json').read_text())
@@ -475,6 +476,23 @@ class Start(unittest.TestCase):
                 idle.main(None, None, None)
             run.assert_not_called()
             self.assertIn(word, told.getvalue())
+
+    def test_a_failed_sdk_costs_the_round_nothing_and_a_short_one_makes_none(self):
+        self.enterContext(patch.object(idle, 'STATE', Path(self.enterContext(tempfile.TemporaryDirectory()))))
+        putgd = SimpleNamespace(TAG=re.compile('.*'))
+        for left, made, word in ((7200, ValueError('http://machine'), 'ValueError'), (7200, ['New AWS SDK'], 'New AWS SDK'), (3600, None, '')):
+            with patch.dict(os.environ, NIGHTLY=str(idle.STATE), IDLE_DESKTOPS='4'), patch.object(idle, 'left', return_value=left), \
+                    patch.object(idle, 'listed', return_value=[]), patch.object(idle.signal, 'signal'), patch.object(idle.signal, 'alarm'), \
+                    patch.object(idle.sdk, 'refresh', side_effect=made) as refresh, \
+                    patch.object(idle, 'run') as run, contextlib.redirect_stdout(io.StringIO()) as told:
+                began = time.monotonic()
+                idle.main(None, lambda: TAG[1:], putgd)
+            # The time for the SDK is part of the round: Kubernetes ends the whole job after two hours.
+            self.assertAlmostEqual(run.call_args.args[3] - began, min(left - idle.PUBLISH, 5400), delta=5)
+            self.assertEqual(refresh.called, made is not None)
+            self.assertIn(word, told.getvalue())
+            self.assertNotIn('machine', told.getvalue())
+        self.assertIn('machine', (idle.STATE / 'sdk-error.txt').read_text())
 
     def test_an_error_keeps_its_text_to_itself(self):
         state = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'idle'

@@ -22,6 +22,7 @@ import traceback
 
 import failures
 import matrix
+import sdk
 
 STATE = Path('/results/idle')
 BATCH = 8           # checks per desktop: what an eviction can cost. Starting one takes one or two minutes.
@@ -289,8 +290,7 @@ def run(lab, putgd, tag, ends, desktops, publish):
     import suite_plan
     from tools.lab.surface_map import coverage_inventory, evidence_results
 
-    began, out = time.monotonic(), sys.stdout
-    ends = min(ends, began + STARTS + FINISH)
+    out = sys.stdout
     say = lambda text: print(text, file=out, flush=True)  # noqa: E731
     if publish:
         with contextlib.suppress(map_publish.TransportError):
@@ -371,7 +371,7 @@ def main(lab, newest, putgd):
         raise SystemExit('Only the CronJob idle-queue starts this')
     ends = time.monotonic()
     seconds = left(datetime.datetime.now(datetime.timezone.utc), os.getenv('IDLE_STOP', '')) - PUBLISH
-    ends += seconds
+    ends += min(seconds, STARTS + FINISH)
     if seconds < FINISH + 5 * 60:
         print('Closed for the scheduled runs')
         return
@@ -391,6 +391,13 @@ def main(lab, newest, putgd):
         tag = 'v' + newest()
         if not putgd.TAG.fullmatch(tag):
             raise ValueError('Expected a published nightly')
+        if seconds > STARTS:        # building it takes up to 50 minutes of this round
+            try:
+                if made := sdk.refresh(lab, remove, STATE):
+                    print(made, flush=True)
+            except Exception as error:      # the checks then build it themselves, as before
+                (STATE / 'sdk-error.txt').write_text(traceback.format_exc())
+                print(f'No new AWS SDK for the unit checks: {type(error).__name__}', flush=True)
         run(lab, putgd, tag, ends, int(os.environ['IDLE_DESKTOPS']), os.environ.get('IDLE_PUBLISH') == 'yes')
     except Exception as error:      # its text may name a machine or show a desktop's output
         (STATE / 'error.txt').write_text(traceback.format_exc())
