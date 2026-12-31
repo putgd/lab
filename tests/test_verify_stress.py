@@ -68,7 +68,8 @@ class Stress(unittest.TestCase):
 
         def check(accepts):
             (self.root / 'tools/ci/sdk_cache.py').write_text(
-                f"import sys\nif sys.argv[1] == 'key': print('k')\nelse: sys.exit(sys.argv[2:] != ['--key', 'k'] or not {accepts})")
+                "import sys\nif sys.argv[1] == 'key': open('build/ci-sdk-environment.json', 'w'); print('k')\n"
+                f"else: sys.exit(sys.argv[2:] != ['--key', 'k'] or not {accepts})")
             result = self.verify()
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout, (self.root / 'build/sdk/lib').read_text().strip()
@@ -89,7 +90,7 @@ class Stress(unittest.TestCase):
         self.assertIn('== Building the pinned SDK: the lab has no finished one', said)
         self.assertEqual(used, 'own')
         self.assertFalse((self.root / 'build/sdk/extra').exists())
-        self.assertFalse((self.root / 'build/sdk-cache.json').exists())
+        self.assertEqual([path.name for path in (self.root / 'build').iterdir() if 'sdk' in path.name], ['sdk'])
         shutil.rmtree(self.root / 'build')
         (self.root / 'finished/build/sdk-cache.json').unlink()      # only half of it arrived
         said, used = check(True)

@@ -4,7 +4,8 @@ The idle queue calls this before a round. Nobody has to look after it: when nigh
 image, the registry has no SDK for them. Checks then build their own, and this builds the missing one from the public
 nightly branch, with put.gd's own scripts. The job that builds has no login. Only the controller pushes, and only its
 login may write there: that of the package builds, which run any branch, can't. No check can reach the job either. Who
-may start jobs in the lab could, as with any check while it runs. Nothing that is released is built from this SDK.
+may start jobs in the lab could change the SDK while it is built, and all checks would use that one until the next pin or
+image. Nothing that is released is built from it.
 """
 import contextlib
 import hashlib
