@@ -29,6 +29,7 @@ variable "desktops" {
 }
 
 variable "desktops_per_worker" {
+  # With 10 on the largest worker, checks finish no faster than with 8, and recordings start to drop pictures (#109).
   description = "How many containers may use one worker's GPU at once."
   type        = number
   default     = 8
