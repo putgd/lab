@@ -16,9 +16,13 @@ case ${1:-} in
       echo; echo "$job"; "${nightly[@]}" logs "$job" --tail=30 || true
     done ;;
   stop)
-    switch true
+    off=yes; switch true || off=
     "${nightly[@]}" delete job -l app=idle-queue --cascade=foreground # the controller removes its desktops
-    "${runs[@]}" delete job -l "$queue" --cascade=foreground          # and this any that it could not
+    left=$("${runs[@]}" get jobs -l "$queue" -o name)                 # and this any that it could not
+    # shellcheck disable=SC2086
+    [[ -z $left ]] || "${runs[@]}" delete --ignore-not-found --cascade=foreground $left ${left//job.batch/configmap}
+    "${runs[@]}" wait --for=delete pod -l "$queue" --timeout=60s
+    [[ $off ]] || { echo "Nothing of it runs now, but its CronJob could not be suspended." >&2; exit 1; }
     echo "The idle queue is off and has no desktops." ;;
   start) switch false ;;
   *) sed -n 2,5p "$0" >&2; exit 1 ;;
