@@ -169,12 +169,13 @@ echo "$REPORT" > report.xml
                 self.assertRegex(job, rf'limits:\s+memory: 20Gi\s+cpu: "{limit}"\s')
 
     @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
-    def test_only_focused_unit_check_requests_less_capacity(self):
+    def test_only_focused_unit_check_requests_less_capacity_and_builds_in_memory(self):
         focus = ',target=test_scroll_tracker,testName=scroll_opening'
-        for suite, selectors, cpu, memory, limit in [
-            ('unit', '', '6', '8Gi', '20Gi'),
-            ('unit', focus, '2', '6Gi', '8Gi'),
-            ('sanitizers', focus, '6', '8Gi', '20Gi'),
+        disk, ram = '{}', '{ medium: Memory, sizeLimit: 5Gi }'
+        for suite, selectors, cpu, memory, limit, work, checked in [
+            ('unit', '', '6', '8Gi', '20Gi', disk, '/work, /cache'),
+            ('unit', focus, '2', '6Gi', '13Gi', ram, '/cache'),
+            ('sanitizers', focus, '6', '8Gi', '20Gi', disk, '/work, /cache'),
         ]:
             with self.subTest(suite=suite, selectors=selectors):
                 rendered = subprocess.check_output(['helm', 'template', 'trial', VERIFY.parent, '--set',
@@ -182,6 +183,10 @@ echo "$REPORT" > report.xml
                 job = rendered.split('kind: Job')[-1]
                 self.assertIn(f'requests: {{ cpu: "{cpu}", memory: {memory} }}', job)
                 self.assertRegex(job, rf'limits:\s+memory: {limit}\s+cpu: "10"\s')
+                self.assertIn(f'- {{ name: work, emptyDir: {work} }}', job)
+                self.assertIn('- { name: cache, emptyDir: {} }', job)
+                # The lab66 guard wants 60 GiB free, which a folder in memory never has.
+                self.assertIn(f'command: [sh, /lab/space.sh, {checked}]', job)
 
     def test_rejects_selectors_before_building(self):
         self.assertEqual(self.verify(target='test_local_ipc', test='local_ipc_contract').returncode, 2)
