@@ -76,7 +76,7 @@ resource "kubernetes_cron_job_v1" "idle" {
     namespace = "nightly"
   }
   spec {
-    schedule                      = "*/10 * * * *" # a round takes up to an hour and a half, the next one follows it
+    schedule                      = "*/10 * * * *" # a round ends within 90 minutes, and the next one follows it
     timezone                      = "Etc/UTC"
     suspend                       = true # nightly/idle.sh turns it on and off
     concurrency_policy            = "Forbid"
