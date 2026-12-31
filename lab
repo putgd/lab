@@ -62,6 +62,7 @@ LOGS = pathlib.Path.home() / '.cache/putgd-lab' / f'{datetime.datetime.now():%Y%
 MANIFESTS = 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, ' \
             'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
 jobs = set()  # still to remove from the cluster
+QUIET = ''  # the name on the quiet mark that these desktops may ignore: lab checks --quiet
 SOURCE_BYTES = 128 * 1024**2
 SOURCE_OBJECTS = 100000
 BUILD_BYTES = 1024**3
@@ -1355,6 +1356,8 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     settings = {'profile': config['checks'], 'recipes': recipes, 'red': red, 'resultsId': secrets.token_hex(16)}
     values = {'image': config['image'], 'test': (LAB / 'tests/checks.py').read_text(), 'node': node,
               'minutes': minutes, 'settings': settings}
+    if QUIET:
+        values['quiet'] = QUIET
     if gpu is not None:
         values['gpuNodes'] = gpu_nodes(gpu, node)
         settings['gpu'] = gpu
@@ -1786,6 +1789,7 @@ def stop_session(*_):
 
 
 def main():
+    global QUIET
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True,
                                      metavar='test|fresh-install|build|checks|verify|trusted-session|appimage-trial')
@@ -1835,6 +1839,7 @@ def main():
                           help='default: each of these')
     checking.add_argument('--package', help="override the default package for published checks, for example archlinux on Omarchy")
     checking.add_argument('--node', default='', help='the machine for the desktops')
+    checking.add_argument('--quiet', metavar='NAME', help='with --node: the machine has the taint lab.put.gd/quiet=NAME for these checks')
     checking.add_argument('--gpu', choices=GPU_NODES, help='require this GPU vendor on each desktop')
     checking.add_argument('--minutes', type=int, default=60, help='how long they may take (60)')
     arguments = parser.parse_args()
@@ -1864,6 +1869,10 @@ def main():
     if arguments.command == 'test' and ci_run and (arguments.putgd or len(arguments.desktop or []) != 1):
         parser.error('test --ci-run requires one --desktop and cannot use --putgd')
     if arguments.command == 'checks':
+        if arguments.quiet is not None:
+            if not arguments.node or not re.fullmatch(r'[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?', arguments.quiet):
+                parser.error('--quiet needs --node and the name from the taint')
+            QUIET = arguments.quiet
         if arguments.red and arguments.gpu is not None:
             parser.error('--red and --gpu cannot be used together')
         if arguments.gpu is not None:
