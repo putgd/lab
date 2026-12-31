@@ -9,4 +9,5 @@ node: ""        # the machine to run on; empty for any worker
 gpuNodes: []    # eligible workers for a GPU-specific check
 minutes: 15     # how long a test may take
 registry: localhost:30500
+idle: 0         # for the idle queue: seconds until this desktop must be gone. Everything else goes before it.
 private: false  # transfer the package and catalog directly, without the registry
