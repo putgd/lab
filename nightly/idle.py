@@ -45,6 +45,11 @@ def left(now, stop=''):
     return int(60 * min((start - minute) % 1440 for start in starts))
 
 
+def due(cell, last):
+    """Whether a check failed here after it had passed, and has no newer public result. CELL is from the inventory, LAST from tried.json."""
+    return bool(last.get('again')) and (cell.get('at') or '') <= last['at']
+
+
 def waiting(inventory, tried, tag, pool):
     """(when it last ran, check, desktop profile), oldest first. What never ran has no time and comes first, behind only
     what failed after it had passed: that runs again on the same nightly."""
@@ -52,7 +57,7 @@ def waiting(inventory, tried, tag, pool):
     for check in inventory['checks']:
         for profile, cell in check['results'].items():
             last = tried.get(profile + ' ' + check['check'], {})
-            again = last.get('again', False)
+            again = due(cell, last)
             if (cell['status'] == 'not_here' or check['check'] not in pool(profile)
                     or not again and tag in (cell.get('build'), last.get('build'))):
                 continue
@@ -60,16 +65,14 @@ def waiting(inventory, tried, tag, pool):
     return [pair[1:] for pair in sorted(pairs)]
 
 
-def remembered(inventory, tried, tag, ran, now):
+def remembered(cells, tried, tag, ran, now):
     """What to keep about the checks of the desktops that RAN, as (profile, its checks, those that failed). A failure of one
     that had passed is due again, and only once: the second run is remembered without that."""
-    passed = {(profile, check['check']) for check in inventory['checks']
-              for profile, cell in check['results'].items() if cell['status'] == 'passed'}
     found = {}
     for profile, names, failed in ran:
-        for name in names:
-            again = name in failed and (profile, name) in passed and not tried.get(f'{profile} {name}', {}).get('again')
-            found[f'{profile} {name}'] = dict(at=now, build=tag, **(dict(again=True) if again else {}))
+        for key, name in ((f'{profile} {name}', name) for name in names):
+            again = name in failed and cells[key]['status'] == 'passed' and not due(cells[key], tried.get(key, {}))
+            found[key] = dict(at=now, build=tag, **(dict(again=True) if again else {}))
     return found
 
 
@@ -323,6 +326,7 @@ def run(lab, putgd, tag, ends, desktops, publish):
         if guard.over:
             say('Round ended early: ' + guard.over)
         ran = [(row, delivery, result) for row, delivery, result in zip(rows, deliveries, results, strict=True) if result is not None]
+        refused = False
         try:
             if any(r['passed'] or r['failed'] for _, _, r in ran):
                 done = [delivery for _, delivery, _ in ran]
@@ -330,16 +334,24 @@ def run(lab, putgd, tag, ends, desktops, publish):
                     map_publish.publish(lab.LOGS, done, source)
                 else:
                     say('Not published: ' + str(map_publish.stage(lab.LOGS, done, STATE / 'trial')))
+        except map_publish.TransportError:      # the record is good, and the next round sends it
+            raise
+        except Exception:
+            refused = True
+            raise
         finally:
             # What couldn't run has no public result. Without this it would be first again in every round.
             now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-            done = [(lab.CONFIG['desktops'][desktop]['checks'], names, result) for (desktop, _, names), _, result in ran]
-            for profile, names, result in done:
+            cells = {f"{profile} {check['check']}": cell for check in inventory['checks'] for profile, cell in check['results'].items()}
+            done = [(lab.CONFIG['desktops'][desktop]['checks'], names, delivery, result) for (desktop, _, names), delivery, result in ran]
+            for profile, names, delivery, result in done:
                 for name in names:
-                    if tried.get(f'{profile} {name}', {}).get('again'):
+                    if due(cells[f'{profile} {name}'], tried.get(f'{profile} {name}', {})):
                         how = 'failed' if name in result['failed'] else 'gave no result' if name in result['unverified'] else 'passed'
+                        if how != 'gave no result' and (refused or delivery.rejection is not None):
+                            how += ', but this was not published'
                         say(f'Second run of {name} on {profile}: {how}')
-            found = remembered(inventory, tried, tag, [(profile, names, result['failed']) for profile, names, result in done], now)
+            found = remembered(cells, tried, tag, [(profile, names, result['failed']) for profile, names, _, result in done], now)
             tried.update(found)
             file.with_suffix('.tmp').write_text(json.dumps(tried))
             file.with_suffix('.tmp').replace(file)
