@@ -190,6 +190,8 @@ subprocess.run([sys.executable, '-c',
                 '.replace("RULES_JSON", repr(json.dumps(rules)))\n'
                 '    subprocess.run(["sh", "-e"], input=script, text=True, check=True)\n',
                 settings['profile']], cwd=REPO, check=True)
+if not pathlib.Path('/lab-graphics/resets').exists():
+    print('Nobody notes resets of the graphics chip on this desktop. A failure after one would count.', flush=True)
 command = [sys.executable, '-m', 'tools.lab.map_suite.suite', 'run', tag, '--desktop', settings['profile'],
            '--package', kind, '--recipes', settings['recipes'], '--parked', '--in-a-row', '99',
            *extra, *(['--red'] if settings.get('red') else [])]

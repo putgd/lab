@@ -214,13 +214,11 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
         start(name, chart, dict(values, idle=max(60, int(guard.ends - time.monotonic()) + 60)))
 
     def placed(name, what):
-        try:
-            where = pod(name, what, guard.given_up[name])
-            guard.placed.add(name)
-            return where
-        finally:
-            mine.waits = False
-            places.release()
+        where = pod(name, what, guard.given_up[name])
+        guard.placed.add(name)
+        mine.waits = False      # not before: lab.checks may start it a second time, and that one waits in the same place
+        places.release()
+        return where
 
     def settled(name):
         """How the job ended. It says so a moment after its desktop is gone."""

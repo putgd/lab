@@ -279,9 +279,13 @@ def remove(*names):
         jobs.difference_update(names)
 
 
+class Unwatched(Failed):
+    """The container beside the desktop does not start, and holds up the desktop. See charts/desktop/graphics.py."""
+
+
 def pod(name, what, cancelled=None):
     """The job's pod once its container runs or has ended."""
-    waiting = stuck = 0
+    waiting = stuck = unwatched = 0
     deadline = time.monotonic() + 900 if name.startswith('verify-') else None
     while True:
         if deadline and time.monotonic() >= deadline:
@@ -297,10 +301,16 @@ def pod(name, what, cancelled=None):
             if ended.get('exitCode'):
                 reason = ended.get('message') or 'Build space check failed.'
                 raise Failed(f'{what}: {reason.strip()}')
+            beside = next((c['state'].get('waiting', {}) for c in status.get('initContainerStatuses', [])
+                           if c['name'] == 'graphics'), {})
             state = status.get('containerStatuses', [{}])[0].get('state', {})
             if 'running' in state or 'terminated' in state or status['phase'] in ('Succeeded', 'Failed'):
                 return found[0]['metadata']['name']
-            problem = check.get('waiting') or state.get('waiting', {})
+            if beside.get('reason', '') not in ('', 'ContainerCreating', 'PodInitializing', 'ErrImagePull', 'ImagePullBackOff'):
+                unwatched += 1
+                if unwatched > 5:
+                    raise Unwatched(f"The container that notes resets of the graphics chip does not start: {beside['reason']}.")
+            problem = check.get('waiting') or beside or state.get('waiting', {})
             stuck = stuck + 1 if problem.get('reason', '') not in ('', 'ContainerCreating', 'PodInitializing') else 0
             if stuck > 60:
                 raise Failed(f"{what} does not start: {problem['reason']}: {problem.get('message', '')}")
@@ -1386,11 +1396,16 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
     asked = any(fnmatch.fnmatchcase(name, wanted) for wanted in recipes.split(',') for name in SFTP_NAMES)
     if trial is None and asked and sftp_image(desktop):
         values['sftp'] = CONFIG['sftp']
-    if session is None:
-        start(name, 'desktop', values)
-    else:
-        session.start(name, 'desktop', values)
-    where = pod(name, desktop)
+    begin, drop = (start, remove) if session is None else (session.start, session.remove)
+    begin(name, 'desktop', dict(values, graphics=True))
+    try:
+        where = pod(name, desktop)
+    except Unwatched as error:
+        say(desktop, f'{error} The desktop starts again without it.')
+        drop(name)
+        name = f'{name[:-4]}{int(name[-4:], 16) ^ 1:04x}'   # never the same: the first may still be going away
+        begin(name, 'desktop', values)
+        where = pod(name, desktop)
     if config['image'].startswith('nixos:'):
         commands_ready(where, desktop)
     if trial is not None:

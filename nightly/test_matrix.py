@@ -308,6 +308,8 @@ class Matrix(unittest.TestCase):
         }
         for text in ('Desktop tray icon selector is ambiguous', 'Profile has no owned desktop tray icon selector'):
             self.assertEqual(matrix.reason_code(text), 'control.tray')
+        self.assertEqual(matrix.reason_code('the graphics chip was reset at 2026-12-31 06:46Z (program: krfb); '
+                                            'without that it would be couldnt-run: cleanup, no evidence'), 'shell')
         self.assertEqual(matrix.reason_code('Wayland window cannot be placed: compositor popup window for pid 1'),
                          'geometry.popup')
         self.assertEqual(matrix.reason_code('owned live control has no desktop placement: private'), 'geometry.unplaced')

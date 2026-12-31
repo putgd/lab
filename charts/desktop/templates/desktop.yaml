@@ -22,6 +22,7 @@
 {{- if and $ciArch (ne .Values.settings.profile "omarchy-hyprland-wayland") }}
 {{- fail "CI Arch artifacts require the Omarchy desktop" }}
 {{- end }}
+{{- $watched := and .Values.test .Values.graphics }}
 {{- $archRepo := and (eq .Values.settings.profile "omarchy-hyprland-wayland") (or $ciArch (and $archChecks (hasSuffix "-nightly-archlinux" .Values.putgd))) }}
 {{- if .Values.test }}
 apiVersion: v1
@@ -42,6 +43,9 @@ data:
   {{- end }}
   {{- if and .Values.private .Values.settings.publishedNightly }}
   comparison.py: {{ .Files.Get "comparison.py" | required "Missing comparison.py" | toJson }}
+  {{- end }}
+  {{- if $watched }}
+  graphics.py: {{ .Files.Get "graphics.py" | required "Missing graphics.py" | toJson }}
   {{- end }}
   {{- if .Values.settings.gpu }}
   gpu.py: {{ .Files.Get "gpu.py" | toJson }}
@@ -141,10 +145,12 @@ spec:
             - topologyKey: kubernetes.io/hostname
               labelSelector: { matchLabels: { lab.put.gd/run: build } }
       {{- end }}
-      {{- if $archChecks }}
-      # Some workers still have a root-only Arch package in their read-only image cache.
-      # Give pacman and the unprivileged release verifier the same bytes.
+      {{- if or $archChecks $watched .Values.sftp }}
       initContainers:
+      {{- end }}
+      {{- if $archChecks }}
+        # Some workers still have a root-only Arch package in their read-only image cache.
+        # Give pacman and the unprivileged release verifier the same bytes.
         - name: stage-arch
           image: {{ .Values.registry }}/{{ .Values.image }}
           securityContext:
@@ -163,10 +169,26 @@ spec:
             - { name: putgd, mountPath: /source, readOnly: true }
             - { name: staged-arch, mountPath: /stage }
       {{- end }}
-      {{- with .Values.sftp }}
-      {{- if not $archChecks }}
-      initContainers:
+      {{- if $watched }}
+        # Notes when the machine's graphics chip was reset. See graphics.py. It runs beside the desktop and ends with it.
+        - name: graphics
+          image: {{ .Values.registry }}/{{ .Values.image }}
+          restartPolicy: Always
+          command: [python3, -I, /graphics.py]
+          env: [{ name: PATH, value: "/usr/bin:/bin:/sw/bin" }] # the last one is NixOS's, which has no shell yet either
+          resources:
+            requests: { cpu: 1m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL], add: [SYSLOG] } # reads the kernel's log
+          volumeMounts:
+            - { name: test, mountPath: /graphics.py, subPath: graphics.py, readOnly: true }
+            - { name: graphics, mountPath: /lab-graphics }
       {{- end }}
+      {{- with .Values.sftp }}
         # A real SFTP server for the one check that needs it. It runs beside the desktop and ends with it.
         # It has no probe: if it doesn't come up, only that check says so.
         - name: sftp
@@ -248,6 +270,9 @@ spec:
             {{- if .Values.test }}
             - { name: test, mountPath: /lab-test }
             {{- end }}
+            {{- if $watched }}
+            - { name: graphics, mountPath: /lab-graphics, readOnly: true }
+            {{- end }}
             {{- if .Values.sftp }}
             - { name: sftp, mountPath: /sftp, readOnly: true }
             {{- end }}
@@ -270,6 +295,9 @@ spec:
         {{- end }}
         {{- if .Values.test }}
         - { name: test, configMap: { name: {{ .Release.Name }}, defaultMode: 0755 } }
+        {{- end }}
+        {{- if $watched }}
+        - { name: graphics, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
         {{- end }}
         {{- if .Values.sftp }}
         # The server makes its keys and password here, in memory, for this run. The desktop gets only what a person would have.
