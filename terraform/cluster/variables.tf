@@ -27,3 +27,9 @@ variable "desktops" {
     putgd = string # what images/putgd.sh printed
   }))
 }
+
+variable "desktops_per_worker" {
+  description = "How many containers may use one worker's GPU at once."
+  type        = number
+  default     = 8
+}

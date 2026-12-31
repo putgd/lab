@@ -1,5 +1,6 @@
 # Lets a container use a worker's GPU without being privileged. Ask for it with the limit
-# "lab.put.gd/gpu" = 1. The GPU is shared, not split: up to 8 containers per worker can use it at once.
+# "lab.put.gd/gpu" = 1. The GPU is shared, not split: up to desktops_per_worker containers can use it at once.
+# A desktop also asks for 1 CPU and 2 GiB, so a smaller worker is full before it reaches that number.
 # "lab.put.gd/fuse" = 1 is the same for /dev/fuse, which an AppImage needs to start.
 
 resource "kubernetes_namespace_v1" "gpu" {
@@ -23,7 +24,7 @@ resource "kubernetes_daemon_set_v1" "gpu" {
           image = "ghcr.io/squat/generic-device-plugin@sha256:80bb979734d44e73c1a1905c93c9d84a41dcfd1713b71de16650c66188ae6d55"
           args = [
             "--domain=lab.put.gd", "--log-level=warn",
-            "--device", jsonencode({ name = "gpu", groups = [{ count = 8, paths = [{ path = "/dev/dri/renderD128" }] }] }),
+            "--device", jsonencode({ name = "gpu", groups = [{ count = var.desktops_per_worker, paths = [{ path = "/dev/dri/renderD128" }] }] }),
             "--device", jsonencode({ name = "fuse", groups = [{ count = 100, paths = [{ path = "/dev/fuse" }] }] }),
           ]
           resources {
