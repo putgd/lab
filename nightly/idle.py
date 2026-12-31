@@ -219,8 +219,9 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
             guard.placed.add(name)
             return where
         finally:
-            mine.waits = False
-            places.release()
+            if mine.waits:      # a desktop can start a second time
+                mine.waits = False
+                places.release()
 
     def settled(name):
         """How the job ended. It says so a moment after its desktop is gone."""

@@ -17,3 +17,6 @@ kubeconfig*
 # Network card addresses: this repository is public
 macs.auto.tfvars
 node_modules/
+
+# Compiled Python holds the path of the folder it was made in
+__pycache__/

@@ -46,12 +46,13 @@ DEDICATED = {
 # Hints only. The suite's reason, the auditor's assertion and the lab's log
 # tail can all contain desktop text. Never return a match or an input field.
 REASONS = (
+    ('shell', ('graphics chip was reset',)),    # it goes before what the check itself had said
     ('guest.held-keys', ('physical held keys require input-agent scoped cleanup',)),
     ('cleanup', ('cleanup',)),
     ('build', ('not the published build', 'clean build was not verified')),
     ('receipt', ('without a receipt', 'receipt missing or invalid', 'no assertion receipt')),
     ('evidence', ('before its evidence was checked', 'no evidence')),
-    ('shell', ('shell crashed', 'graphics chip was reset')),
+    ('shell', ('shell crashed',)),
     # Specific, reviewed signatures precede the broad window and control buckets.
     ('guest.file-dialog', ('a stand-in file dialog needs a disposable guest',)),
     ('geometry.witness', ('no compositor window witness',)),
