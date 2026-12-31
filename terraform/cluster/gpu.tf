@@ -12,8 +12,12 @@ resource "kubernetes_daemon_set_v1" "gpu" {
     name      = "gpu"
     namespace = kubernetes_namespace_v1.gpu.metadata[0].name
   }
+  wait_for_rollout = false # nothing rolls out by itself
   spec {
     selector { match_labels = { app = "gpu" } }
+    # Until this pod answers again, its worker refuses every new desktop. So an apply restarts none: cordon a worker,
+    # delete its gpu pod, wait for the new number in the node's allocatable, then uncordon it.
+    strategy { type = "OnDelete" }
     template {
       metadata { labels = { app = "gpu" } }
       spec {
