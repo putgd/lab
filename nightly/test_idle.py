@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -475,6 +476,20 @@ class Start(unittest.TestCase):
                 idle.main(None, None, None)
             run.assert_not_called()
             self.assertIn(word, told.getvalue())
+
+    def test_a_failed_sdk_costs_the_round_nothing_and_a_short_one_makes_none(self):
+        self.enterContext(patch.object(idle, 'STATE', Path(self.enterContext(tempfile.TemporaryDirectory()))))
+        putgd = SimpleNamespace(TAG=re.compile('.*'))
+        for left, made, word in ((7200, ValueError('http://machine'), 'ValueError'), (7200, ['New AWS SDK'], 'New AWS SDK'), (3600, None, '')):
+            with patch.dict(os.environ, NIGHTLY=str(idle.STATE), IDLE_DESKTOPS='4'), patch.object(idle, 'left', return_value=left), \
+                    patch.object(idle, 'listed', return_value=[]), patch.object(idle.signal, 'signal'), patch.object(idle.signal, 'alarm'), \
+                    patch.object(idle.sdk, 'refresh', side_effect=made) as refresh, \
+                    patch.object(idle, 'run') as run, contextlib.redirect_stdout(io.StringIO()) as told:
+                idle.main(None, lambda: TAG[1:], putgd)
+            run.assert_called_once()
+            self.assertEqual(refresh.called, made is not None)
+            self.assertIn(word, told.getvalue())
+            self.assertNotIn('machine', told.getvalue())
 
     def test_an_error_keeps_its_text_to_itself(self):
         state = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'idle'

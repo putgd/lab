@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: {{ .Release.Name }} }
+data:
+  build.sh: {{ .Files.Get "build.sh" | required "Missing build.sh" | toJson }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: { name: {{ .Release.Name }} }
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 2400
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels: { lab.put.gd/run: build }
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: build
+          image: {{ required "image" .Values.image }}
+          command: [bash, /lab/build.sh]
+          env:
+            - { name: COMMIT, value: {{ required "commit" .Values.commit | quote }} }
+            - { name: REPOSITORY, value: {{ .Values.repository | quote }} }
+          resources: # as a check of one unit test
+            requests: { cpu: "2", memory: 6Gi }
+            limits: { cpu: "10", memory: 13Gi }
+          volumeMounts:
+            - { name: script, mountPath: /lab }
+            - { name: work, mountPath: /work }
+      volumes:
+        - { name: script, configMap: { name: {{ .Release.Name }} } }
+        - { name: work, emptyDir: { medium: Memory, sizeLimit: 5Gi } }

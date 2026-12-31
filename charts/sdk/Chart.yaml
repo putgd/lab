@@ -1,0 +1,4 @@
+apiVersion: v2
+name: sdk
+description: Builds put.gd's pinned AWS SDK for the unit checks (nightly/sdk.py)
+version: 0.1.0

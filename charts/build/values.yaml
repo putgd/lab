@@ -16,6 +16,7 @@ sourceKind: ""
 verify: ""
 target: ""
 testName: ""
+sdk: ""         # the finished AWS SDK for this source and image, if the registry has one: see nightly/sdk.py
 prepareSeed: false
 compilerSeed: ""
 replicateSeed: ""

@@ -22,6 +22,7 @@ import traceback
 
 import failures
 import matrix
+import sdk
 
 STATE = Path('/results/idle')
 BATCH = 8           # checks per desktop: what an eviction can cost. Starting one takes one or two minutes.
@@ -391,6 +392,12 @@ def main(lab, newest, putgd):
         tag = 'v' + newest()
         if not putgd.TAG.fullmatch(tag):
             raise ValueError('Expected a published nightly')
+        if seconds > STARTS:        # building it can take a while, also only to get a place
+            try:
+                if made := sdk.refresh(lab, STATE):
+                    print(made, flush=True)
+            except Exception as error:      # the checks then build it themselves, as before
+                print(f'No new AWS SDK for the unit checks: {type(error).__name__}', flush=True)
         run(lab, putgd, tag, ends, int(os.environ['IDLE_DESKTOPS']), os.environ.get('IDLE_PUBLISH') == 'yes')
     except Exception as error:      # its text may name a machine or show a desktop's output
         (STATE / 'error.txt').write_text(traceback.format_exc())

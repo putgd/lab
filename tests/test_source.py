@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 loader = SourceFileLoader('lab', str(Path(__file__).resolve().parents[1] / 'lab'))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader('lab', loader))
@@ -415,7 +415,8 @@ class Private(unittest.TestCase):
             self.assertEqual(values['commitCount'], count)
             self.assertNotIn('base', values)
             self.assertIs(send.call_args.kwargs['input'], pack)
-            image.assert_called_once_with(snap, 'sanitizers' if suite == 'sanitizers' else 'linux-26.04')
+            image.assert_called_once_with(snap, 'sanitizers' if suite == 'sanitizers' else 'linux-26.04', pin=True)
+            self.assertEqual(values['sdk'], '')    # an image without a digest
 
     @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
     def test_values_of_any_size_reach_the_chart(self):
@@ -426,6 +427,37 @@ class Private(unittest.TestCase):
                 values['title'] = 'x' * (size - len(json.dumps(values)))
                 with self.subTest(size=size):
                     self.assertIn(b'/example', lab.render('trial', 'desktop', values))
+
+    def test_unit_checks_get_a_finished_sdk_only_for_their_own_files_and_image(self):
+        files = {path: b'1' for path in lab.SDK_INPUTS}
+        source = argparse.Namespace(commit=self.head, private_input=(1, b''), blob=lambda path: files[path])
+        image = 'ghcr.io/putgd/putgd-ci:linux@sha256:' + 'a' * 64
+        there = {lab.sdk_image(source, image)}
+
+        def given(suite='unit', image=image, has=lambda url: 'sdk:' + url.rsplit('/', 1)[1] in there):
+            with patch.object(lab, 'build_image', return_value=image), patch.object(lab, 'has_image', side_effect=has), \
+                    patch.object(lab, 'start') as start, patch.object(lab, 'pod'), patch.object(lab, 'run'), \
+                    patch.object(lab, 'follow', return_value=True), patch.object(lab, 'say'), patch.object(lab, 'refresh_log'):
+                self.assertEqual(lab.verify(source, argparse.Namespace(suite=suite, target='', test='')), 0)
+            return start.call_args.args[2]['sdk']
+        self.assertEqual({given(), given('stress')}, there)
+        self.assertEqual(given('sanitizers'), '')
+        self.assertEqual(given('contracts'), '')
+        self.assertEqual(given(image=image[:-1] + 'b'), '')
+        self.assertEqual(given(has=Mock(side_effect=lab.Failed('registry'))), '')
+        for path in lab.SDK_INPUTS:
+            with self.subTest(path=path), patch.dict(files, {path: b'2'}):
+                self.assertEqual(given(), '')
+
+    @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
+    def test_the_finished_sdk_is_mounted_read_only(self):
+        def render(*extra):
+            return subprocess.check_output(['helm', 'template', 'trial', lab.LAB / 'charts/build', '--set',
+                                            ','.join(['image=example,private=true,verify=unit', *extra])], text=True).split('kind: Job')[-1]
+        job = render('sdk=sdk:0123456789abcdef')
+        self.assertIn('{ name: sdk, mountPath: /sdk, readOnly: true }', job)
+        self.assertIn('{ name: sdk, image: { reference: "localhost:30500/sdk:0123456789abcdef" } }', job)
+        self.assertNotIn('sdk', render())
 
     @unittest.skipUnless(shutil.which('helm'), 'needs Helm')
     def test_rendered_private_jobs_have_no_creds_or_host_cache(self):

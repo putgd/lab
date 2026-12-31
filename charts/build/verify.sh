@@ -198,9 +198,20 @@ PYTHON
   sanitizers) preset=clang-asan; scale=5 ;;
   *) exit 2 ;;
 esac
-echo "== Building the pinned SDK"
-export PUTGD_SDK_JOBS=8
-bash tools/ci/provision-linux-sdk.sh
+# The lab passes a finished SDK only if its pin, scripts and image are those of this source. put.gd's own check decides.
+finished_sdk() {
+  [[ -d /sdk/build/sdk ]] || return
+  mkdir -p build && cp -a /sdk/build/sdk /sdk/build/sdk-cache.json build/ &&
+    python3 tools/ci/sdk_cache.py verify --key "$(python3 tools/ci/sdk_cache.py key --contract tools/ci/provision-linux-sdk.sh)"
+}
+if finished_sdk; then
+  echo "== Using the finished SDK"
+else
+  echo "== Building the pinned SDK: the lab has no finished one for this source and image"
+  [[ ! -e build/sdk ]] || find build/sdk -delete # one that does not match
+  export PUTGD_SDK_JOBS=8
+  bash tools/ci/provision-linux-sdk.sh
+fi
 options=()
 runtime=()
 if [[ $preset == dev ]]; then
