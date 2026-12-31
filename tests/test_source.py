@@ -7,6 +7,7 @@ from importlib.machinery import SourceFileLoader
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -67,14 +68,19 @@ podman() {
 }
 stat() { [ "$4" = '/disk/podman store' ] || exit 2; echo "$SPACE"; }
 tar() { cat; }
-export -f uname podman stat tar
+flock() { while [[ $1 == -* ]]; do shift; done; shift; "$@"; }
+export -f uname podman stat tar flock
 . images/lib.sh
 build_and_push trial:tag
 """
 
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+
         def build(node, space):
             return subprocess.run(['bash', '-c', script], cwd=lab.LAB, text=True, capture_output=True,
-                                  input='context', env=dict(WORKER='alias', LAB_WORKER_KEY='/keys/id', WORKER_NAME=node, SPACE=space))
+                                  input='context', env=dict(WORKER='alias', LAB_WORKER_KEY='/keys/id', WORKER_NAME=node,
+                                                            SPACE=space, HOME=home.name, PATH=os.environ['PATH']))
 
         denied = build('lab66.example', '1 4096')
         self.assertNotEqual(denied.returncode, 0)
