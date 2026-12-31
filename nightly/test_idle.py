@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -60,6 +61,35 @@ class Order(unittest.TestCase):
         self.assertEqual([(c, p) for _, c, p in idle.waiting(inventory, tried, TAG, pool)],
                          [('b.older', MINT), ('a.old', MINT), ('c.absent', KDE)])
 
+    def test_a_failure_after_a_pass_comes_first_and_only_once(self):
+        passed = dict(status='passed', build=OLD, at='2026-12-30T10:00:00Z')
+        failed = dict(status='failed_unexplained', build=TAG, at='2026-12-31T01:50:00Z')
+        never, key = dict(status='never_run'), MINT + ' b.broke'
+
+        def order(cell, tried, tag=TAG, pool=('a.new', 'b.broke')):
+            inventory = dict(checks=[dict(check='a.new', results={MINT: never}), dict(check='b.broke', results={MINT: cell})])
+            return [check for _, check, _ in idle.waiting(inventory, tried, tag, lambda profile: pool)]
+
+        def after(cell, tried, failures, at):
+            return idle.remembered({MINT + ' a.new': never, key: cell}, tried, TAG, [(MINT, ['a.new', 'b.broke'], failures)], at)
+        first = after(passed, {}, ['a.new', 'b.broke'], '2026-12-31T02:00:00Z')
+        self.assertEqual([k for k, v in first.items() if v.get('again')], [key])     # a.new never passed
+        self.assertNotIn('again', after(passed, {}, [], '2026-12-31T02:00:00Z')[key])
+        for status in ('failed_unexplained', 'failed_confirmed', 'couldnt_run', 'never_run'):
+            self.assertNotIn('again', after(dict(passed, status=status), {}, ['b.broke'], '2026-12-31T02:00:00Z')[key], status)
+
+        due = {key: first[key]}
+        for cell in (failed, passed):   # also when its failure didn't get into the public record
+            for tag in (TAG, 'v26.1231.12999-nightly'):
+                self.assertEqual(order(cell, due, tag), ['b.broke', 'a.new'])
+            second = after(cell, due, ['b.broke'], '2026-12-31T03:00:00Z')
+            self.assertEqual(second[key], dict(at='2026-12-31T03:00:00Z', build=TAG))
+            self.assertEqual(order(cell, {key: second[key]}), ['a.new'])
+        self.assertEqual(order(failed, due, pool=['a.new']), ['a.new'])
+        self.assertEqual(order(dict(status='not_here', reason='x'), due), ['a.new'])
+        # A daily run has answered it meanwhile.
+        self.assertEqual(order(dict(passed, build=TAG, at='2026-12-31T02:30:00Z'), due), ['a.new'])
+
     def test_every_desktop_gets_a_turn_and_its_own_package(self):
         config = dict(nightly=[['kde', 'appimage']], desktops={
             'mint': dict(checks=MINT, package='ubuntu24.04'), 'kde': dict(checks=KDE, package='fedora45'),
@@ -110,6 +140,15 @@ class Room(unittest.TestCase):
         self.nodes = [node('lab1', 'other/mark'), node('lab2', 'lab.put.gd/quiet')]
         self.runs = [pod('one', 'lab1', queue='idle'), pod('two', 'lab2', queue='idle')]
         self.assertEqual(self.look(), {'two'})
+
+    def test_remembers_the_machine_of_each_desktop(self):
+        self.runs = [pod('one', 'lab1', queue='idle'), pod('two', 'lab2', 'Failed', queue='idle'), pod('three', queue='idle', phase='Pending'),
+                     pod('person', 'lab1', run='desktop')]
+        self.look()
+        self.assertEqual(self.guard.on, {'one': 'lab1', 'two': 'lab2'})
+        self.runs = []      # they are gone before their lines are written
+        self.look()
+        self.assertEqual(self.guard.on, {'one': 'lab1', 'two': 'lab2'})
 
     def test_a_scheduled_run_or_the_end_clears_everything(self):
         self.runs = [pod('one', 'lab1', queue='idle'), pod('two', queue='idle', phase='Pending'), pod('stranger', 'lab1', queue='idle'),
@@ -185,7 +224,8 @@ class Round(unittest.TestCase):
             map_publish=SimpleNamespace(publish=self.published, stage=self.staged, flush=Mock(), TransportError=ConnectionError,
                                         dispatch=lambda c, d, p, n, t: SimpleNamespace(requested=tuple(n), run=None, archive_sha256=None, termination=None, rejection=None)),
             suite_plan=SimpleNamespace(_pool=lambda profile: ['a.one', 'a.two']))
-        inventory = dict(checks=[dict(check=c, results={p: dict(status='never_run') for p in (MINT, KDE)}) for c in ('a.one', 'a.two')])
+        self.inventory = inventory = dict(checks=[dict(check=c, results={p: dict(status='never_run') for p in (MINT, KDE)})
+                                                  for c in ('a.one', 'a.two')])
         surface_map = SimpleNamespace(coverage_inventory=SimpleNamespace(build_inventory=lambda *a: inventory),
                                       evidence_results=SimpleNamespace(fetch=Mock()))
         self.enterContext(patch.dict(sys.modules, {**modules, 'tools': Mock(), 'tools.lab': Mock(), 'tools.lab.surface_map': surface_map}))
@@ -254,6 +294,69 @@ class Round(unittest.TestCase):
             self.assertEqual((chart, values['image']), ('desktop', 'x'))
             self.assertTrue(60 <= values['idle'] <= idle.STARTS + idle.FINISH + 60)
 
+    def again(self, **fate):
+        """One more round, with a fresh output, published records and results folder."""
+        shutil.rmtree(self.root / 'run', ignore_errors=True)
+        self.published.reset_mock()
+        self.output.seek(0), self.output.truncate()
+        self.fate.update(fate)
+        return self.round()
+
+    def test_what_passed_before_and_fails_runs_once_more_in_a_record_of_its_own(self):
+        cells = self.inventory['checks'][0]['results']
+        cells[KDE] = dict(status='passed', build=OLD, at='2026-12-30T10:00:00Z')
+        self.fate['kde'] = 'failed'
+        self.round()
+        self.published.assert_called_once()
+        self.assertIn('failed now, runs once more in the next round: a.one on ' + KDE, self.output.getvalue())
+        self.assertNotIn('next round: a.two', self.output.getvalue())
+        cells[KDE] = dict(status='failed_unexplained', build=TAG, at='2026-12-31T02:00:00Z')
+        self.condition = EVICTED
+        self.assertTrue(self.again(kde='ended')[KDE + ' a.one']['again'])       # it made room, so it is still due
+        self.published.assert_not_called()
+        self.assertNotIn('Second run', self.output.getvalue())
+        self.condition = ('Failed', 'BackoffLimitExceeded')
+        self.assertNotIn('again', self.again(kde='failed')[KDE + ' a.one'])
+        self.assertEqual([d.requested for d in self.published.call_args.args[1]], [('a.one',)])
+        self.assertIn(f'Second run of a.one on {KDE}: failed\n', self.output.getvalue())
+        self.again()
+        self.published.assert_not_called()
+
+    def test_the_second_run_starts_before_everything_else(self):
+        self.lab.CONFIG['desktops']['kde']['checks'] = MINT + '-2'     # sorts behind Mint
+        for check in self.inventory['checks']:
+            check['results'] = {MINT: dict(status='never_run'), MINT + '-2': dict(status='failed_unexplained', build=TAG, at='2026-12-31T01:00:00Z')}
+        with patch.object(sys.modules['suite_plan'], '_pool', lambda profile: ['a.one', 'a.two']):
+            for due, first in (({}, 'checks-mint'), ({MINT + '-2 a.two': dict(at='2026-12-31T02:00:00Z', build=TAG, again=True)}, 'checks-kde')):
+                (idle.STATE / 'tried.json').write_text(json.dumps(due))
+                self.started.clear()
+                shutil.rmtree(self.root / 'run', ignore_errors=True)
+                self.round(desktops=1)
+                self.assertEqual(self.started[0][0], first)
+
+    def test_says_how_the_second_run_ended(self):
+        def refuse(work, items, source):
+            items[0].rejection = 'evidence'
+        for cell in (dict(status='passed', build=OLD, at='2026-12-30T10:00:00Z'), dict(status='failed_unexplained', build=TAG, at='2026-12-31T01:50:00Z')):
+            self.inventory['checks'][0]['results'] = {KDE: cell}
+            self.inventory['checks'][1]['results'] = {}
+            for fate, publish, how in (('passed', None, 'passed'), ('failed', None, 'failed'), ('couldnt-run', None, 'gave no result'),
+                                       ('passed', refuse, 'passed, but this was not published'), ('failed', refuse, 'failed, but this was not published'),
+                                       ('passed', ValueError, 'passed, but this was not published'), ('passed', ConnectionError, 'passed')):
+                with self.subTest(fate=fate, publish=publish, cell=cell['status']):
+                    (idle.STATE / 'tried.json').write_text(json.dumps({KDE + ' a.one': dict(at='2026-12-31T02:00:00Z', build=TAG, again=True)}))
+                    self.published.side_effect = publish
+                    with self.assertRaises(publish) if isinstance(publish, type) else contextlib.nullcontext():
+                        self.again(kde=fate)
+                    self.assertNotIn('again', json.loads((idle.STATE / 'tried.json').read_text())[KDE + ' a.one'])
+                    self.assertIn(f'Second run of a.one on {KDE}: {how}\n', self.output.getvalue())
+        # Nothing to publish, and its desktop was refused as well.
+        (idle.STATE / 'tried.json').write_text(json.dumps({KDE + ' a.one': dict(at='2026-12-31T02:00:00Z', build=TAG, again=True)}))
+        dispatch = sys.modules['map_publish'].dispatch
+        with patch.object(sys.modules['map_publish'], 'dispatch', lambda *a: SimpleNamespace(**{**vars(dispatch(*a)), 'rejection': 'missing'})):
+            self.again(kde='couldnt-run')
+        self.assertIn(f'Second run of a.one on {KDE}: gave no result\n', self.output.getvalue())
+
     def test_an_evicted_desktop_leaves_no_result_and_keeps_its_place(self):
         self.condition = EVICTED
         self.fate['kde'] = 'ended'
@@ -295,6 +398,15 @@ class Round(unittest.TestCase):
         with patch.object(idle, 'Guard', side_effect=lambda *a: setattr(self, 'guard', made(*a)) or self.guard):
             self.assertEqual(self.round(), {})
         self.assertFalse(self.started)
+
+    def test_says_which_machine_a_desktop_was_on(self):
+        self.fate['kde'], self.condition = 'ended', EVICTED
+        pods = [pod('checks-kde', 'lab70', queue='idle'), pod('checks-mint', 'lab71', 'Succeeded', queue='idle')]
+        jobs = [job('checks-kde', EVICTED)]
+        with patch.object(idle, 'listed', side_effect=lambda *command: pods + jobs if 'jobs,pods' in command else []):
+            self.round()
+        self.assertIn('kde on lab70: made room, its 2 checks stay in the queue\n', self.output.getvalue())
+        self.assertIn('mint on lab71: 2 passed, 0 failed, 0 without a result\n', self.output.getvalue())
 
     def test_says_when_a_desktop_could_not_be_removed(self):
         with patch.object(idle.subprocess, 'run', side_effect=OSError):
