@@ -1250,8 +1250,9 @@ def admit_ci(ci, where, path):
     execute = [*KUBECTL, 'exec', where, '--']
     receipt = ci.settings()
     try:
-        run(*execute, 'timeout', '120', 'sh', '-ec',
-            'until [ "$(cat /proc/1/comm)" = systemd ]; do sleep 1; done', timeout=125)
+        # On a machine full of builds the packages alone have taken over two minutes.
+        run(*execute, 'timeout', '360', 'sh', '-ec',
+            'until [ "$(cat /proc/1/comm)" = systemd ]; do sleep 1; done', timeout=365)
         if ci.package == 'archlinux':
             receipt['archRuntime'] = json.loads(run(*execute, 'python3', '-I', '/lab-test/arch-runtime.py', timeout=160))
         expected = json.loads(run(*execute, 'cat', '/putgd/build-info.json', timeout=10))
