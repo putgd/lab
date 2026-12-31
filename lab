@@ -75,6 +75,7 @@ GPU_IDS = {'intel': '0x8086', 'amd': '0x1002'}
 TRANSFER_SECONDS = 240  # the desktop waits five minutes for collection
 EXPORT_SECONDS = 20 * 60  # a 100 MiB batch can take over five minutes on a busy cluster
 EXPORT_IDLE = 60
+EXPORT_TRIES = 5  # with pauses of 1, 2, 4 and 8 seconds, to outlast a short break of the network
 ACK_SECONDS = 20
 ACK_TRIES = 3
 SESSION_INPUT_SECONDS = 600
@@ -1131,9 +1132,9 @@ def check_graphics(folder, gpu, profile, results):
 class ResultStream(io.RawIOBase):
     """Resume kubectl exec at the last compressed byte, keeping one decoder and one overall deadline."""
 
-    def __init__(self, as_lab, size, checksum):
+    def __init__(self, as_lab, size, checksum, seconds):
         self.command, self.size, self.checksum = as_lab, size, checksum
-        self.end = time.monotonic() + EXPORT_SECONDS
+        self.end = time.monotonic() + seconds
         self.digest = hashlib.sha256()
         self.offset = self.connections = 0
         self.sender = None
@@ -1163,10 +1164,11 @@ class ResultStream(io.RawIOBase):
     def readinto(self, buffer):
         while not self.verified:
             if self.sender is None:
-                if self.connections == 3:
+                if self.connections == EXPORT_TRIES:
                     raise Failed(f'Desktop results transfer stopped at {self.offset} of {self.size} bytes.')
                 if self.connections:
-                    time.sleep(min(self.connections, self.remaining()))
+                    say('results', f'the download broke off at {self.offset} of {self.size} bytes, trying again')
+                    time.sleep(min(2 ** (self.connections - 1), self.remaining()))
                 self.remaining()
                 self.connections += 1
                 command = f'cd ~/work/map-suite/runs && exec python3 -I /lab-test/run --export {self.offset}'
@@ -1193,20 +1195,25 @@ class ResultStream(io.RawIOBase):
         return 0
 
 
-def published_results(as_lab, staging, reply, settings, version, package, harness):
+def take_results(as_lab, folder, reply, seconds):
+    """Unpacks the results into this new folder. Returns only when size and checksum are right."""
     if (not isinstance(reply, dict) or type(reply.get('size')) is not int or not 0 < reply['size'] <= RESULT_BYTES
             or not isinstance(reply.get('sha256'), str) or not re.fullmatch('[a-f0-9]{64}', reply['sha256'])):
         raise Failed('Invalid desktop export manifest.')
-    red = settings['red']
-    rows = result_rows(reply.get('results'), allow_repeated=red)
-    stream = ResultStream(as_lab, reply['size'], reply['sha256'])
+    stream = ResultStream(as_lab, reply['size'], reply['sha256'], seconds)
     try:
         with io.BufferedReader(stream) as data:
-            take_private_results(data, staging)
+            take_private_results(data, folder)
     except (EOFError, OSError, ValueError, zlib.error, tarfile.TarError) as error:
         raise Failed('Invalid or unreadable desktop export.') from error
     if not stream.verified:
         raise Failed('Incomplete desktop export.')
+
+
+def published_results(as_lab, staging, reply, settings, version, package, harness):
+    red = settings['red']
+    rows = result_rows(reply.get('results') if isinstance(reply, dict) else None, allow_repeated=red)
+    take_results(as_lab, staging, reply, EXPORT_SECONDS)
 
     runs = list(staging.iterdir())
     # map_publish discovers run.json recursively. Never admit an extra run inside a recipe.
@@ -1493,10 +1500,15 @@ def checks(source, desktop, version, recipes, package, node, minutes, red=False,
             except (ValueError, RecursionError) as error:
                 raise Failed(f'Malformed results from {desktop}.') from error
             if private:
-                command = [*as_lab, 'tar -cz -C ~/work/map-suite/runs .']
-                results.extend(result_rows(reply))
-                private_transfer(command, lambda stream: take_private_results(stream, folder / 'runs'))
-                run(*as_lab, 'touch ~/results-taken')
+                rows = result_rows(reply.get('results') if isinstance(reply, dict) else None)
+                partial = folder / 'incomplete-runs'
+                try:
+                    take_results(as_lab, partial, reply, TRANSFER_SECONDS)
+                    partial.rename(folder / 'runs')
+                    acknowledge(as_lab)
+                except Failed as error:
+                    raise Failed(f'copying results from {desktop} failed: {error}') from error
+                results.extend(rows)
             else:
                 try:
                     published, rows = published_results(as_lab, pathlib.Path(temporary) / 'runs', reply, settings,

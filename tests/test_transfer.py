@@ -1,7 +1,9 @@
-"""Offline published desktop exports. Only the fake sender opens a pipe."""
+"""Offline desktop exports. Only the fake sender opens a pipe."""
+import contextlib
 import hashlib
 from importlib.machinery import SourceFileLoader
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -257,6 +259,70 @@ class Published(unittest.TestCase):
         ack, = self.acks()
         self.assertEqual(ack.kwargs['timeout'], lab.ACK_SECONDS)
 
+    def private(self, actions):
+        def logs(name, log, step):
+            log.write_text('desktop\n')
+            step('RESULTS ' + self.start.call_args.args[2]['settings']['resultsId'] + ' ' + json.dumps(self.reply))
+            return True
+
+        (self.root / 'actions').write_text(actions)
+        self.trace.unlink(missing_ok=True)
+        package = self.root / 'package.tar'
+        package.touch()
+        with patch.object(lab, 'follow', side_effect=logs), patch.object(lab, 'say') as self.say:
+            return lab.checks(self.harness, 'mint', None, 'example.capture', 'ubuntu24.04', '', 60, archive=package,
+                              identity=dict(commit='c' * 40))
+
+    def test_private_results_survive_a_connection_that_is_cut_halfway(self):
+        self.plan.update(commit='c' * 40, tag='private-' + 'c' * 40,
+                         privateSource=dict(commit='c' * 40, package='ubuntu24.04', harness=self.harness.commit))
+        self.prepare()
+        half = self.reply['size'] // 2
+
+        def taken(*args, **kwargs):
+            if args[-1] == 'touch ~/results-taken':    # the desktop may only go once all of it is here and checked
+                self.assertEqual(self.trace.read_text().split(), ['0', str(half)])
+                self.assertEqual(len(list(self.logs.glob('*/runs/one/picture'))), 1)
+
+        self.run.side_effect = taken
+        result, = self.private(f'{half} ok')
+        folder = Path(result['folder'])
+        self.assertEqual((folder / 'runs/one/picture').read_bytes(), self.data)
+        self.assertEqual(json.loads((folder / 'runs/one/results.json').read_text()), dict(results=[self.attempt]))
+        self.assertFalse((folder / 'incomplete-runs').exists())
+        self.assertEqual(len(self.acks()), 1)
+        self.say.assert_any_call('results', f"the download broke off at {half} of {self.reply['size']} bytes, trying again")
+
+    def test_private_results_that_never_arrive_are_told_and_not_taken_for_whole(self):
+        for actions, checksum, error in (('7 7 7 7 7', self.reply['sha256'], f"stopped at 35 of {self.reply['size']} bytes"),
+                                         ('ok', '0' * 64, 'checksum mismatch')):
+            self.reply['sha256'] = checksum
+            lab.time.sleep.reset_mock()
+            with self.subTest(error=error), self.assertRaisesRegex(lab.Failed, 'copying results from mint failed: .*' + error):
+                self.private(actions)
+            tries = len(actions.split())
+            self.assertEqual(len(self.trace.read_text().split()), tries)
+            pauses = [call.args[0] for call in lab.time.sleep.call_args_list if call.args[0] >= 1]     # subprocess has shorter ones
+            self.assertEqual(pauses, [1, 2, 4, 8][:tries - 1])
+            self.assertEqual(self.acks(), [])
+            self.assertEqual(list(self.logs.glob('*/runs')), [])
+
+    def test_private_desktop_announces_size_and_checksum(self):
+        source = (lab.LAB / 'tests/checks.py').read_text()
+        names, out = {}, io.StringIO()
+        exec(source[:source.index('if sys.argv[1:]')], names)
+        names.update(SUITE=self.root, HOME=self.root, private=True, settings=dict(resultsId='id'),
+                     suite=SimpleNamespace(returncode=0), wait=lambda *_: None)
+        for kept in (True, False):      # a private suite that ended early hands over what it has
+            if not kept:
+                (self.run_dir / 'results.json').unlink()
+                self.payload(self.export())
+                self.reply['results'] = []
+            with self.subTest(kept=kept), contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as end:
+                exec(source[source.index('runs = list('):], names)
+            self.assertEqual(json.loads(out.getvalue().splitlines()[-1].removeprefix('RESULTS id ')), self.reply)
+            self.assertEqual(end.exception.code, 0 if kept else 1)
+
     def test_stalled_stdout_and_final_wait_are_bounded(self):
         start = time.monotonic()
         with patch.object(lab, 'EXPORT_IDLE', 0.4):
@@ -319,9 +385,9 @@ class Published(unittest.TestCase):
         self.assertEqual(self.acks(), [])
 
     def test_never_promote_or_ack_incomplete_or_unverified_bytes(self):
-        self.rejected('120000 5 5')
-        self.assertEqual(self.trace.read_text().split(), ['0', '120000', '120005'])
-        self.rejected('error error error')
+        self.rejected('120000 5 5 5 5')
+        self.assertEqual(self.trace.read_text().split(), ['0', '120000', '120005', '120010', '120015'])
+        self.rejected('error error error error error')
         self.reply['sha256'] = '0' * 64
         self.rejected()
         archive = self.export()

@@ -214,11 +214,10 @@ if 'gpu' in settings and runs:
     with (runs[0].parent / 'gpu.json').open('x') as receipt:
         json.dump(gpu, receipt)
 reply = [{key: r.get(key) for key in ('recipe', 'result', 'seconds', 'reason')} for r in results]
-if not private:
-    # Leave the original error at the end of the log. An unfinished suite has no archive to collect.
-    if not results or len(results) != planned:
-        sys.exit(1)
-    reply = dict(export(SUITE / 'runs'), results=reply)
+# Leave the original error at the end of the log. An unfinished suite has no archive to collect.
+if not private and (not results or len(results) != planned):
+    sys.exit(1)
+reply = dict(export(SUITE / 'runs'), results=reply)
 print('RESULTS ' + settings['resultsId'] + ' ' + json.dumps(reply), flush=True)
 wait('Someone to take the results', (HOME / 'results-taken').exists, settings.get('collectionSeconds', 300))
 sys.exit(0 if suite.returncode == 0 and results and len(results) == planned and all(r['result'] == 'passed' for r in results) else 1)
