@@ -36,7 +36,9 @@ def left(now, stop=''):
     minute = now.hour * 60 + now.minute + now.second / 60
     if any(start <= minute < end for start, end in CLOSED):
         return 0
-    starts = [start for start, _ in CLOSED] + [int(stop[:2]) * 60 + int(stop[3:])] * bool(stop)
+    starts = [start for start, _ in CLOSED]
+    if stop:
+        starts.append(int(stop[:2]) * 60 + int(stop[3:]))
     return int(60 * min((start - minute) % 1440 for start in starts))
 
 
