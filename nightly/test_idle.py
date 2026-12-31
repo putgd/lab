@@ -27,17 +27,19 @@ def at(clock):
     return datetime.datetime.fromisoformat(f'2026-12-31T{clock}+00:00')
 
 
-def pod(job, node=None, phase='Running', **labels):
+def pod(job, node=None, phase='Running', cpu='1', memory='2Gi', **labels):
     return dict(kind='Pod', metadata=dict(name=job + '-x', labels={'job-name': job, **{'lab.put.gd/' + k: v for k, v in labels.items()}}),
-                spec=dict(nodeName=node) if node else {}, status=dict(phase=phase))
+                spec=dict(containers=[dict(resources=dict(requests=dict(cpu=cpu, memory=memory))), {}], **dict(nodeName=node) if node else {}),
+                status=dict(phase=phase))
 
 
 def job(name, *conditions):
     return dict(kind='Job', metadata=dict(name=name), status=dict(conditions=[dict(type=t, reason=r, status='True') for t, r in conditions]))
 
 
-def node(name, *taints):
-    return dict(metadata=dict(name=name), spec=dict(taints=[dict(key=t) for t in taints]) if taints else {})
+def node(name, *taints, cpu='20', memory='32Gi', gpu='50'):
+    return dict(metadata=dict(name=name), spec=dict(taints=[dict(key=t, effect='NoSchedule') for t in taints]) if taints else {},
+                status=dict(allocatable={'cpu': cpu, 'memory': memory, 'pods': '110', 'lab.put.gd/gpu': gpu, 'lab.put.gd/fuse': '50'}))
 
 
 class Order(unittest.TestCase):
@@ -106,6 +108,8 @@ class Room(unittest.TestCase):
         self.lab = SimpleNamespace(KUBECTL=['agent'], jobs={'one', 'two', 'three'})
         self.guard = idle.Guard(self.lab, time.monotonic() + 100, time.monotonic() + 200)
         self.guard.given_up = {name: threading.Event() for name in ('one', 'two', 'three')}
+        self.guard.begun = dict.fromkeys(self.guard.given_up, time.monotonic())
+        self.guard.on = dict(one='lab1', two='lab2')
         self.runs, self.nodes, self.scheduled, self.answers = [], [node('lab1'), node('lab2')], [], True
         self.kubectl = self.enterContext(patch.object(idle.subprocess, 'run', side_effect=self.delete))
 
@@ -142,14 +146,78 @@ class Room(unittest.TestCase):
         self.runs = [pod('one', 'lab1', queue='idle'), pod('two', 'lab2', queue='idle')]
         self.assertEqual(self.look(), {'two'})
 
-    def test_remembers_the_machine_of_each_desktop(self):
-        self.runs = [pod('one', 'lab1', queue='idle'), pod('two', 'lab2', 'Failed', queue='idle'), pod('three', queue='idle', phase='Pending'),
-                     pod('person', 'lab1', run='desktop')]
+    def choices(self, count=9):
+        """The machines that COUNT desktops get, one after the other."""
+        chosen = []
+        for thread in range(count):
+            with patch.object(idle.threading, 'get_ident', return_value=thread):
+                chosen.append(self.guard.choose())
+        self.guard.chosen.clear()
+        return [node for node in chosen if node]
+
+    def test_a_desktop_starts_only_where_there_is_room_to_spare(self):
+        self.nodes = [node('lab1', cpu='4', memory='16Gi')]
+        for others, places in (([], 2), ([pod('person', 'lab1', cpu='1750m')], 1), ([pod('person', 'lab1', cpu='2')], 0),
+                               ([pod('unit', 'lab1', memory='11Gi')], 1), ([pod('unit', 'lab1', memory='11500Mi')], 0),
+                               ([pod('done', 'lab1', 'Succeeded', cpu='4')], 2),
+                               ([pod('elsewhere', 'lab2', cpu='4'), pod('later', cpu='4', phase='Pending')], 2),
+                               ([pod('one', 'lab1', queue='idle')], 2)):     # its own ones count from the choice on, not twice
+            with self.subTest(others=[p['metadata']['name'] for p in others]):
+                self.runs = others
+                self.look()
+                self.assertEqual(self.choices(), ['lab1'] * places)
+
+    def test_takes_the_machine_with_the_most_room_and_none_that_is_kept_free(self):
+        self.nodes = [node('lab1', cpu='6'), node('lab2', cpu='8'), node('lab3', 'node-role.kubernetes.io/control-plane'),
+                      node('lab4', 'lab.put.gd/quiet'), node('lab5', gpu='0'), node('lab6')]
+        self.nodes[-1]['spec']['unschedulable'] = True
         self.look()
-        self.assertEqual(self.guard.on, {'one': 'lab1', 'two': 'lab2'})
-        self.runs = []      # they are gone before their lines are written
+        self.assertEqual(self.choices(5), ['lab2', 'lab2', 'lab1', 'lab2', 'lab1'])
+
+    def test_a_number_it_cannot_read_costs_only_that_machine(self):
+        for unread in ('2Pi', 'x', ''):
+            with self.subTest(unread=unread):
+                self.runs = [pod('strange', 'lab1', memory=unread)]
+                self.look()
+                self.assertEqual(set(self.guard.free), {'lab2'})
+
+    def test_one_that_could_not_be_deleted_still_takes_its_room(self):
+        self.nodes, self.answers = [node('lab1', cpu='3')], False
+        self.runs = [pod('one', 'lab1', queue='idle')]
+        self.guard.remove('one')
+        self.kubectl.reset_mock()
         self.look()
-        self.assertEqual(self.guard.on, {'one': 'lab1', 'two': 'lab2'})
+        self.assertEqual(self.choices(), [])
+
+    def test_a_machine_that_needed_room_rests_from_the_queue(self):
+        self.runs = [job('one', EVICTED), pod('build', 'lab2', run='build')]
+        self.look()
+        self.assertEqual(self.choices(1), [])
+        self.runs = []
+        self.look()
+        self.assertEqual(self.choices(1), [])       # the build is over, but the next one may come
+        self.guard.needed['lab1'] -= idle.AGAIN
+        self.assertEqual(self.choices(1), ['lab1'])
+        self.guard.needed['lab2'] -= idle.AGAIN
+        self.assertEqual(set(self.choices(2)), {'lab1', 'lab2'})
+
+    def test_one_that_finds_its_place_taken_does_not_wait_for_it(self):
+        self.runs = [pod('one', queue='idle', phase='Pending'), pod('two', 'lab2', queue='idle', phase='Pending'), job('three')]
+        self.assertEqual(self.look(), set())
+        self.guard.begun = dict.fromkeys(self.guard.begun, time.monotonic() - idle.UNPLACED - 1)
+        self.guard.placed.add('three')
+        self.assertEqual(self.look(), {'one'})      # `two` has its place and fetches its image
+        self.assertEqual(set(self.guard.needed), {'lab1'})
+
+    def test_one_without_a_place_leaves_at_once_when_its_machine_is_taken(self):
+        self.runs = [pod('one', queue='idle', phase='Pending'), pod('two', queue='idle', phase='Pending'), pod('build', 'lab1', run='build')]
+        self.assertEqual(self.look(), {'one'})
+
+    def test_asks_for_what_the_chart_asks_for(self):
+        chart = (Path(idle.__file__).parents[1] / 'charts/desktop/templates/desktop.yaml').read_text()
+        self.assertIn('requests: { cpu: "1", memory: {{ if $scratch }}{{ add 2048 $mib }}Mi{{ else }}2Gi{{ end }}, lab.put.gd/gpu: 1, lab.put.gd/fuse: 1 }', chart)
+        self.assertEqual(idle.DESKTOP, {'cpu': 1, 'memory': idle.amount('2Gi'), 'lab.put.gd/gpu': 1, 'lab.put.gd/fuse': 1})
+        self.assertEqual([idle.amount(v) for v in ('250m', '1.5', '2048Mi', '1e3', 4)], [.25, 1.5, 2 * idle.GIB, 1000, 4])
 
     def test_a_scheduled_run_or_the_end_clears_everything(self):
         self.runs = [pod('one', 'lab1', queue='idle'), pod('two', queue='idle', phase='Pending'), pod('stranger', 'lab1', queue='idle'),
@@ -213,6 +281,7 @@ class Round(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(idle, 'STATE', self.root / 'idle'))
         self.enterContext(patch.object(idle, 'LOOK', 0.01))
+        self.enterContext(patch.object(idle, 'AGAIN', 0))    # there is only one machine here
         (self.root / 'idle').mkdir()
         self.fate, self.started, self.condition = {}, [], ('Failed', 'BackoffLimitExceeded')
         self.lab = SimpleNamespace(
@@ -233,7 +302,7 @@ class Round(unittest.TestCase):
         self.enterContext(patch.object(idle.matrix, 'sync'))
         self.enterContext(patch.object(idle.matrix, 'audit', return_value=None))
         self.enterContext(patch.object(idle.failures, 'keep', return_value='pictures'))
-        self.enterContext(patch.object(idle, 'listed', return_value=[]))
+        self.enterContext(patch.object(idle, 'listed', side_effect=lambda *command: [node('lab1')] if 'nodes' in command else []))
         self.enterContext(patch.object(idle.subprocess, 'run'))
         self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
@@ -292,7 +361,7 @@ class Round(unittest.TestCase):
         self.assertIn('failed: a.one', self.output.getvalue())
         self.assertNotIn('private', self.output.getvalue())
         for _, chart, values in self.started:
-            self.assertEqual((chart, values['image']), ('desktop', 'x'))
+            self.assertEqual((chart, values['image'], values['node']), ('desktop', 'x', 'lab1'))
             self.assertTrue(60 <= values['idle'] <= idle.STARTS + idle.FINISH + 60)
 
     def again(self, **fate):
@@ -364,7 +433,7 @@ class Round(unittest.TestCase):
         tried = self.round()
         self.assertEqual(set(tried), {MINT + ' a.one', MINT + ' a.two'})
         self.assertEqual([d.run for d in self.published.call_args.args[1]], [self.root / 'run' / 'checks-mint'])
-        self.assertIn('kde: made room, its 2 checks stay in the queue', self.output.getvalue())
+        self.assertIn('kde on lab1: made room, its 2 checks stay in the queue', self.output.getvalue())
         self.assertIn('0 failed, 0 without a result', self.output.getvalue())
 
     def test_a_desktop_that_was_told_to_stop_keeps_its_place_however_far_it_came(self):
@@ -386,7 +455,7 @@ class Round(unittest.TestCase):
                 (idle.STATE / 'tried.json').unlink(missing_ok=True)
                 idle.shutil.rmtree(self.root / 'run', ignore_errors=True)
                 self.assertIn(KDE + ' a.one', self.round())
-        self.assertIn('kde: 0 passed, 0 failed, 2 without a result', self.output.getvalue())
+        self.assertIn('kde on lab1: 0 passed, 0 failed, 2 without a result', self.output.getvalue())
 
     def test_nothing_starts_once_the_round_is_over_even_if_it_had_its_turn(self):
         checks = self.lab.checks
@@ -400,14 +469,33 @@ class Round(unittest.TestCase):
             self.assertEqual(self.round(), {})
         self.assertFalse(self.started)
 
-    def test_says_which_machine_a_desktop_was_on(self):
-        self.fate['kde'], self.condition = 'ended', EVICTED
-        pods = [pod('checks-kde', 'lab70', queue='idle'), pod('checks-mint', 'lab71', 'Succeeded', queue='idle')]
-        jobs = [job('checks-kde', EVICTED)]
-        with patch.object(idle, 'listed', side_effect=lambda *command: pods + jobs if 'jobs,pods' in command else []):
+    def test_waits_for_room_and_says_which_machine_it_was(self):
+        self.fate['kde'], self.condition, looks, starts, start = 'ended', EVICTED, [], [], self.lab.start
+
+        def listed(*command):
+            if 'nodes' not in command:
+                return []
+            looks.append(1)
+            return [node('lab7', *['lab.put.gd/quiet'] if len(looks) < 3 else [])]
+        self.lab.start = lambda *args: starts.append(len(looks)) or start(*args)
+        with patch.object(idle, 'listed', side_effect=listed):
             self.round()
-        self.assertIn('kde on lab70: made room, its 2 checks stay in the queue\n', self.output.getvalue())
-        self.assertIn('mint on lab71: 2 passed, 0 failed, 0 without a result\n', self.output.getvalue())
+        self.assertEqual(len(starts), 2)
+        self.assertGreaterEqual(min(starts), 3)
+        self.assertEqual({values['node'] for _, _, values in self.started}, {'lab7'})
+        self.assertIn('kde on lab7: made room, its 2 checks stay in the queue\n', self.output.getvalue())
+        self.assertIn('mint on lab7: 2 passed, 0 failed, 0 without a result\n', self.output.getvalue())
+
+    def test_the_next_desktop_takes_the_room_of_the_one_before(self):
+        only_one = node('lab1', cpu='4', memory='6Gi')
+        with patch.object(idle, 'listed', side_effect=lambda *command: [only_one] if 'nodes' in command else []), patch.object(idle, 'STARTS', 2):
+            self.assertEqual(len(self.round()), 4)
+        self.assertEqual(len(self.started), 2)
+
+    def test_a_round_without_room_ends_with_no_desktop(self):
+        with patch.object(idle, 'listed', return_value=[]), patch.object(idle, 'STARTS', .1):
+            self.assertEqual(self.round(), {})
+        self.assertFalse(self.started)
 
     def test_a_desktop_that_starts_a_second_time_keeps_its_waiting_place(self):
         checks, pod, seen = self.lab.checks, self.lab.pod, []

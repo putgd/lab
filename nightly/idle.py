@@ -1,9 +1,9 @@
 """The idle queue: free machines run the checks that have waited longest. The CronJob idle-queue starts it.
 
 A round sorts every check on every desktop by the age of its last public result, runs them on desktops that give way
-to everything else, and publishes one record the way matrix.py does. A check that was cut short leaves no result and
-keeps its place in the queue. One that fails and has passed before runs once more in the next round, and both results
-are published. See idle.sh for its state and how to stop it.
+to everything else, and publishes one record the way matrix.py does. A desktop starts only where there is room to
+spare. A check that was cut short leaves no result and keeps its place in the queue. One that fails and has passed
+before runs once more in the next round, and both results are published. See idle.sh for its state and how to stop it.
 """
 import concurrent.futures
 import contextlib
@@ -33,6 +33,14 @@ PUBLISH = 10 * 60   # before a closed time
 CLOSED = ((6 * 60 + 45, 9 * 60 + 10), (12 * 60 + 15, 13 * 60 + 30))   # minutes of the day, UTC, for the scheduled runs
 LOOK = 8            # seconds between two looks at who needs the machines
 BLIND = 60          # without one for this long, the round ends
+GIB = 2 ** 30
+DESKTOP = {'cpu': 1, 'memory': 2 * GIB, 'lab.put.gd/gpu': 1, 'lab.put.gd/fuse': 1}     # what charts/desktop asks for
+# Must stay free beside it, or the next desktop takes its place at once. The rest is for the small containers and services
+# that unbooked() doesn't count. A unit check (2 cores, 6 GiB) can still take its place: with room for one of those too,
+# a busy lab would finish fewer of the queue's desktops.
+SPARE = {'cpu': 1.25, 'memory': 3 * GIB}
+AGAIN = 5 * 60      # no new desktop on a machine that needed room less than this ago
+UNPLACED = 60       # the room was gone before the desktop got there
 
 
 def left(now, stop=''):
@@ -97,6 +105,26 @@ def alive(pod):
     return pod['status'].get('phase') in ('Pending', 'Running')
 
 
+def amount(value):
+    """A quantity of Kubernetes, such as 250m, 2Gi or 1e3."""
+    units = {'m': .001, 'k': 1e3, 'M': 1e6, 'G': 1e9, 'Ki': 2 ** 10, 'Mi': 2 ** 20, 'Gi': GIB, 'Ti': 2 ** 40}
+    unit = next((unit for unit in units if str(value).endswith(unit)), '')
+    return float(str(value).removesuffix(unit)) * units.get(unit, 1)
+
+
+def unbooked(nodes, pods):
+    """What the main containers of PODS leave of each machine that takes desktops. One with a number it can't read is left out."""
+    free = {}
+    for node in nodes:
+        if node['spec'].get('unschedulable') or any(t.get('effect') != 'PreferNoSchedule' for t in node['spec'].get('taints', [])):
+            continue
+        name = node['metadata']['name']
+        asked = [c.get('resources', {}).get('requests', {}) for p in pods if p['spec'].get('nodeName') == name for c in p['spec']['containers']]
+        with contextlib.suppress(ValueError):
+            free[name] = {key: amount(node['status']['allocatable'].get(key, 0)) - sum(amount(a.get(key, 0)) for a in asked) for key in DESKTOP}
+    return free
+
+
 def scheduled():
     return any(map(alive, listed('kubectl', '-n', 'nightly', 'get', 'pods', '-l', 'app in (nightly,matrix)')))
 
@@ -127,25 +155,27 @@ class Guard(threading.Thread):
         self.given_up = {}                      # each job, and an event for when it will get no place any more
         self.placed, self.away = set(), set()   # jobs that got one, and jobs that made room
         self.unwanted = set()                   # jobs to delete, until that worked
-        self.on = {}                            # the machine of each desktop, once it was seen on one
+        self.on, self.begun = {}, {}            # the machine of each job, and when it was started
+        self.free = {}                          # what everything but this queue leaves of each machine
+        self.needed = {}                        # when a machine last needed room
+        self.chosen, self.choice = {}, threading.Lock()     # the machine that each thread of the queue uses
         self.done, self.seen = threading.Event(), time.monotonic()
 
     def look(self):
         found = listed(*self.lab.KUBECTL, 'get', 'jobs,pods')
         pods = [p for p in found if p['kind'] == 'Pod' and alive(p)]
         label = lambda item, name: item['metadata'].get('labels', {}).get('lab.put.gd/' + name)  # noqa: E731
-        taken = {n['metadata']['name'] for n in listed('kubectl', 'get', 'nodes')
-                 if any(t['key'] == 'lab.put.gd/quiet' for t in n['spec'].get('taints', []))}
+        machines = listed('kubectl', 'get', 'nodes')
+        taken = {n['metadata']['name'] for n in machines if any(t['key'] == 'lab.put.gd/quiet' for t in n['spec'].get('taints', []))}
         taken |= {p['spec'].get('nodeName') for p in pods if label(p, 'run') == 'build'} - {None}
         if scheduled():
             self.over = 'a scheduled run needs the machines'
         elif time.monotonic() > self.ends:
             self.over = 'its time is up'
         self.seen = time.monotonic()
+        self.needed.update(dict.fromkeys(taken, self.seen))
         late = self.seen > self.starts
         nodes = {p['metadata']['labels']['job-name']: p['spec'].get('nodeName') for p in pods if label(p, 'queue') == 'idle'}
-        self.on.update({p['metadata']['labels']['job-name']: p['spec']['nodeName'] for p in found     # also one that has ended
-                        if p['kind'] == 'Pod' and label(p, 'queue') == 'idle' and p['spec'].get('nodeName')})
         clear = []
         for job in found:
             name = job['metadata']['name']
@@ -154,20 +184,43 @@ class Guard(threading.Thread):
             node, how = nodes.get(name), end(job)
             if how and name not in nodes:
                 self.ended(name, how)
-            elif not how and (self.over or node in taken or late and node is None and name not in self.placed):
+            elif not how and (self.over or (node or self.on.get(name)) in taken or node is None and name not in self.placed
+                              and (late or self.seen - self.begun[name] > UNPLACED)):
                 clear.append(name)
         self.clear(clear)
+        # choose() counts the desktops of this round. Here is only one that ended but couldn't be deleted yet.
+        others = lambda job: job not in self.given_up or job in self.unwanted  # noqa: E731
+        self.free = unbooked(machines, [p for p in pods if others(p['metadata'].get('labels', {}).get('job-name'))])
+
+    def choose(self):
+        """The machine with the most room to spare, for the desktop of this thread, or None."""
+        with self.choice:
+            found, now, mine = {}, time.monotonic(), list(self.chosen.values())
+            for node, free in self.free.items():
+                left = {key: free[key] - (mine.count(node) + 1) * value - SPARE.get(key, 0) for key, value in DESKTOP.items()}
+                if min(left.values()) >= 0 and now - self.needed.get(node, -AGAIN) >= AGAIN:
+                    found[node] = min(left[key] / DESKTOP[key] for key in SPARE)
+            if not found:
+                return None
+            node = self.chosen[threading.get_ident()] = max(found, key=found.get)
+            return node
+
+    def leave(self, name):
+        """This job made room, so its machine rests from the queue for a while."""
+        self.away.add(name)
+        if name in self.on:
+            self.needed[self.on[name]] = time.monotonic()
 
     def ended(self, name, how):
         if how:
             self.given_up[name].set()
         if how == 'evicted':
-            self.away.add(name)
+            self.leave(name)
 
     def clear(self, names):
         """All of them are marked before the first is deleted: that can take a while."""
         for name in names:
-            self.away.add(name)
+            self.leave(name)
             self.given_up[name].set()
             self.unwanted.add(name)
 
@@ -208,11 +261,12 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
 
     # The scheduled runs share lab.checks and lab.py stays as it is for them. These see each job of the queue on its way.
     def low(name, chart, values):
-        mine.job, guard.given_up[name] = name, threading.Event()
+        mine.job, guard.on[name], guard.begun[name] = name, mine.node, time.monotonic()
+        guard.given_up[name] = threading.Event()    # last: from here on the guard looks at it
         if guard.over or time.monotonic() > guard.starts:   # since it got its turn
             guard.away.add(name)
             raise lab.Failed('The round is over')
-        start(name, chart, dict(values, idle=max(60, int(guard.ends - time.monotonic()) + 60)))
+        start(name, chart, dict(values, node=mine.node, idle=max(60, int(guard.ends - time.monotonic()) + 60)))
 
     def placed(name, what):
         where = pod(name, what, guard.given_up[name])
@@ -254,18 +308,22 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
         places.acquire()
         mine.job, mine.waits, mine.green, mine.delivery = None, True, False, delivery
         try:
-            if guard.over or time.monotonic() > guard.starts:
+            while not (guard.over or time.monotonic() > guard.starts):
+                mine.node = guard.choose()
+                if mine.node:
+                    break
+                time.sleep(LOOK)
+            else:
                 return None
             result = matrix.check(lab, putgd, source, version, row, guard.ends + 600, delivery=delivery)
         finally:
             if mine.waits:
                 places.release()
         if delivery.run is None and mine.job in lab.jobs and settled(mine.job) in ('evicted', 'Complete'):
-            guard.away.add(mine.job)    # it was gone before anyone followed it
+            guard.leave(mine.job)   # it was gone before anyone followed it
         if mine.job:
             guard.remove(mine.job)
-        node = guard.on.get(mine.job)
-        who = f'{row[0]} on {node}' if node else row[0]     # a broken machine shows here first
+        who = f'{row[0]} on {mine.node}'    # a broken machine shows here first
         # Also when its results arrived: a check may have failed because its desktop was already ending.
         if mine.job in guard.away and (delivery.run is None or result['failed'] or result['unverified']):
             if delivery.run is not None:
@@ -277,11 +335,18 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
             + ''.join(f'\n  failed: {name}' for name in result['failed']))
         return result
 
+    def turn(row, delivery):
+        try:
+            return one(row, delivery)
+        finally:
+            with guard.choice:
+                guard.chosen.pop(threading.get_ident(), None)
+
     # lab.say includes text from the worker. Only print counts and the names of checks.
     with replaced(lab, start=low, pod=placed, follow=followed, remove=guard.remove), open(os.devnull, 'w') as quiet, \
             contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet), \
             concurrent.futures.ThreadPoolExecutor(desktops) as pool:
-        return list(pool.map(one, rows, deliveries))
+        return list(pool.map(turn, rows, deliveries))
 
 
 def run(lab, putgd, tag, ends, desktops, publish):
