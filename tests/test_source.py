@@ -68,7 +68,7 @@ podman() {
 }
 stat() { [ "$4" = '/disk/podman store' ] || exit 2; echo "$SPACE"; }
 tar() { cat; }
-flock() { while [[ $1 == -* ]]; do shift; done; shift; "$@"; }
+flock() { while [[ $1 == -* ]]; do shift; done; shift; [ "$1" = sh ] || "$@"; }   # not clean.sh: that has its own tests
 export -f uname podman stat tar flock
 . images/lib.sh
 build_and_push trial:tag

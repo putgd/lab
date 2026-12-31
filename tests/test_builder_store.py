@@ -31,7 +31,8 @@ kubectl() { :; }
 build_and_push "$1"
 '''
 OWN = 'localhost:30500/'
-PINNED = json.loads((LAB / 'lab.json').read_text())['desktops']['kubuntu']['image']
+CONFIG = json.loads((LAB / 'lab.json').read_text())
+PINNED, SFTP = CONFIG['desktops']['kubuntu']['image'], CONFIG['sftp']
 
 
 class BuilderStore(unittest.TestCase):
@@ -54,17 +55,18 @@ class BuilderStore(unittest.TestCase):
         return [line.split()[1] for line in self.store.read_text().splitlines()]
 
     def test_only_our_own_old_images_go(self):
-        stay = [(1, OWN + 'gnome:justbuilt'), (90, OWN + 'wall:newest'),
-                (100, OWN + 'putgd:26.1231.10-nightly-fedora45'), (110, OWN + 'putgd:26.1231.9-nightly-fedora45'),
-                (111, OWN + 'putgd:26.1231.9-nightly-appimage'), (900, OWN + PINNED),
+        kubuntu = OWN + PINNED.split(':')[0]
+        stay = [(1, OWN + 'gnome:justbuilt'), (20, kubuntu + ':newest'), (21, OWN + 'sftp:newest'), (90, OWN + 'wall:newest'),
+                (100, OWN + 'putgd:26.1231.10-nightly-fedora45'), (110, OWN + 'putgd:26.1231.10-nightly-appimage'),
+                (111, OWN + 'putgd:26.1231.9-nightly-fedora45'), (890, OWN + PINNED), (891, OWN + SFTP),
                 (901, 'registry.fedoraproject.org/fedora:45'), (902, 'docker.io/library/kubuntu:old'), (903, '<none>:<none>'),
                 (904, OWN + 'gnome:<none>')]
-        go = [(120, OWN + 'putgd:26.1230.11-nightly-fedora45'), (130, OWN + 'gnome:aaaaaaaaaaaa'),
-              (140, OWN + 'wall:older'), (950, OWN + PINNED.split(':')[0] + ':older')]
+        go = [(120, OWN + 'putgd:26.1230.11-nightly-fedora45'), (121, OWN + 'putgd:' + 40 * '7' + '-fedora45'),
+              (130, OWN + 'gnome:aaaaaaaaaaaa'), (140, OWN + 'wall:older'), (800, kubuntu + ':older')]
         result = self.build(*sorted(stay + go))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.left(), [image for _, image in sorted(stay)])
-        self.assertIn('Removed 4 old images', result.stderr)
+        self.assertIn('Removed 5 old images', result.stderr)
         self.assertEqual(result.stdout, '')
         self.assertNotRegex((self.home / 'store.calls').read_text(), 'force|prune|rmi -')
 
@@ -99,7 +101,7 @@ class BuilderStore(unittest.TestCase):
                 result = self.build((90, OWN + 'wall:a'), (91, OWN + 'wall:b'), **{fault: '1'})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(len(self.left()), 2)
-        self.assertIn('Could not remove old images from the builder. wall:new is pushed.', result.stderr)
+                self.assertIn('Could not remove old images from the builder. wall:new is pushed.', result.stderr)
 
     def test_a_failed_push_still_fails_and_removes_nothing(self):
         result = self.build((1, OWN + 'wall:b'), (90, OWN + 'wall:a'), PUSH='1')
