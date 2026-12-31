@@ -143,7 +143,8 @@ class Guard(threading.Thread):
         self.seen = time.monotonic()
         late = self.seen > self.starts
         nodes = {p['metadata']['labels']['job-name']: p['spec'].get('nodeName') for p in pods if label(p, 'queue') == 'idle'}
-        self.on.update({name: node for name, node in nodes.items() if node})
+        self.on.update({p['metadata']['labels']['job-name']: p['spec']['nodeName'] for p in found     # also one that has ended
+                        if p['kind'] == 'Pod' and label(p, 'queue') == 'idle' and p['spec'].get('nodeName')})
         clear = []
         for job in found:
             name = job['metadata']['name']
@@ -264,7 +265,8 @@ def work(lab, putgd, source, version, rows, deliveries, guard, say, desktops):
             guard.away.add(mine.job)    # it was gone before anyone followed it
         if mine.job:
             guard.remove(mine.job)
-        who = f'{row[0]} on {guard.on[mine.job]}' if mine.job in guard.on else row[0]   # a broken machine shows here first
+        node = guard.on.get(mine.job)
+        who = f'{row[0]} on {node}' if node else row[0]     # a broken machine shows here first
         # Also when its results arrived: a check may have failed because its desktop was already ending.
         if mine.job in guard.away and (delivery.run is None or result['failed'] or result['unverified']):
             if delivery.run is not None:
