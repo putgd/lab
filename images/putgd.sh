@@ -1,8 +1,9 @@
 #!/bin/bash
 # images/putgd.sh VERSION|COMMIT FORMAT...       for example: images/putgd.sh 26.1224.11720-nightly fedora45 appimage
 # Puts put.gd's own packages into the lab registry, one small image each, for desktops to install at startup.
-# VERSION is a published release. COMMIT is a full Git commit whose packages GitHub's CI has built: every commit
-# on nightly, and any branch after `gh workflow run CI --ref BRANCH`.
+# VERSION is a release. It can be a draft if your gh login may see it, and that login never leaves this machine.
+# COMMIT is a full Git commit whose packages GitHub's CI has built: every commit on nightly, and any branch after
+# `gh workflow run CI --ref BRANCH`.
 # FORMAT is appimage, nix, catalog (pictures of every window, which put.gd's own desktop checks compare with),
 # or a package's distribution: fedora44, fedora45, ubuntu24.04, ubuntu26.04, debian13, archlinux.
 set -euo pipefail
@@ -86,7 +87,7 @@ EOF
   if [ -n "$run" ]; then
     gh run download "$run" -R "$repo" -n "$artifact" -D "$dir/all"
   else
-    gh release download "v$what" -R "$repo" -p "$pattern" -p SHA256SUMS -D "$dir/all"
+    gh release download "v$what" -R "$repo" -p "$pattern" -p SHA256SUMS -p release-builds.json -D "$dir/all"
   fi
   files=$(find "$dir/all" -type f \( -name '*.AppImage' -o -name '*.rpm' -o -name '*.deb' -o -name '*.pkg.tar.zst' \))
   [ "$(wc -l <<< "$files")" = 1 ] && [ -n "$files" ] || { echo "$format: expected one package, got: $files" >&2; exit 1; }
@@ -105,6 +106,12 @@ EOF
     chmod 0644 "$files"
   fi
   mv "$files" "$dir/package/"
+  # A desktop has no login and can't download from a stable draft. Its checks take these two from here instead.
+  # Nightlies are public, and their clean-install and comparison checks accept the package alone.
+  if [ -z "$run" ] && [[ $what != *-nightly ]]; then
+    chmod 0755 "$dir/package"
+    install -m 0644 "$dir/all/SHA256SUMS" "$dir/all/release-builds.json" "$dir/package/"
+  fi
   push_folder "$dir" "putgd:$what-$format" >&2
   find "$dir" -depth -delete
   echo "putgd:$what-$format"
