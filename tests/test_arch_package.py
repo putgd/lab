@@ -46,7 +46,19 @@ class ArchPackage(unittest.TestCase):
         self.assertNotEqual(self.copy(), 0)
         self.assertEqual(list(self.stage.iterdir()), [])
 
-    def assemble(self, corrupt=False):
+    def test_the_release_lists_come_along(self):
+        for name in (PACKAGE, 'SHA256SUMS', 'release-builds.json'):
+            (self.source / name).write_text(name)
+        self.assertEqual(self.copy(), 0)
+        self.assertEqual({p.name: p.read_text() for p in self.stage.iterdir()},
+                         {n: n for n in (PACKAGE, 'SHA256SUMS', 'release-builds.json')})
+
+    def test_the_release_lists_alone_are_refused(self):
+        (self.source / 'SHA256SUMS').touch()
+        self.assertNotEqual(self.copy(), 0)
+        self.assertEqual(list(self.stage.iterdir()), [])
+
+    def assemble(self, corrupt=False, version=VERSION, package=PACKAGE, form='archlinux'):
         images = self.root / 'images'
         images.mkdir()
         shutil.copy(ROOT / 'images/putgd.sh', images)
@@ -57,13 +69,14 @@ gh() {
   mkdir -p "$dir"
   (cd "$dir"
    echo original > "$PACKAGE"
-   sha256sum "$PACKAGE" > SHA256SUMS
+   echo builds > release-builds.json
+   sha256sum "$PACKAGE" release-builds.json > SHA256SUMS
    if [ "$CORRUPT" = yes ]; then echo changed > "$PACKAGE"; fi)
 }
 crane() { cp "$5" layer.tar.gz; }
 ''')
-        return subprocess.run(['bash', images / 'putgd.sh', VERSION, 'archlinux'], capture_output=True,
-                              env={'PACKAGE': PACKAGE, 'CORRUPT': 'yes' if corrupt else 'no'}).returncode
+        return subprocess.run(['bash', images / 'putgd.sh', version, form], capture_output=True,
+                              env={'PACKAGE': package, 'CORRUPT': 'yes' if corrupt else 'no'}).returncode
 
     def test_restrictive_download_umask(self):
         self.assertEqual(self.assemble(), 0)
@@ -71,6 +84,16 @@ crane() { cp "$5" layer.tar.gz; }
             self.assertEqual(layer.getmember('.').mode, 0o755)
             self.assertEqual(layer.getmember('./' + PACKAGE).mode, 0o644)
             self.assertEqual(layer.extractfile('./' + PACKAGE).read(), b'original\n')
+            self.assertEqual(sorted(layer.getnames()), ['.', './' + PACKAGE])
+
+    def test_a_stable_image_carries_the_release_lists(self):
+        # A draft can't be downloaded without a login, and no desktop has one. Any package, under a strict umask.
+        package = 'putgd-26.1225.1-fedora45-x86_64.rpm'
+        self.assertEqual(self.assemble(version='26.1225.1', package=package, form='fedora45'), 0)
+        with tarfile.open(self.root / 'layer.tar.gz') as layer:
+            self.assertEqual({m.name: m.mode for m in layer}, {'.': 0o755, './SHA256SUMS': 0o644, './' + package: 0o644,
+                                                               './release-builds.json': 0o644})
+            self.assertEqual(layer.extractfile('./release-builds.json').read(), b'builds\n')
 
     def test_bad_release_checksum_still_blocks_the_push(self):
         self.assertNotEqual(self.assemble(corrupt=True), 0)
