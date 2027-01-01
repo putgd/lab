@@ -14,7 +14,7 @@ compiled, installed or tested on this computer.
   lab verify unit --target test_settings --test settings_contract
   lab verify stress           repeat nine integration tests ten times under CPU load
   lab verify sanitizers       run the Clang ASan and UBSan contract preset
-  lab verify contracts        run all four Python contract groups
+  lab verify contracts        run the release and Proton Python contract groups
   lab checks --source ../put.gd auto --desktop kubuntu
                               private local checks of the working folder
   lab checks --source ../put.gd --pr 123 settings_folders.config_file --desktop kubuntu
