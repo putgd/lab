@@ -34,7 +34,14 @@ on NixOS and Omarchy. It starts at most six desktops at once. Live destinations 
 The [schedules](../terraform/cluster/matrix.tf) share a lock in the runs namespace. If a controller
 is killed, check for active scheduled and manual work before retiring a stale
 `e2e-matrix-controller` ConfigMap. The controller reserves the existing nightly window.
-A missing receipt, failed assertion or timeout keeps the job from reporting a complete pass.
+A missing receipt, failed assertion or timeout keeps the report from saying `passed`. The job itself
+ends as completed when every desktop gave results and they were delivered. It fails when a desktop gave none,
+when results were refused or not delivered, or when the run broke off.
+
+Kubernetes deletes the job six hours after its end and keeps only the latest failed one. Read its log before
+that. When a run breaks off, its error text stays on its private volume: `nightly-error.txt` and
+`weekly-error.txt` under `/results/matrix`, and `error.txt` under `/results/cluster` for the daily run. A run
+stopped at its time limit, or before its program started, leaves no such file.
 
 Private summaries under `/results/matrix` record the selected build, harness, seed, failures
 and unverified recipes. The controller verifies local receipts and frames, then queues only

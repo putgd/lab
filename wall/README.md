@@ -15,7 +15,7 @@ kubectl --context lab -n wall get secret wall -o jsonpath='{.data.password}' | b
 | Images | the lab registry's images and tags, their on-disk size, where they run now, and 30-day test run history |
 
 It only reads the cluster and registry and can't change them. Finished test runs in `runs` are remembered in a small
-1 GiB volume (`runs.jsonl`, trimmed to 90 days) because Kubernetes deletes completed test pods after 24 hours. Desktops
+1 GiB volume (`runs.jsonl`, trimmed to 90 days) because Kubernetes deletes finished test pods after an hour. Desktops
 are view only until someone turns control on.
 
 ## Put a pod on the wall
