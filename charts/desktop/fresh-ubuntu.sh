@@ -26,15 +26,23 @@ case "$FRESH_OPENGL_CONTROL" in
     true|false) ;;
     *) echo 'Expected the OpenGL control flag to be true or false' >&2; exit 1 ;;
 esac
-printf '%s\n' "$FRESH_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-nightly$'
+printf '%s\n' "$FRESH_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-nightly)?$'
 upstream=https://github.com/putgd/put.gd-desktop/releases/download
-curl -fsSL --max-time 45 -o sums "$upstream/v$FRESH_VERSION/SHA256SUMS"
+if test -f /putgd/SHA256SUMS; then
+    # A stable release can still be a draft, which needs a login to download. Its image carries the release's own list.
+    cp /putgd/SHA256SUMS sums
+    extra=2
+    test -f /putgd/release-builds.json
+else
+    curl -fsSL --max-time 45 -o sums "$upstream/v$FRESH_VERSION/SHA256SUMS"
+    extra=0
+fi
 digest=$(awk -v name="$filename" '$2 == name || $2 == "*" name {print $1}' sums)
 printf '%s\n' "$digest" | grep -Exq '[a-f0-9]{64}'
 test "${#digest}" -eq 64
 set -- /putgd/*
-test "$#" -eq 1 && test "$1" = "/putgd/$filename"
-printf '%s  %s\n' "$digest" "$1" | sha256sum -c
+test "$#" -eq "$((1 + extra))"
+printf '%s  %s\n' "$digest" "/putgd/$filename" | sha256sum -c
 
 if [ "$FRESH_OPENGL_CONTROL" = true ]; then
     test "$FRESH_PACKAGE" = appimage

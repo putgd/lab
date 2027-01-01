@@ -1873,8 +1873,8 @@ def main():
     testing.add_argument('--ci-run', type=int, help='finished package-only CI run')
     testing.add_argument('--commit', help='full app commit SHA for --ci-run')
     testing.add_argument('--node', default='', help='the machine for the desktops, for example lab71')
-    fresh_install = commands.add_parser('fresh-install', help='verify a published package on a clean Ubuntu 26.04 desktop')
-    fresh_install.add_argument('version', help='published nightly version, such as 26.1227.11876-nightly')
+    fresh_install = commands.add_parser('fresh-install', help='verify a package on a clean Ubuntu 26.04 desktop')
+    fresh_install.add_argument('version', help='version in the lab registry: a nightly, or a stable release or its draft')
     fresh_install.add_argument('--package', required=True, choices=('ubuntu26.04', 'appimage'))
     fresh_install.add_argument('--opengl-control', action='store_true',
                                help='first require the older AppImage to fail for missing libOpenGL.so.0')
@@ -1898,8 +1898,8 @@ def main():
     checking.add_argument('--minutes', type=int, default=60, help='how long they may take (60)')
     arguments = parser.parse_args()
     if arguments.command == 'fresh-install':
-        if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-nightly', arguments.version):
-            parser.error('fresh-install requires a published nightly version')
+        if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(-nightly)?', arguments.version):
+            parser.error('fresh-install requires a nightly or stable version, such as 26.1221.9027')
         if arguments.opengl_control and arguments.package != 'appimage':
             parser.error('--opengl-control requires --package appimage')
     if arguments.command == 'trusted-session' and (
