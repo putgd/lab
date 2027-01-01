@@ -123,6 +123,34 @@ class Controller(unittest.TestCase):
             spec.loader.exec_module(controller)
         return controller
 
+    def test_a_scheduled_run_that_broke_keeps_its_error_on_the_private_volume(self):
+        controller = self.controller()
+        try:
+            try:
+                raise ConnectionError('no answer from a-machine')
+            except ConnectionError:
+                raise SystemExit('Matrix stopped (transport)') from None
+        except SystemExit as error:
+            stopped = error
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / 'results'
+            file = root / 'error.txt'
+            with patch.dict(os.environ, NIGHTLY=str(root), E2E_TIER='weekly'):
+                controller.keep_error(SystemExit(1))        # only checks that failed or desktops without results: the report has them
+                self.assertFalse(root.exists())
+                controller.keep_error(stopped)
+                text = file.read_text()
+                for part in (' weekly: Matrix stopped (transport)\n', 'ConnectionError: no answer from a-machine'):
+                    self.assertIn(part, text)
+                del os.environ['E2E_TIER']
+                controller.keep_error(ValueError('Release mismatch'))
+                self.assertRegex(file.read_text(), r'^\S+Z daily run: Release mismatch\n\n(?s:.*)ValueError: Release mismatch')
+                file.unlink()
+                file.mkdir()
+                controller.keep_error(ValueError('first'))  # what can't be saved never hides the error itself
+            os.environ.pop('NIGHTLY', None)
+            controller.keep_error(ValueError('by hand'))
+
     def test_mcp_verdicts(self):
         controller = self.controller()
         build = 'a' * 40

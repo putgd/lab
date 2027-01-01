@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import traceback
 
 STATE = Path('/results/matrix')
 BATCH = 40
@@ -339,8 +338,9 @@ def summarize(report, rows, results, deliveries):
 
 
 def finished(results):
-    """Whether every desktop gave results and they were delivered. A check that failed is a result, and the report and the map have it."""
-    return all('batch_error' not in row and row.get('delivery') != 'not delivered' and (row['passed'] or row['failed']) for row in results)
+    """Whether every desktop gave results and all were delivered. A check that failed is a result: the report and the map have it."""
+    # summarize() sets a row's delivery only when something went wrong with it.
+    return bool(results) and all('batch_error' not in row and 'delivery' not in row and (row['passed'] or row['failed']) for row in results)
 
 
 def run(lab, putgd, args, root, deadline):
@@ -472,10 +472,6 @@ def main(lab, newest, putgd, argv=None):
         if not run(lab, putgd, args, root, time.monotonic() + seconds):
             raise SystemExit(1)
     except Exception as error:
-        if args.scheduled:      # the pod and its log are deleted after some hours. This text may name a machine, so only here.
-            with contextlib.suppress(OSError):
-                root.mkdir(mode=0o700, parents=True, exist_ok=True)
-                (root / (args.tier + '-error.txt')).write_text(traceback.format_exc())
         raise SystemExit(f'Matrix stopped ({error_code(error)})') from None
     finally:
         try:

@@ -419,14 +419,19 @@ class Matrix(unittest.TestCase):
         report = json.loads((matrix.STATE / 'weekly-last-failure.json').read_text())
         self.assertEqual(report['stage'], 'incomplete')
         self.assertTrue(all(row['failed'] for row in report['rows']))
+        # No check could run on one of the desktops.
+        self.lab.checks.side_effect = lambda *params, delivery: [
+            dict(row, result='couldnt-run') if params[1] == 'mint' else row for row in self.worker(*params, delivery=delivery)]
+        self.assertFalse(matrix.run(self.lab, self.putgd, args, matrix.STATE, time.monotonic() + 5400))
         args.scheduled = False      # a person's own run still says that a check failed
         self.lab.checks.side_effect = lambda *params: worker(*params, delivery=None)
         self.assertFalse(matrix.run(self.lab, self.putgd, args, self.root / 'own', time.monotonic() + 5400))
 
         good = dict(passed=3, failed=['editor.undo'], unverified=['editor.redo'])
-        self.assertTrue(matrix.finished([good, dict(good, delivery='queued')]))
+        self.assertTrue(matrix.finished([good, good]))
+        self.assertFalse(matrix.finished([]))
         for broken in (dict(passed=0, failed=[], unverified=['editor.undo']), dict(good, batch_error='reply.invalid'),
-                       dict(good, delivery='not delivered')):
+                       dict(good, delivery='not delivered'), dict(good, delivery='queued')):
             self.assertFalse(matrix.finished([good, broken]))
 
     def test_provenance_failure_is_visible_without_receipt_contents(self):
@@ -454,7 +459,6 @@ class Matrix(unittest.TestCase):
             last = (matrix.STATE / 'weekly-last-failure.json').read_text()
             self.assertEqual(last, (matrix.STATE / 'weekly.json').read_text())
             self.assertNotIn('private-output', last)
-            self.assertIn('private-output', (matrix.STATE / 'weekly-error.txt').read_text())      # on the private volume only
             report = json.loads(last)
             self.assertEqual(report['stage'], 'export')
             self.assertEqual(report['rows'][0]['diagnosis']['editor.undo'], 'audit.cleanup')
