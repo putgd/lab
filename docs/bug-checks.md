@@ -55,7 +55,7 @@ To exercise process communication under CPU load, use the same private dev build
 
 The [nine CTest cases](../charts/build/stress-tests.txt) cover capture, session and UI communication, local sockets, settings reload, history and storage. Six load workers share the pod’s six CPUs with CTest during the test phase. Each case runs up to ten times and stops on its first failure. The job also fails if a worker exits early, the report is missing or invalid, or a case is missing, duplicated, skipped or unexpected. The check uses the app’s stock capture fixture and covers no live account or physical desktop.
 
-Use the following command for the four Python groups, release, lab, Proton and evidence. It attempts each group even if another fails. These groups do not include every standalone desktop recipe test.
+Use the following command for the two Python contract groups, release and Proton. It attempts both groups even if one fails. Desktop driver, map and surface contracts run from `putgd/test-harness` instead; on pre-#4705 app commits (such as older `main` releases), this command runs only `release` and `proton` while hosted CI still gates the older groups.
 
 ```sh
 "$LAB/lab" verify contracts
