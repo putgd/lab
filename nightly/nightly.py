@@ -7,6 +7,7 @@ What doesn't pass gets a second try on a fresh desktop. put.gd's own nightly_des
 table. Scheduled runs keep a public summary. Private trials keep their own results in $NIGHTLY/VERSION.
 """
 import concurrent.futures
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 
 LAB = pathlib.Path(__file__).resolve().parents[1]
@@ -190,8 +192,26 @@ def run(version, folder, release=None):
     return result
 
 
+def keep_error(error):
+    """The pod of a scheduled run and its log are deleted after some hours. This text may name a machine, so it stays on the private volume."""
+    folder, tier = os.environ.get('NIGHTLY'), os.environ.get('E2E_TIER')
+    if not folder or isinstance(error, SystemExit) and error.code in (None, 0, 1):      # 1: the run's own report says it all
+        return
+    with contextlib.suppress(OSError):
+        folder = pathlib.Path(folder)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        text = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}: {error}\n"
+        while error:        # also what came before a "from None", the newest first
+            text += '\n' + ''.join(traceback.format_exception(error, chain=False))
+            error = error.__cause__ or error.__context__
+        (folder / (f'{tier}-error.txt' if tier else 'error.txt')).write_text(text)
+
+
 if __name__ == '__main__':
     try:
         main()
+    except (Exception, SystemExit) as error:
+        keep_error(error)
+        raise
     finally:
         lab.remove(*list(lab.jobs))

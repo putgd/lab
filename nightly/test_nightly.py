@@ -123,6 +123,47 @@ class Controller(unittest.TestCase):
             spec.loader.exec_module(controller)
         return controller
 
+    def test_a_scheduled_run_that_broke_keeps_its_error_on_the_private_volume(self):
+        controller = self.controller()
+        try:        # as matrix.main does when the cluster stops answering: the run breaks, and then its lock can't be released
+            try:
+                try:
+                    raise ConnectionError('no answer from a-machine')
+                except ConnectionError:
+                    raise SystemExit('Matrix stopped (transport)') from None
+            finally:
+                try:
+                    raise OSError('still no answer')
+                except OSError:
+                    raise SystemExit('Could not release the matrix controller lock') from None
+        except SystemExit as error:
+            stopped = error
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / 'results'
+            with patch.dict(os.environ, NIGHTLY=str(root), E2E_TIER='weekly'):
+                for code in (None, 0, 1):       # 1: checks failed or desktops gave no result, which the report has
+                    controller.keep_error(SystemExit(code))
+                self.assertFalse(root.exists())
+                controller.keep_error(stopped)
+                text = (root / 'weekly-error.txt').read_text()
+                self.assertRegex(text, r'^\S+Z: Could not release the matrix controller lock\n')
+                for part in ('OSError: still no answer', 'SystemExit: Matrix stopped (transport)', 'ConnectionError: no answer from a-machine'):
+                    self.assertIn(part, text)
+                self.assertTrue(stopped.__suppress_context__)       # the pod's log still shows none of it
+                os.environ['E2E_TIER'] = 'nightly'
+                controller.keep_error(SystemExit('Could not acquire the matrix controller lock'))
+                self.assertEqual((root / 'weekly-error.txt').read_text(), text)
+                del os.environ['E2E_TIER']
+                controller.keep_error(ValueError('Release mismatch'))
+                self.assertIn('ValueError: Release mismatch', (root / 'error.txt').read_text())
+                (root / 'error.txt').unlink()
+                (root / 'error.txt').mkdir()
+                controller.keep_error(ValueError('first'))      # what can't be saved never hides the error itself
+                os.environ['NIGHTLY'] = ''      # a run started by hand
+                with patch.object(Path, 'write_text') as written:
+                    controller.keep_error(ValueError('by hand'))
+                written.assert_not_called()
+
     def test_mcp_verdicts(self):
         controller = self.controller()
         build = 'a' * 40

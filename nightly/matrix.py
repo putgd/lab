@@ -337,6 +337,12 @@ def summarize(report, rows, results, deliveries):
               + f", {len(row['unverified'])} unverified", flush=True)
 
 
+def finished(results):
+    """Whether every desktop gave results and all were delivered. A check that failed is a result: the report and the map have it."""
+    # summarize() sets a row's delivery only when something went wrong with it.
+    return bool(results) and all('batch_error' not in row and 'delivery' not in row and (row['passed'] or row['failed']) for row in results)
+
+
 def run(lab, putgd, args, root, deadline):
     import suite_plan
 
@@ -415,7 +421,7 @@ def run(lab, putgd, args, root, deadline):
     save(root, report)
     if not passed:
         save(root, report, '-last-failure')
-    return passed
+    return passed or args.scheduled and finished(results)
 
 
 def main(lab, newest, putgd, argv=None):

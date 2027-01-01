@@ -41,12 +41,13 @@ resource "kubernetes_cron_job_v1" "nightly" {
     concurrency_policy            = "Forbid"
     starting_deadline_seconds     = 3600
     successful_jobs_history_limit = 3
-    failed_jobs_history_limit     = 3
+    failed_jobs_history_limit     = 1
     job_template {
       metadata {}
       spec {
-        backoff_limit           = 0
-        active_deadline_seconds = 14400
+        backoff_limit              = 0
+        active_deadline_seconds    = 14400
+        ttl_seconds_after_finished = 21600 # finished runs leave the lab page after 6 hours
         template {
           metadata { labels = { app = "nightly" } }
           spec {

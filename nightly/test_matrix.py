@@ -407,6 +407,33 @@ class Matrix(unittest.TestCase):
         self.lab.run.assert_not_called()
         self.lab.checks.assert_not_called()
 
+    def test_a_scheduled_run_with_failed_checks_ends_well_but_one_without_results_does_not(self):
+        args = self.scheduled()
+
+        def worker(*params, delivery):
+            first, *others = self.worker(*params, delivery=delivery)
+            return [dict(first, result='failed'), *others]
+
+        self.lab.checks.side_effect = worker
+        self.assertTrue(matrix.run(self.lab, self.putgd, args, matrix.STATE, time.monotonic() + 5400))
+        report = json.loads((matrix.STATE / 'weekly-last-failure.json').read_text())
+        self.assertEqual(report['stage'], 'incomplete')
+        self.assertTrue(all(row['failed'] for row in report['rows']))
+        # No check could run on one of the desktops.
+        self.lab.checks.side_effect = lambda *params, delivery: [
+            dict(row, result='couldnt-run') if params[1] == 'mint' else row for row in self.worker(*params, delivery=delivery)]
+        self.assertFalse(matrix.run(self.lab, self.putgd, args, matrix.STATE, time.monotonic() + 5400))
+        args.scheduled = False      # a person's own run still says that a check failed
+        self.lab.checks.side_effect = lambda *params: worker(*params, delivery=None)
+        self.assertFalse(matrix.run(self.lab, self.putgd, args, self.root / 'own', time.monotonic() + 5400))
+
+        good = dict(passed=3, failed=['editor.undo'], unverified=['editor.redo'])
+        self.assertTrue(matrix.finished([good, good]))
+        self.assertFalse(matrix.finished([]))
+        for broken in (dict(passed=0, failed=[], unverified=['editor.undo']), dict(good, batch_error='reply.invalid'),
+                       dict(good, delivery='not delivered'), dict(good, delivery='queued')):
+            self.assertFalse(matrix.finished([good, broken]))
+
     def test_provenance_failure_is_visible_without_receipt_contents(self):
         self.publish.side_effect = ValueError('private-output')
         with self.assertRaises(ValueError):

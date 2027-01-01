@@ -12,12 +12,13 @@ resource "kubernetes_cron_job_v1" "weekly_stress" {
     concurrency_policy            = "Forbid"
     starting_deadline_seconds     = 600
     successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
+    failed_jobs_history_limit     = 1
     job_template {
       metadata {}
       spec {
-        backoff_limit           = 0
-        active_deadline_seconds = 5400
+        backoff_limit              = 0
+        active_deadline_seconds    = 5400
+        ttl_seconds_after_finished = 21600 # finished runs leave the lab page after 6 hours
         template {
           metadata { labels = { app = "weekly-stress" } }
           spec {
