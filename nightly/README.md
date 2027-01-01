@@ -38,10 +38,10 @@ A missing receipt, failed assertion or timeout keeps the report from saying `pas
 ends as completed when every desktop gave results and they were delivered. It fails when a desktop gave none,
 when results were refused or not delivered, or when the run broke off.
 
-Kubernetes deletes the job six hours after its end and keeps only the latest failed one. Read its log before
-that. When a run breaks off, its error text stays on its private volume: `nightly-error.txt` and
-`weekly-error.txt` under `/results/matrix`, and `error.txt` under `/results/cluster` for the daily run. A run
-stopped at its time limit, or before its program started, leaves no such file.
+Kubernetes keeps only the latest failed job of a schedule and deletes every finished job six hours after its
+end, failed ones included. Read its log before that. When a run breaks off, its error text stays on its private
+volume: `nightly-error.txt` and `weekly-error.txt` under `/results/matrix`, and `error.txt` under `/results/cluster`
+for the daily run. A run stopped at its time limit, or before its program started, leaves no such file.
 
 Private summaries under `/results/matrix` record the selected build, harness, seed, failures
 and unverified recipes. The controller verifies local receipts and frames, then queues only
@@ -118,7 +118,7 @@ those bundles with the index.
 Before publishing, the controller saves the summary and selected previews in
 `/results/cluster/pending.json`. It reads back the Markdown and checks the Git blob ID of each
 preview at the same commit, updates the issue, reads the issue back and only then removes the
-pending file. On error, inspect the job and check the pending release and repository path.
+pending file. On error, inspect the job or the saved `error.txt` and check the pending release and repository path.
 After fixing access or connectivity, let the next job retry or run one unmodified copy of the CronJob.
 It handles pending work first and can start live tests of a newer release. Avoid concurrent jobs.
 A different record at the same path stops publication. Investigate the source and existing commit before
