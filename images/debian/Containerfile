@@ -20,6 +20,14 @@ COPY debian/files/ /
 COPY debian/configure-desktop /tmp/configure-desktop
 RUN sh /tmp/configure-desktop && rm /tmp/configure-desktop
 
+# Chrome, because the scrolling checks read pages in it too. Its package list goes, so apt never waits for Google.
+RUN set -e; \
+    curl -fsSLo /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install /tmp/chrome.deb; \
+    rm /tmp/chrome.deb /etc/apt/sources.list.d/google-chrome*; \
+    apt-get clean
+
 ARG PUTGD_VERSION
 COPY debian/cache-putgd /tmp/cache-putgd
 RUN sh /tmp/cache-putgd "$PUTGD_VERSION" && rm /tmp/cache-putgd

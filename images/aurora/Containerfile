@@ -86,6 +86,17 @@ RUN set -e; \
       drkonqi-sentry-postman.path drkonqi-sentry-postman.timer \
       drkonqi-coredump-cleanup.timer drkonqi-coredump-cleanup.service
 
+# Chromium, because the scrolling checks read pages in it too. Fedora's own package, because Chrome's goes into /opt, which is a link
+# into the nearly empty /var here. As above, it may not change anything Aurora ships.
+RUN set -e; \
+    rpm -qa | sort > /tmp/rpm-before; \
+    dnf -y --setopt=install_weak_deps=False install chromium; \
+    rpm -qa | sort > /tmp/rpm-after; \
+    removed=$(comm -23 /tmp/rpm-before /tmp/rpm-after); \
+    [ -z "$removed" ] || { echo "dnf changed Aurora packages:" >&2; echo "$removed" >&2; exit 1; }; \
+    rm /tmp/rpm-before /tmp/rpm-after; \
+    dnf clean all
+
 # Aurora is an immutable image and only runs put.gd's AppImage, never an RPM, so no RPM
 # dependencies are downloaded here. The AppImage runs against the libraries Aurora ships.
 
