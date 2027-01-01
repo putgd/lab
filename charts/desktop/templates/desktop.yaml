@@ -88,7 +88,7 @@ metadata:
 spec:
   {{- if .Values.test }}
   backoffLimit: 0
-  ttlSecondsAfterFinished: 86400
+  ttlSecondsAfterFinished: 3600
   {{- if .Values.idle }}
   activeDeadlineSeconds: {{ int .Values.idle }} # also while it waits for a place
   podFailurePolicy: # so the job says that its desktop was taken away, and didn't fail by itself

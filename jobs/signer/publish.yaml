@@ -30,11 +30,12 @@ spec:
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 300
   successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
       backoffLimit: 0
       activeDeadlineSeconds: 7200
+      ttlSecondsAfterFinished: 21600
       template:
         spec:
           nodeSelector: {kubernetes.io/hostname: lab72}

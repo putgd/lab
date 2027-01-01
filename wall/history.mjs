@@ -1,4 +1,4 @@
-// Remembers finished test runs in a small JSONL file because Kubernetes removes completed pods after 24 hours.
+// Remembers finished test runs in a small JSONL file because Kubernetes removes completed pods after an hour.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 

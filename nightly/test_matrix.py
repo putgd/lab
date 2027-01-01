@@ -407,6 +407,28 @@ class Matrix(unittest.TestCase):
         self.lab.run.assert_not_called()
         self.lab.checks.assert_not_called()
 
+    def test_a_scheduled_run_with_failed_checks_ends_well_but_one_without_results_does_not(self):
+        args = self.scheduled()
+
+        def worker(*params, delivery):
+            first, *others = self.worker(*params, delivery=delivery)
+            return [dict(first, result='failed'), *others]
+
+        self.lab.checks.side_effect = worker
+        self.assertTrue(matrix.run(self.lab, self.putgd, args, matrix.STATE, time.monotonic() + 5400))
+        report = json.loads((matrix.STATE / 'weekly-last-failure.json').read_text())
+        self.assertEqual(report['stage'], 'incomplete')
+        self.assertTrue(all(row['failed'] for row in report['rows']))
+        args.scheduled = False      # a person's own run still says that a check failed
+        self.lab.checks.side_effect = lambda *params: worker(*params, delivery=None)
+        self.assertFalse(matrix.run(self.lab, self.putgd, args, self.root / 'own', time.monotonic() + 5400))
+
+        good = dict(passed=3, failed=['editor.undo'], unverified=['editor.redo'])
+        self.assertTrue(matrix.finished([good, dict(good, delivery='queued')]))
+        for broken in (dict(passed=0, failed=[], unverified=['editor.undo']), dict(good, batch_error='reply.invalid'),
+                       dict(good, delivery='not delivered')):
+            self.assertFalse(matrix.finished([good, broken]))
+
     def test_provenance_failure_is_visible_without_receipt_contents(self):
         self.publish.side_effect = ValueError('private-output')
         with self.assertRaises(ValueError):
@@ -432,6 +454,7 @@ class Matrix(unittest.TestCase):
             last = (matrix.STATE / 'weekly-last-failure.json').read_text()
             self.assertEqual(last, (matrix.STATE / 'weekly.json').read_text())
             self.assertNotIn('private-output', last)
+            self.assertIn('private-output', (matrix.STATE / 'weekly-error.txt').read_text())      # on the private volume only
             report = json.loads(last)
             self.assertEqual(report['stage'], 'export')
             self.assertEqual(report['rows'][0]['diagnosis']['editor.undo'], 'audit.cleanup')

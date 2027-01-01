@@ -429,7 +429,7 @@ class Publish(unittest.TestCase):
                 with self.assertRaises(map_publish.TransportError):
                     matrix.run(lab, nightly_desktops, args, self.root, deadline)
             else:
-                self.assertFalse(matrix.run(lab, nightly_desktops, args, self.root, deadline))
+                self.assertTrue(matrix.run(lab, nightly_desktops, args, self.root, deadline))     # failed checks are results
 
         report = json.loads((self.root / 'weekly.json').read_bytes())
         rows = {row['desktop']: row for row in report['rows']}

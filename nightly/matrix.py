@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 STATE = Path('/results/matrix')
 BATCH = 40
@@ -337,6 +338,11 @@ def summarize(report, rows, results, deliveries):
               + f", {len(row['unverified'])} unverified", flush=True)
 
 
+def finished(results):
+    """Whether every desktop gave results and they were delivered. A check that failed is a result, and the report and the map have it."""
+    return all('batch_error' not in row and row.get('delivery') != 'not delivered' and (row['passed'] or row['failed']) for row in results)
+
+
 def run(lab, putgd, args, root, deadline):
     import suite_plan
 
@@ -415,7 +421,7 @@ def run(lab, putgd, args, root, deadline):
     save(root, report)
     if not passed:
         save(root, report, '-last-failure')
-    return passed
+    return passed or args.scheduled and finished(results)
 
 
 def main(lab, newest, putgd, argv=None):
@@ -466,6 +472,10 @@ def main(lab, newest, putgd, argv=None):
         if not run(lab, putgd, args, root, time.monotonic() + seconds):
             raise SystemExit(1)
     except Exception as error:
+        if args.scheduled:      # the pod and its log are deleted after some hours. This text may name a machine, so only here.
+            with contextlib.suppress(OSError):
+                root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                (root / (args.tier + '-error.txt')).write_text(traceback.format_exc())
         raise SystemExit(f'Matrix stopped ({error_code(error)})') from None
     finally:
         try:
