@@ -8,15 +8,14 @@ import urllib.request
 ISSUE = 'https://api.github.com/repos/putgd/put.gd-desktop/issues/1003'
 MARK = {'green': '🟢', 'red': '🔴', 'not_run': '⚪', 'unsupported': '➖'}
 NAMES = {'s3': 'S3', 'r2': 'R2', 'proton-drive': 'Proton Drive', 'google-drive': 'Google Drive',
-         'dropbox': 'Dropbox', 'imgur': 'Imgur (anonymous)', 'b2': 'Backblaze B2', 'gcs': 'Google Cloud Storage'}
+         'google-drive-batch': 'Google Drive (batch)', 'dropbox': 'Dropbox',
+         'imgur': 'Imgur (anonymous)', 'b2': 'Backblaze B2', 'gcs': 'Google Cloud Storage'}
 
 
 def provider_names(providers):
-    # Pending reports from before these two lanes have neither row.
-    added = {'b2', 'gcs'}
-    if added.isdisjoint(providers):
-        return [name for name in NAMES if name not in added]
-    return list(NAMES)
+    # Pending reports from before newer checks omit those rows.
+    skip = ({'b2', 'gcs'} if {'b2', 'gcs'}.isdisjoint(providers) else set()) | ({'google-drive-batch'} - set(providers))
+    return [name for name in NAMES if name not in skip]
 
 
 def publication_time(value):

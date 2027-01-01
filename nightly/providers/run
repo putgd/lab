@@ -327,7 +327,7 @@ def imgur():
 
 
 def check(provider):
-    if (RECOVERY / provider).exists():
+    if provider != 'google-drive-batch' and (RECOVERY / provider).exists():
         return 'pending'
     try:
         if provider in ('s3', 'r2'):
@@ -350,7 +350,8 @@ def main():
         return
     build = call('diagnostics')['build']
     require(build['dirty'] is False and build['version'] == version and build['gitCommit'] == commit)
-    groups = {'stores': ('s3', 'r2'), 'imgur': ('imgur',), 'drives': ('proton-drive', 'google-drive', 'dropbox'),
+    groups = {'stores': ('s3', 'r2'), 'imgur': ('imgur',),
+              'drives': ('proton-drive', 'google-drive', 'google-drive-batch', 'dropbox'),
               'b2': ('b2',), 'gcs': ('gcs',)}
     verdict = {'build': build['gitCommit'], 'checks': {}}
     for provider in groups[lane]:
