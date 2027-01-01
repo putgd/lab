@@ -47,6 +47,7 @@ RUN --mount=type=cache,id=nixos-lab-store,target=/cache/nix-store \
     out=$(nix --extra-experimental-features 'nix-command flakes' \
         --option sandbox false --option filter-syscalls false \
         --option max-jobs 0 \
+        --option narinfo-cache-negative-ttl 0 \
         --option extra-substituters 'file:///cache/nix-store?priority=10&trusted=1 https://putgd.cachix.org' \
         --option extra-trusted-public-keys 'putgd.cachix.org-1:+oejJEmBvrMmbYFKuDmumlKjeWm3P3+AWiiFTr7Y0oI=' \
         build --no-link --print-out-paths "github:putgd/put.gd-desktop/${REF}#putgd"); \
@@ -92,12 +93,14 @@ EOF
   files=$(find "$dir/all" -type f \( -name '*.AppImage' -o -name '*.rpm' -o -name '*.deb' -o -name '*.pkg.tar.zst' \))
   [ "$(wc -l <<< "$files")" = 1 ] && [ -n "$files" ] || { echo "$format: expected one package, got: $files" >&2; exit 1; }
   if [ -z "$run" ]; then
-    # BusyBox has no --ignore-missing. Require one digest for the exact file we will install.
-    local expected actual
-    expected=$(awk -v name="${files##*/}" '$2 == name || $2 == "*" name {print $1}' "$dir/all/SHA256SUMS")
-    actual=$(sha256sum < "$files")
-    [[ $expected =~ ^[a-f0-9]{64}$ && $expected == "${actual%% *}" ]] ||
-      { echo "$format: missing, duplicate or mismatched release checksum" >&2; exit 1; }
+    # BusyBox has no --ignore-missing. Require one digest for each exact file we use.
+    local expected actual file
+    for file in "$files" "$dir/all/release-builds.json"; do
+      expected=$(awk -v name="${file##*/}" '$2 == name || $2 == "*" name {print $1}' "$dir/all/SHA256SUMS")
+      actual=$(sha256sum < "$file")
+      [[ $expected =~ ^[a-f0-9]{64}$ && $expected == "${actual%% *}" ]] ||
+        { echo "$format: missing, duplicate or mismatched release checksum" >&2; exit 1; }
+    done
   fi
   # A restrictive download umask otherwise leaves root as the only reader in the image.
   # Keep the enclosing temporary directory private.
@@ -109,8 +112,9 @@ EOF
   # A desktop has no login and can't download from a stable draft. Its checks take these two from here instead.
   # Nightlies are public, and their clean-install and comparison checks accept the package alone.
   if [ -z "$run" ] && [[ $what != *-nightly ]]; then
-    chmod 0755 "$dir/package"
     install -m 0644 "$dir/all/SHA256SUMS" "$dir/all/release-builds.json" "$dir/package/"
+    chmod 0755 "$dir/package"
+    chmod 0644 "$dir/package/"*
   fi
   push_folder "$dir" "putgd:$what-$format" >&2
   find "$dir" -depth -delete

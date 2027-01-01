@@ -58,7 +58,7 @@ class ArchPackage(unittest.TestCase):
         self.assertNotEqual(self.copy(), 0)
         self.assertEqual(list(self.stage.iterdir()), [])
 
-    def assemble(self, corrupt=False, version=VERSION):
+    def assemble(self, corrupt=False, version=VERSION, package=PACKAGE, form='archlinux'):
         images = self.root / 'images'
         images.mkdir()
         shutil.copy(ROOT / 'images/putgd.sh', images)
@@ -70,13 +70,13 @@ gh() {
   (cd "$dir"
    echo original > "$PACKAGE"
    echo builds > release-builds.json
-   sha256sum "$PACKAGE" > SHA256SUMS
+   sha256sum "$PACKAGE" release-builds.json > SHA256SUMS
    if [ "$CORRUPT" = yes ]; then echo changed > "$PACKAGE"; fi)
 }
 crane() { cp "$5" layer.tar.gz; }
 ''')
-        return subprocess.run(['bash', images / 'putgd.sh', version, 'archlinux'], capture_output=True,
-                              env={'PACKAGE': PACKAGE.replace(VERSION, version), 'CORRUPT': 'yes' if corrupt else 'no'}).returncode
+        return subprocess.run(['bash', images / 'putgd.sh', version, form], capture_output=True,
+                              env={'PACKAGE': package, 'CORRUPT': 'yes' if corrupt else 'no'}).returncode
 
     def test_restrictive_download_umask(self):
         self.assertEqual(self.assemble(), 0)
@@ -87,12 +87,12 @@ crane() { cp "$5" layer.tar.gz; }
             self.assertEqual(sorted(layer.getnames()), ['.', './' + PACKAGE])
 
     def test_a_stable_image_carries_the_release_lists(self):
-        # A draft can't be downloaded without a login, and no desktop has one.
-        self.assertEqual(self.assemble(version='26.1225.1'), 0)
+        # A draft can't be downloaded without a login, and no desktop has one. Any package, under a strict umask.
+        package = 'putgd-26.1225.1-fedora45-x86_64.rpm'
+        self.assertEqual(self.assemble(version='26.1225.1', package=package, form='fedora45'), 0)
         with tarfile.open(self.root / 'layer.tar.gz') as layer:
-            self.assertEqual(sorted(layer.getnames()), ['.', './SHA256SUMS', './putgd-26.1225.1-archlinux-x86_64.pkg.tar.zst',
-                                                        './release-builds.json'])
-            self.assertEqual({m.mode for m in layer if m.isfile()}, {0o644})
+            self.assertEqual({m.name: m.mode for m in layer}, {'.': 0o755, './SHA256SUMS': 0o644, './' + package: 0o644,
+                                                               './release-builds.json': 0o644})
             self.assertEqual(layer.extractfile('./release-builds.json').read(), b'builds\n')
 
     def test_bad_release_checksum_still_blocks_the_push(self):
