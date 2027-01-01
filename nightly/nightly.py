@@ -194,15 +194,17 @@ def run(version, folder, release=None):
 
 def keep_error(error):
     """The pod of a scheduled run and its log are deleted after some hours. This text may name a machine, so it stays on the private volume."""
-    if 'NIGHTLY' not in os.environ or isinstance(error, SystemExit) and error.code == 1:    # 1: the report says it all
+    folder, tier = os.environ.get('NIGHTLY'), os.environ.get('E2E_TIER')
+    if not folder or isinstance(error, SystemExit) and error.code in (None, 0, 1):      # 1: the run's own report says it all
         return
-    cause = error.__context__ if isinstance(error, SystemExit) and error.__context__ else error
     with contextlib.suppress(OSError):
-        folder = pathlib.Path(os.environ['NIGHTLY'])
+        folder = pathlib.Path(folder)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-        (folder / 'error.txt').write_text(f"{when} {os.environ.get('E2E_TIER', 'daily run')}: {error}\n\n"
-                                          + ''.join(traceback.format_exception(cause)))
+        text = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}: {error}\n"
+        while error:        # also what came before a "from None", the newest first
+            text += '\n' + ''.join(traceback.format_exception(error, chain=False))
+            error = error.__cause__ or error.__context__
+        (folder / (f'{tier}-error.txt' if tier else 'error.txt')).write_text(text)
 
 
 if __name__ == '__main__':
