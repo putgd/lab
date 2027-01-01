@@ -14,7 +14,7 @@ NS = 'nightly-providers'
 LANES = {
     'stores': ('s3', 'r2'),
     'imgur': ('imgur',),
-    'drives': ('proton-drive', 'google-drive', 'dropbox'),
+    'drives': ('proton-drive', 'google-drive', 'google-drive-batch', 'dropbox'),
     'b2': ('b2',),
     'gcs': ('gcs',),
 }
