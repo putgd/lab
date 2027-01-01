@@ -11,7 +11,7 @@
     "kde-x11": { "image": "kde-x11:1b75f469e6e0", "package": "ubuntu26.04", "checks": "kubuntu-kde-x11" },
     "mint": { "image": "mint:8959862150c5", "package": "ubuntu24.04", "checks": "mint-cinnamon-x11" },
     "aurora": { "image": "aurora:7e3c1f9909f8", "package": "appimage", "checks": "aurora-kde-wayland" },
-    "omarchy": { "image": "omarchy:28b8c0d103e9", "package": "archlinux", "checksPackage": "appimage", "checks": "omarchy-hyprland-wayland" },
+    "omarchy": { "image": "omarchy:e7afc656e6c6", "package": "archlinux", "checksPackage": "appimage", "checks": "omarchy-hyprland-wayland" },
     "debian": { "image": "debian:3b3b3a5662f0", "package": "debian13", "checks": "debian-kde-wayland" },
     "hml": { "image": "hml:e54353d94aad", "package": "debian13", "checks": "debian-kde-wayland", "publishChecks": false },
     "neon": { "image": "neon:7ed57e8ca9ae", "package": "appimage", "checks": "neon-kde-wayland" },

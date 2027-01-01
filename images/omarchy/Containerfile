@@ -88,6 +88,10 @@ RUN set -e; \
       'app-limine\x2drestore\x2dnotify@autostart.service' \
       'app-print\x2dapplet@autostart.service'
 
+# Omarchy's own list of packages (omarchy-base.packages) has it. Without it no command reaches Omarchy's shell, so the bar keeps its
+# old colours when the theme changes.
+RUN pacman -S --noconfirm --needed socat && rm -f /var/cache/pacman/pkg/socat-*
+
 # Download what put.gd's Arch package needs, but don't install it: an AppImage has to work without it.
 ARG PUTGD_VERSION
 RUN set -e; cd /tmp; \
