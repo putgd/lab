@@ -8,7 +8,7 @@ import urllib.request
 ISSUE = 'https://api.github.com/repos/putgd/put.gd-desktop/issues/1003'
 MARK = {'green': '🟢', 'red': '🔴', 'not_run': '⚪', 'unsupported': '➖'}
 NAMES = {'s3': 'S3', 'r2': 'R2', 'proton-drive': 'Proton Drive', 'google-drive': 'Google Drive',
-         'google-drive-batch': 'Google Drive (batch)', 'dropbox': 'Dropbox',
+         'google-drive-batch': 'Google Drive (5 files)', 'dropbox': 'Dropbox',
          'imgur': 'Imgur (anonymous)', 'b2': 'Backblaze B2', 'gcs': 'Google Cloud Storage'}
 
 

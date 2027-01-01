@@ -1,5 +1,6 @@
 """Live checks in the only desktop holding the signed-in drive profiles."""
 import hashlib
+import html
 import http.client
 import json
 import os
@@ -144,18 +145,29 @@ class _PublicRedirect(urllib.request.HTTPRedirectHandler):
         return urllib.request.Request(target, headers={'Cache-Control': 'no-cache'}, method='GET') if _gdrive_host(target, True) else None
 
 
-def _public_reachable(link):
-    if not _gdrive_host(link):
+def _public_reachable(link, name, budget=30, delay=2):
+    if not _gdrive_host(link) or not isinstance(name, str) or not name:
         return 'no'
-    try:
-        with urllib.request.build_opener(_PublicRedirect()).open(
-                urllib.request.Request(link, headers={'Cache-Control': 'no-cache'}, method='GET'), timeout=25) as r:
-            return 'yes' if r.status == 200 and _gdrive_host(r.geturl(), True) and bool(r.read(4096)) else 'no'
-    except urllib.error.HTTPError as err:
-        err.close()
-        return 'no'
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
-        return 'no'
+    deadline = time.monotonic() + budget
+    opener = urllib.request.build_opener(_PublicRedirect())
+    while True:
+        rem = deadline - time.monotonic()
+        try:
+            with opener.open(
+                    urllib.request.Request(link, headers={'Cache-Control': 'no-cache'}, method='GET'),
+                    timeout=max(0.1, min(25.0, rem))) as r:
+                body = r.read(1024 * 1024)
+                if (r.status == 200 and _gdrive_host(r.geturl(), True)
+                        and name in html.unescape(body.decode('utf-8', 'replace'))):
+                    return 'yes'
+        except urllib.error.HTTPError as err:
+            err.close()
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+            pass
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return 'no'
+        time.sleep(min(delay, rem))
 
 
 def _write_ids(path, ids):
@@ -241,21 +253,26 @@ def google_drive_batch(call, setup, wait):
     try:
         raw_ids = item_ids or extra
         if done.get('state') == 'completed' and len(items) == len(raw_ids) == len(ids) == 5:
-            links = []
+            pairs = []
             for item, hid, digest in zip(items, ids, digests):
                 d = call('history.detail', id=hid)
                 rc = d.get('receipt') or {}
                 dest = rc.get('destination') or {}
+                ref = rc.get('objectReference') or {}
                 link = d.get('link') or rc.get('directUrl') or ''
-                sha = d.get('sha256') or (rc.get('objectReference') or {}).get('sha256')
+                name = ref.get('name') or ''
+                sha = d.get('sha256') or ref.get('sha256')
                 if (item.get('uploadStatus') != 'uploaded' or d.get('operationId') != op
                         or dest.get('profileId') != profile['id'] or dest.get('providerId') != 'google-drive'
-                        or d.get('shareStatus') not in (None, 'shared') or sha != digest or not _gdrive_host(link)):
+                        or d.get('shareStatus') not in (None, 'shared') or sha != digest
+                        or not isinstance(name, str) or not name or not _gdrive_host(link)):
                     break
-                links.append(link)
+                pairs.append((link, name))
+            links = [link for link, _ in pairs]
+            names = [name for _, name in pairs]
             clip = done.get('clipboardText')
-            if len(links) == len(set(links)) == 5 and (clip is None or clip.splitlines() == links):
-                ok = all(_public_reachable(link) == 'yes' for link in links)
+            if len(pairs) == len(set(links)) == len(set(names)) == 5 and (clip is None or clip.splitlines() == links):
+                ok = all(_public_reachable(link, name) == 'yes' for link, name in pairs)
     except Exception:
         ok = False
     finally:

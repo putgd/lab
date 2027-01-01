@@ -70,6 +70,7 @@ class FakeSession:
         self.prepare_ids = []
         self.confirm_ids = []
         self.links = [f'https://drive.google.com/file/d/SYNTH-LINK-{i}/view?usp=sharing' for i in range(5)]
+        self.drive_names = [f'DriveRecord-{i}.png' for i in range(5)]
         self.ids = [f'hist-{i}' for i in range(5)]
         self.last_delete_ids = []
 
@@ -108,7 +109,7 @@ class FakeSession:
                 'receipt': {
                     'destination': {'providerId': 'google-drive', 'profileId': self.profile['id']},
                     'directUrl': link,
-                    'objectReference': {'sha256': digest},
+                    'objectReference': {'sha256': digest, 'name': self.drive_names[idx]},
                 },
             }
         if method == 'delete.prepare':
@@ -167,7 +168,9 @@ class GoogleDriveBatch(unittest.TestCase):
             self.assertNotIn('cookie', headers)
             self.assertNotIn('authorization', headers)
             opened.append(req.full_url)
-            return fake_http_response(req.full_url, 200, b'<html>public-file</html>')
+            idx = session.links.index(req.full_url)
+            body = f'<html><title>{session.drive_names[idx]} - Google Drive</title></html>'.encode('utf-8')
+            return fake_http_response(req.full_url, 200, body)
 
         out, err = io.StringIO(), io.StringIO()
         setup = lambda pid, method, **kw: {'state': 'completed'}
@@ -210,24 +213,57 @@ class GoogleDriveBatch(unittest.TestCase):
                 self.assertEqual(session.confirm_ids, [expected_ids])
                 self.assertFalse(self.marker.exists())
 
+        # Swapped links: all 5 links are distinct, public, and in clipboard order,
+        # but files 1 and 2 received each other's Drive link -> must fail and delete exact five.
+        session = FakeSession(marker=self.marker)
+        session.links[1], session.links[2] = session.links[2], session.links[1]
+        page_by_url = {
+            f'https://drive.google.com/file/d/SYNTH-LINK-{i}/view?usp=sharing':
+                f'<html><title>{session.drive_names[i]} - Google Drive</title></html>'.encode('utf-8')
+            for i in range(5)
+        }
+        clock = [0.0]
+
+        def fake_sleep(dt):
+            clock[0] += dt
+
+        with patch.object(drives, 'RECOVERY', self.recovery), \
+             patch.dict(os.environ, {'http_proxy': '', 'https_proxy': '', 'HTTP_PROXY': '', 'HTTPS_PROXY': ''}), \
+             patch.object(drives.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(drives.time, 'sleep', side_effect=fake_sleep), \
+             patch.object(urllib.request.HTTPSHandler, 'https_open',
+                          lambda h, r: fake_http_response(r.full_url, 200, page_by_url[r.full_url])):
+            verdict = drives.destination('google-drive-batch', session.call, setup, None, wait_now)
+        self.assertEqual(verdict, 'failed')
+        self.assertEqual(session.confirm_ids, [session.ids])
+        self.assertFalse(self.marker.exists())
+
     def test_unauthenticated_link_check_public_redirect_errors_and_no_url_leak(self):
         secret_url = 'https://drive.google.com/file/d/SECRET-FILE-ID-99/view?usp=sharing'
         content_url = 'https://drive.usercontent.google.com/download?id=SECRET-FILE-ID-99'
         login_url = 'https://accounts.google.com/ServiceLogin?continue=' + secret_url
+        drive_name = 'DriveRecord-99.png'
 
-        def run_check(handler_fn, url=secret_url):
+        def run_check(handler_fn, url=secret_url, name=drive_name):
             out, err = io.StringIO(), io.StringIO()
+            clock = [0.0]
+
+            def fake_sleep(dt):
+                clock[0] += dt
+
             with patch.dict(os.environ, {'http_proxy': '', 'https_proxy': '', 'HTTP_PROXY': '', 'HTTPS_PROXY': ''}), \
+                 patch.object(drives.time, 'monotonic', side_effect=lambda: clock[0]), \
+                 patch.object(drives.time, 'sleep', side_effect=fake_sleep), \
                  patch.object(urllib.request.HTTPSHandler, 'https_open', handler_fn), \
                  contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                answer = drives._public_reachable(url)
+                answer = drives._public_reachable(url, name)
             self.assertIn(answer, ('yes', 'no'))
             self.assertEqual(out.getvalue(), '')
             self.assertEqual(err.getvalue(), '')
             self.assertNotIn('SECRET-FILE-ID-99', answer + out.getvalue() + err.getvalue())
-            return answer
+            return answer, clock[0]
 
-        # Direct public 200 without cookies or auth headers -> yes.
+        # Direct public 200 containing the Drive filename without cookies or auth headers -> yes.
         seen = []
 
         def public_200(handler, req):
@@ -235,21 +271,57 @@ class GoogleDriveBatch(unittest.TestCase):
             self.assertNotIn('cookie', headers)
             self.assertNotIn('authorization', headers)
             seen.append(req.full_url)
-            return fake_http_response(req.full_url, 200, b'public-bytes')
+            return fake_http_response(req.full_url, 200, f'<html><title>{drive_name} - Google Drive</title></html>'.encode())
 
-        self.assertEqual(run_check(public_200), 'yes')
+        answer, elapsed = run_check(public_200)
+        self.assertEqual(answer, 'yes')
+        self.assertEqual(elapsed, 0.0)
         self.assertEqual(seen, [secret_url])
 
-        # Redirect to drive.usercontent.google.com returning 200 -> yes.
+        # Reads up to 1 MB (name past 4 KB matches; name past 1 MB does not).
+        body_500k = (b' ' * (500 * 1024)) + f'<title>{drive_name}</title>'.encode()
+        self.assertEqual(run_check(lambda h, r: fake_http_response(r.full_url, 200, body_500k))[0], 'yes')
+        body_over_1m = (b' ' * (1024 * 1024 + 64)) + f'<title>{drive_name}</title>'.encode()
+        self.assertEqual(run_check(lambda h, r: fake_http_response(r.full_url, 200, body_over_1m))[0], 'no')
+
+        # Status 200 "Request access" page without the file's name -> retries up to 30 s, returns no.
+        req_access_calls = []
+
+        def request_access_200(handler, req):
+            req_access_calls.append(req.full_url)
+            return fake_http_response(req.full_url, 200, b'<html><title>Google Drive - Access Denied</title><body>Request access</body></html>')
+
+        answer, elapsed = run_check(request_access_200)
+        self.assertEqual(answer, 'no')
+        self.assertEqual(elapsed, 30.0)
+        self.assertGreater(len(req_access_calls), 1)
+
+        # Transient private/403 then public within 30 s -> retries and returns yes.
+        attempts = [0]
+
+        def eventual_public(handler, req):
+            attempts[0] += 1
+            if attempts[0] == 1:
+                return fake_http_response(req.full_url, 200, b'<html><body>Request access</body></html>')
+            if attempts[0] == 2:
+                return fake_http_response(req.full_url, 403, b'denied')
+            return fake_http_response(req.full_url, 200, f'<html><title>{drive_name} - Google Drive</title></html>'.encode())
+
+        answer, elapsed = run_check(eventual_public)
+        self.assertEqual(answer, 'yes')
+        self.assertEqual(attempts[0], 3)
+        self.assertEqual(elapsed, 4.0)
+
+        # Redirect to drive.usercontent.google.com returning 200 with filename -> yes.
         seen.clear()
 
         def redirect_to_content(handler, req):
             seen.append(req.full_url)
             if req.full_url == secret_url:
                 return fake_http_response(req.full_url, 302, b'', location=content_url)
-            return fake_http_response(req.full_url, 200, b'file-bytes')
+            return fake_http_response(req.full_url, 200, f'<html>{drive_name}</html>'.encode())
 
-        self.assertEqual(run_check(redirect_to_content), 'yes')
+        self.assertEqual(run_check(redirect_to_content)[0], 'yes')
         self.assertEqual(seen, [secret_url, content_url])
 
         # Redirect to accounts.google.com -> no, and never requests accounts.google.com.
@@ -259,27 +331,28 @@ class GoogleDriveBatch(unittest.TestCase):
             seen.append(req.full_url)
             return fake_http_response(req.full_url, 302, b'', location=login_url)
 
-        self.assertEqual(run_check(redirect_to_login), 'no')
-        self.assertEqual(seen, [secret_url])
+        self.assertEqual(run_check(redirect_to_login)[0], 'no')
+        self.assertTrue(all(u == secret_url for u in seen))
 
         # HTTP 403 and 404 -> no.
         for status in (403, 404):
             with self.subTest(status=status):
-                self.assertEqual(run_check(lambda h, r, s=status: fake_http_response(r.full_url, s, b'denied')), 'no')
+                self.assertEqual(run_check(lambda h, r, s=status: fake_http_response(r.full_url, s, b'denied'))[0], 'no')
 
         # Network/URL error containing URL -> no, never leaks URL.
         def raise_url_error(handler, req):
             raise urllib.error.URLError(f'blocked {secret_url}')
 
-        self.assertEqual(run_check(raise_url_error), 'no')
+        self.assertEqual(run_check(raise_url_error)[0], 'no')
 
-        # Non-HTTPS / non-Google-Drive / credentialed URL -> no without hitting network.
+        # Non-HTTPS / non-Google-Drive / credentialed URL / empty name -> no without hitting network.
         for bad_url in ('http://drive.google.com/file/d/x/view',
                         'https://accounts.google.com/ServiceLogin',
                         'https://user:pass@drive.google.com/file/d/x/view',
                         'https://example.invalid/file'):
             with self.subTest(bad_url=bad_url):
-                self.assertEqual(run_check(lambda h, r: self.fail('should not open'), url=bad_url), 'no')
+                self.assertEqual(run_check(lambda h, r: self.fail('should not open'), url=bad_url)[0], 'no')
+        self.assertEqual(run_check(lambda h, r: self.fail('should not open'), name='')[0], 'no')
 
     def test_unconfirmed_delete_recovery_retains_only_unconfirmed_ids_and_recovers_next_run(self):
         session = FakeSession(
@@ -394,13 +467,13 @@ class GoogleDriveBatch(unittest.TestCase):
             [], {},
         )
         self.assertIn('- 🟢 Google Drive\n', rendered)
-        self.assertIn('- 🔴 Google Drive (batch)\n', rendered)
+        self.assertIn('- 🔴 Google Drive (5 files)\n', rendered)
 
     def test_lanes_report_names_and_scheduled_pod_in_sync(self):
         self.assertEqual(private.LANES['drives'], ('proton-drive', 'google-drive', 'google-drive-batch', 'dropbox'))
         self.assertNotIn('gdrive', private.LANES)
         self.assertEqual({name for names in private.LANES.values() for name in names}, set(report.NAMES))
-        self.assertEqual(report.NAMES['google-drive-batch'], 'Google Drive (batch)')
+        self.assertEqual(report.NAMES['google-drive-batch'], 'Google Drive (5 files)')
 
         # Pending reports from before google-drive-batch still render without it.
         legacy = {name: {'status': 'green'} for name in report.NAMES if name != 'google-drive-batch'}
@@ -410,7 +483,7 @@ class GoogleDriveBatch(unittest.TestCase):
             [], {},
         )
         self.assertIn('- 🟢 Google Drive\n', legacy_md)
-        self.assertNotIn('Google Drive (batch)', legacy_md)
+        self.assertNotIn('Google Drive (5 files)', legacy_md)
 
         # Scheduled drives pod spec stays untouched and rejects one-off gdrive lane.
         version, commit = '26.1225.11794-nightly', 'a' * 40
