@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { createServer } from '../server.mjs';
-import { amount, podMachines, podStatus } from '../cluster.mjs';
+import { amount, Cluster, fetchPodScreens, parseScreens, podMachines, podStatus } from '../cluster.mjs';
 import { clusterStatus, trackRestarts } from '../status.mjs';
 import { RunHistory } from '../history.mjs';
 import { Registry } from '../registry.mjs';
@@ -33,6 +33,71 @@ test('a pod is on the wall only while it runs and has a vnc port', () => {
 test('several vnc ports are the screens of one machine', () => {
   const heads = podMachines([pod([{ name: 'vnc-2', containerPort: 5902 }, { name: 'vnc-1', containerPort: 5901 }])]);
   assert.deepEqual(heads.map(h => [h.group, h.head, h.endpoint.port]), [['u1', 0, 5901], ['u1', 1, 5902]]);
+});
+
+test('multi-screen layout from port 5909 expands a single-vnc pod and validates bounds', async t => {
+  const vnc = [{ name: 'vnc', containerPort: 5900 }];
+  const screens = {
+    screens: [
+      { name: 'HEADLESS-2', port: 5901, x: -1080, y: 0, width: 1080, height: 1920, scale: 1, rotation: 90 },
+      { name: 'LAB', port: 5900, x: 0, y: 0, width: 1920, height: 1080, scale: 1, rotation: 0 },
+      { name: 'BAD-PORT', port: 22, x: 0, y: 0, width: 800, height: 600 },
+      { name: 'DUP-PORT', port: 5901, x: 0, y: 0, width: 800, height: 600 },
+      { name: 'BAD-ROT', port: 5902, x: 0, y: 0, width: 800, height: 600, rotation: 45 },
+      { name: 'HEADLESS-3', port: 5903, x: 2100, y: -200, width: 1280, height: 720, scale: 1.5, rotation: 0 },
+    ],
+  };
+  const expanded = podMachines([pod(vnc)], new Map([['u1', screens]]));
+  assert.deepEqual(expanded.map(m => [m.group, m.head, m.endpoint.port, m.screen.name, m.screen.x, m.screen.width, m.screen.rotation]), [
+    ['u1', 0, 5900, 'LAB', 0, 1920, 0],
+    ['u1', 1, 5901, 'HEADLESS-2', -1080, 1080, 90],
+    ['u1', 2, 5903, 'HEADLESS-3', 2100, 1280, 0],
+  ]);
+
+  // One screen or invalid payloads leave the pod as a normal single-screen desktop.
+  assert.equal(parseScreens({ screens: [{ name: 'LAB', port: 5900, x: 0, y: 0, width: 1920, height: 1080 }] }), null);
+  const single = podMachines([pod(vnc)], new Map([['u1', { screens: [{ name: 'LAB', port: 5900, x: 0, y: 0, width: 1920, height: 1080 }] }]]));
+  assert.equal(single.length, 1);
+  assert.equal(single[0].group, null);
+  assert.equal(single[0].screen, undefined);
+
+  // fetchPodScreens reads /screens.json and rejects oversized or non-200 replies.
+  let mode = 'ok';
+  const meta = http.createServer((req, res) => {
+    if (req.url !== '/screens.json' || mode === '404') return res.writeHead(404).end();
+    if (mode === 'big') return res.writeHead(200).end('x'.repeat(20000));
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(screens));
+  }).listen(0, '127.0.0.1');
+  await once(meta, 'listening');
+  t.after(() => meta.close());
+
+  const fetched = await fetchPodScreens('127.0.0.1', { port: meta.address().port });
+  assert.equal(parseScreens(fetched).length, 3);
+  mode = '404';
+  assert.equal(await fetchPodScreens('127.0.0.1', { port: meta.address().port }), null);
+  mode = 'big';
+  assert.equal(await fetchPodScreens('127.0.0.1', { port: meta.address().port }), null);
+
+  // Cluster.readScreens populates and clears extra screens dynamically and server bridges them.
+  const vnc0 = net.createServer(s => s.on('error', () => {}).write('RFB-0\n')).listen(0, '127.0.0.1');
+  const vnc1 = net.createServer(s => s.on('error', () => {}).write('RFB-1\n')).listen(0, '127.0.0.1');
+  await Promise.all([once(vnc0, 'listening'), once(vnc1, 'listening')]);
+  t.after(() => { vnc0.close(); vnc1.close(); });
+  let currentLayout = {
+    screens: [
+      { name: 'LAB', port: vnc0.address().port, x: 0, y: 0, width: 1920, height: 1080, scale: 1, rotation: 0 },
+      { name: 'MON-2', port: 5901, x: 1920, y: 0, width: 1080, height: 1920, scale: 1, rotation: 90 },
+    ],
+  };
+  const cluster = new Cluster({ fetchScreens: async () => currentLayout });
+  cluster.pods = [pod([{ name: 'vnc', containerPort: vnc0.address().port }])];
+  await cluster.readScreens();
+  assert.equal(cluster.machines().length, 2);
+  assert.equal(cluster.machines()[1].screen.rotation, 90);
+  currentLayout = null;
+  await cluster.readScreens();
+  assert.equal(cluster.machines().length, 1);
+  assert.equal(cluster.machines()[0].group, null);
 });
 
 test('amounts and pod states read like kubectl', () => {

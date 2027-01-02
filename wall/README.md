@@ -37,6 +37,8 @@ spec:
 For several screens, name the ports `vnc-1`, `vnc-2` and so on. They share one card. The VNC server has to listen on the
 pod's address, not only on `127.0.0.1`, and must not ask for a password.
 
+Desktop pods that add monitors at runtime may also serve a `screens` list on port `5909` (`/screens.json`, ports `5900`–`5905` with logical `x`, `y`, `width`, `height`, `scale`, `rotation`); the wall draws those screens at their real positions on one card and leaves single-screen pods unchanged. Set `LAB_WALL_SCREENS=0` in a session to disable `lab-wall-screens` during timed runs.
+
 ## The old build machines
 
 They are listed in [cluster.auto.tfvars](../terraform/cluster/cluster.auto.tfvars). The wall reaches them with its own

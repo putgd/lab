@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""Serve extra Wayland monitors for the lab wall on VNC ports 5901-5905 plus layout JSON on 5909.
+
+With one active monitor, nothing extra runs and port 5909 stays closed so single-screen
+timing and capture tests see zero extra processes or traffic. When two or more monitors
+are active, this starts one low-priority (nice) wayvnc per additional output and serves
+/screens.json on 5909. Set LAB_WALL_SCREENS=0 to turn it off completely for timed runs.
+"""
+import argparse
+import ctypes
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+META_PORT = 5909
+PRIMARY_PORT = 5900
+EXTRA_PORTS = (5901, 5902, 5903, 5904, 5905)
+WAYVNC_NICE = 10
+PR_SET_PDEATHSIG = 1
+WL_TRANSFORMS = {
+    'normal': (0, False), '0': (0, False),
+    '90': (90, False), '180': (180, False), '270': (270, False),
+    'flipped': (0, True), 'flipped-0': (0, True),
+    'flipped-90': (90, True), 'flipped-180': (180, True), 'flipped-270': (270, True),
+}
+
+
+def is_disabled():
+    val = os.environ.get('LAB_WALL_SCREENS', '').strip().lower()
+    return val in ('0', 'false', 'off', 'no')
+
+
+def child_setup():
+    """Lower CPU priority of extra wayvnc servers and tie their lifetime to this process."""
+    try:
+        os.nice(WAYVNC_NICE)
+    except OSError:
+        pass
+    try:
+        ctypes.CDLL('libc.so.6').prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def wait_port_ready(port, proc, timeout=1.5):
+    """Wait briefly until wayvnc accepts TCP connections on 127.0.0.1:port."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.15):
+                return True
+        except OSError:
+            time.sleep(0.05)
+    return proc.poll() is None
+
+
+def hydrate_env():
+    """Import Wayland and Hyprland session variables from systemd --user when absent."""
+    os.environ.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
+    if os.environ.get('WAYLAND_DISPLAY') and os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+        return
+    try:
+        out = subprocess.check_output(['systemctl', '--user', 'show-environment'], text=True, stderr=subprocess.DEVNULL, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return
+    for line in out.splitlines():
+        key, sep, val = line.partition('=')
+        if sep and key in ('WAYLAND_DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE', 'XDG_RUNTIME_DIR', 'LAB_WALL_SCREENS') and not os.environ.get(key):
+            os.environ[key] = val
+
+
+def detect_primary_from_proc():
+    """Find the --output=<name> passed to the existing wayvnc serving port 5900."""
+    proc_root = Path('/proc')
+    for entry in proc_root.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            args = (entry / 'cmdline').read_bytes().decode(errors='replace').rstrip('\0').split('\0')
+        except OSError:
+            continue
+        if not args or Path(args[0]).name != 'wayvnc' or str(PRIMARY_PORT) not in args:
+            continue
+        for i, arg in enumerate(args):
+            if arg.startswith('--output='):
+                return arg.split('=', 1)[1]
+            if arg in ('--output', '-o') and i + 1 < len(args):
+                return args[i + 1]
+    return None
+
+
+def screen_record(name, x, y, pw, ph, scale, rotation, flipped):
+    scale = scale if scale and scale > 0 else 1.0
+    if rotation in (90, 270):
+        lw, lh = round(ph / scale), round(pw / scale)
+    else:
+        lw, lh = round(pw / scale), round(ph / scale)
+    rec = {
+        'name': name,
+        'x': int(round(x)), 'y': int(round(y)),
+        'width': max(64, int(lw)), 'height': max(64, int(lh)),
+        'physicalWidth': int(pw), 'physicalHeight': int(ph),
+        'scale': round(scale, 3),
+        'rotation': rotation,
+    }
+    if flipped:
+        rec['flipped'] = True
+    return rec
+
+
+def query_hyprland():
+    out = subprocess.check_output(['hyprctl', '-j', 'monitors'], text=True, stderr=subprocess.DEVNULL, timeout=5)
+    monitors = json.loads(out)
+    result = []
+    for m in monitors:
+        if m.get('disabled'):
+            continue
+        pw, ph = int(m.get('width', 0)), int(m.get('height', 0))
+        if pw <= 0 or ph <= 0:
+            continue
+        t = int(m.get('transform', 0))
+        result.append(screen_record(
+            str(m['name']), m.get('x', 0), m.get('y', 0), pw, ph,
+            float(m.get('scale') or 1.0), (t % 4) * 90, t >= 4,
+        ))
+    return result
+
+
+def parse_wlr_randr_text(text):
+    result = []
+    name = None
+    enabled = True
+    pw = ph = x = y = 0
+    scale = 1.0
+    rotation, flipped = 0, False
+
+    def flush():
+        if name and enabled and pw > 0 and ph > 0:
+            result.append(screen_record(name, x, y, pw, ph, scale, rotation, flipped))
+
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            flush()
+            name = line.split()[0]
+            enabled, pw, ph, x, y, scale, rotation, flipped = True, 0, 0, 0, 0, 1.0, 0, False
+            continue
+        s = line.strip()
+        if s.startswith('Enabled:'):
+            enabled = s.split(':', 1)[1].strip().lower() == 'yes'
+        elif 'current' in s:
+            m = re.match(r'(\d+)x(\d+)\s+px', s)
+            if m:
+                pw, ph = int(m[1]), int(m[2])
+        elif s.startswith('Position:'):
+            m = re.search(r'(-?\d+)\s*,\s*(-?\d+)', s)
+            if m:
+                x, y = int(m[1]), int(m[2])
+        elif s.startswith('Scale:'):
+            try:
+                scale = float(s.split(':', 1)[1].strip())
+            except ValueError:
+                pass
+        elif s.startswith('Transform:'):
+            rotation, flipped = WL_TRANSFORMS.get(s.split(':', 1)[1].strip().lower(), (0, False))
+    flush()
+    return result
+
+
+def query_wlr_randr():
+    proc = subprocess.run(['wlr-randr', '--json'], capture_output=True, text=True, timeout=5)
+    if proc.returncode != 0:
+        out = subprocess.check_output(['wlr-randr'], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        return parse_wlr_randr_text(out)
+    outputs = json.loads(proc.stdout)
+    result = []
+    for o in outputs:
+        if not o.get('enabled'):
+            continue
+        modes = o.get('modes') or []
+        cur = next((m for m in modes if m.get('current')), modes[0] if modes else None)
+        if not cur:
+            continue
+        pw, ph = int(cur.get('width', 0)), int(cur.get('height', 0))
+        if pw <= 0 or ph <= 0:
+            continue
+        pos = o.get('position') or {}
+        rot, flip = WL_TRANSFORMS.get(str(o.get('transform', 'normal')).lower(), (0, False))
+        result.append(screen_record(
+            str(o['name']), pos.get('x', 0), pos.get('y', 0), pw, ph,
+            float(o.get('scale') or 1.0), rot, flip,
+        ))
+    return result
+
+
+def query_outputs():
+    if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') and shutil.which('hyprctl'):
+        try:
+            return query_hyprland()
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            pass
+    if shutil.which('wlr-randr'):
+        try:
+            return query_wlr_randr()
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            pass
+    return []
+
+
+class WaylandWatcher:
+    """Block on Wayland output/registry events at 0% CPU until monitor layout changes."""
+
+    def __init__(self):
+        self.sock = None
+        self.buf = bytearray()
+        self.next_id = 4
+        self.synced = False
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        self.buf.clear()
+        self.synced = False
+
+    def _send(self, obj_id, opcode, payload=b''):
+        size = 8 + len(payload)
+        self.sock.sendall(struct.pack('<II', obj_id, (size << 16) | opcode) + payload)
+
+    def _bind(self, name, iface, version):
+        raw = iface.encode('utf-8') + b'\x00'
+        pad = (4 - (len(raw) % 4)) % 4
+        new_id = self.next_id
+        self.next_id += 1
+        payload = struct.pack('<II', name, len(raw)) + raw + (b'\x00' * pad) + struct.pack('<II', version, new_id)
+        self._send(2, 0, payload)  # wl_registry.bind
+        return new_id
+
+    def connect(self):
+        self.close()
+        runtime = os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
+        display = os.environ.get('WAYLAND_DISPLAY', 'wayland-0')
+        path = display if display.startswith('/') else os.path.join(runtime, display)
+        if not os.path.exists(path):
+            return False
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(path)
+        except OSError:
+            s.close()
+            return False
+        self.sock = s
+        self.next_id = 4
+        self.synced = False
+        try:
+            self._send(1, 1, struct.pack('<I', 2))  # wl_display.get_registry(2)
+            self._send(1, 0, struct.pack('<I', 3))  # wl_display.sync(3)
+        except OSError:
+            self.close()
+            return False
+        return True
+
+    def _pump(self):
+        changed = False
+        try:
+            chunk = self.sock.recv(65536)
+        except OSError:
+            self.close()
+            return True
+        if not chunk:
+            self.close()
+            return True
+        self.buf.extend(chunk)
+        while len(self.buf) >= 8:
+            obj_id, word = struct.unpack_from('<II', self.buf, 0)
+            size, opcode = word >> 16, word & 0xffff
+            if size < 8:
+                self.close()
+                return True
+            if len(self.buf) < size:
+                break
+            body = bytes(self.buf[8:size])
+            del self.buf[:size]
+            if obj_id == 1 and opcode == 0:  # wl_display.error
+                self.close()
+                return True
+            if obj_id == 3 and opcode == 0:  # wl_callback.done
+                self.synced = True
+                continue
+            if obj_id == 2 and opcode == 0 and len(body) >= 12:  # wl_registry.global
+                name, slen = struct.unpack_from('<II', body, 0)
+                if 0 < slen <= len(body) - 12:
+                    iface = body[8:8 + slen - 1].decode('utf-8', errors='replace')
+                    pad = (4 - (slen % 4)) % 4
+                    ver_off = 8 + slen + pad
+                    if ver_off + 4 <= len(body):
+                        version = struct.unpack_from('<I', body, ver_off)[0]
+                        if iface == 'zwlr_output_manager_v1':
+                            self._bind(name, iface, min(version, 4))
+                        elif iface == 'wl_output':
+                            self._bind(name, iface, min(version, 4))
+                            if self.synced:
+                                changed = True
+                continue
+            if self.synced and obj_id != 1:
+                changed = True
+        return changed
+
+    def wait_change(self, timeout):
+        if self.sock is None and not self.connect():
+            time.sleep(1.0 if timeout is None else min(timeout, 1.0))
+            return True
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            rem = None if deadline is None else max(0.0, deadline - time.monotonic())
+            try:
+                ready, _, _ = select.select([self.sock], [], [], rem)
+            except (OSError, ValueError):
+                self.close()
+                return True
+            if not ready:
+                return False
+            changed = self._pump()
+            if self.sock is None:
+                return True
+            if changed:
+                # Let rapid multi-property monitor updates settle into one reconcile.
+                settle = time.monotonic() + 0.15
+                while self.sock is not None:
+                    left = settle - time.monotonic()
+                    if left <= 0:
+                        break
+                    r, _, _ = select.select([self.sock], [], [], left)
+                    if not r:
+                        break
+                    self._pump()
+                return True
+
+
+class ReusableHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class ScreenManager:
+    def __init__(self, primary_override=None, meta_port=META_PORT, wayvnc_bin='wayvnc', verbose=False):
+        self.primary_override = primary_override
+        self.meta_port = meta_port
+        self.wayvnc_bin = shutil.which(wayvnc_bin) or wayvnc_bin
+        self.verbose = verbose
+        self.workers = {}  # output_name -> (port, Popen)
+        self.lock = threading.Lock()
+        self.payload = b'{"screens":[]}'
+        self.httpd = None
+        self.http_thread = None
+
+    def _log(self, msg):
+        if self.verbose:
+            print(f'lab-wall-screens: {msg}', file=sys.stderr, flush=True)
+
+    def _start_http(self):
+        if self.httpd is not None:
+            return
+        manager = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.split('?', 1)[0] not in ('/', '/screens.json'):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                with manager.lock:
+                    body = manager.payload
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                pass
+
+        self.httpd = ReusableHTTPServer(('0.0.0.0', self.meta_port), Handler)
+        self.http_thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.http_thread.start()
+        self._log(f'serving /screens.json on 0.0.0.0:{self.meta_port}')
+
+    def _stop_http(self):
+        if self.httpd is None:
+            return
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.httpd = None
+        self.http_thread = None
+        self._log(f'stopped /screens.json on :{self.meta_port}')
+
+    def _ctl_socket(self, port):
+        runtime = os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
+        return os.path.join(runtime, f'wayvncctl-{port}')
+
+    def _stop_worker(self, name):
+        item = self.workers.pop(name, None)
+        if not item:
+            return
+        port, proc = item
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        try:
+            os.unlink(self._ctl_socket(port))
+        except OSError:
+            pass
+        self._log(f'stopped wayvnc for {name} on :{port}')
+
+    def stop_all(self):
+        for name in list(self.workers):
+            self._stop_worker(name)
+        self._stop_http()
+
+    def _choose_primary(self, outputs):
+        names = [o['name'] for o in outputs]
+        if self.primary_override and self.primary_override in names:
+            return self.primary_override
+        running = detect_primary_from_proc()
+        if running and running in names:
+            return running
+        for preferred in ('LAB', 'HEADLESS-1'):
+            if preferred in names:
+                return preferred
+        return names[0]
+
+    def reconcile(self, outputs=None):
+        if outputs is None:
+            outputs = query_outputs()
+        if len(outputs) < 2:
+            self.stop_all()
+            return False
+
+        primary = self._choose_primary(outputs)
+        extras = [o for o in outputs if o['name'] != primary][:len(EXTRA_PORTS)]
+        extra_names = {o['name'] for o in extras}
+
+        # Reap removed or exited workers.
+        for name in list(self.workers):
+            _, proc = self.workers[name]
+            if name not in extra_names or proc.poll() is not None:
+                self._stop_worker(name)
+
+        used_ports = {port for port, _ in self.workers.values()}
+        free_ports = [p for p in EXTRA_PORTS if p not in used_ports]
+
+        newly_started = []
+        for o in extras:
+            name = o['name']
+            if name in self.workers:
+                continue
+            if not free_ports:
+                break
+            port = free_ports.pop(0)
+            ctl = self._ctl_socket(port)
+            try:
+                os.unlink(ctl)
+            except OSError:
+                pass
+            stderr = None if self.verbose else subprocess.DEVNULL
+            proc = subprocess.Popen(
+                [self.wayvnc_bin, '-S', ctl, f'--output={name}', '0.0.0.0', str(port)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                preexec_fn=child_setup,
+            )
+            self.workers[name] = (port, proc)
+            newly_started.append((name, port, proc))
+            self._log(f'started wayvnc for {name} on :{port}')
+
+        for name, port, proc in newly_started:
+            if not wait_port_ready(port, proc):
+                self._stop_worker(name)
+
+        screens = []
+        for o in outputs:
+            if o['name'] == primary:
+                screens.append({**o, 'port': PRIMARY_PORT})
+            elif o['name'] in self.workers:
+                screens.append({**o, 'port': self.workers[o['name']][0]})
+
+        if len(screens) < 2:
+            self.stop_all()
+            return False
+
+        with self.lock:
+            self.payload = json.dumps({'screens': screens}, separators=(',', ':')).encode('utf-8')
+        self._start_http()
+        return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Serve extra Wayland outputs for the lab wall.')
+    parser.add_argument('--primary', help='Output name already served on VNC port 5900')
+    parser.add_argument('--port', type=int, default=META_PORT, help='Metadata HTTP port (default: 5909)')
+    parser.add_argument('--verbose', action='store_true', help='Log state changes to stderr')
+    args = parser.parse_args()
+
+    hydrate_env()
+    if is_disabled():
+        return
+    manager = ScreenManager(primary_override=args.primary, meta_port=args.port, verbose=args.verbose)
+    watcher = WaylandWatcher()
+    stop = False
+
+    def handle_stop(signum, frame):
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, handle_stop)
+    signal.signal(signal.SIGINT, handle_stop)
+
+    try:
+        while not stop:
+            hydrate_env()
+            if is_disabled():
+                manager.stop_all()
+                break
+            active = manager.reconcile()
+            # When only 1 screen is active, sleep silently in kernel select() until Wayland signals a change.
+            watcher.wait_change(timeout=2.0 if active else None)
+            if watcher.sock is None:
+                # Compositor closed or disappeared; drop extra servers right away.
+                manager.stop_all()
+    finally:
+        watcher.close()
+        manager.stop_all()
+
+
+if __name__ == '__main__':
+    main()
