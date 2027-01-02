@@ -3,8 +3,8 @@
 
 With one active monitor, nothing extra runs and port 5909 stays closed so single-screen
 timing and capture tests see zero extra processes or traffic. When two or more monitors
-are active, this starts one low-priority (nice) wayvnc per additional output and serves
-/screens.json on 5909. Set LAB_WALL_SCREENS=0 to turn it off completely for timed runs.
+are active, this runs at low priority (nice +10), starts one wayvnc per additional output,
+and serves /screens.json on 5909. Set LAB_WALL_SCREENS=0 to turn it off for timed runs.
 """
 import argparse
 import ctypes
@@ -35,22 +35,26 @@ WL_TRANSFORMS = {
     'flipped-90': (90, True), 'flipped-180': (180, True), 'flipped-270': (270, True),
 }
 
+# Load libc once before any threads start so preexec_fn never touches the dynamic loader after fork.
+try:
+    _LIBC = ctypes.CDLL('libc.so.6')
+except OSError:
+    _LIBC = None
+
 
 def is_disabled():
     val = os.environ.get('LAB_WALL_SCREENS', '').strip().lower()
     return val in ('0', 'false', 'off', 'no')
 
 
-def child_setup():
-    """Lower CPU priority of extra wayvnc servers and tie their lifetime to this process."""
-    try:
-        os.nice(WAYVNC_NICE)
-    except OSError:
-        pass
-    try:
-        ctypes.CDLL('libc.so.6').prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
-    except OSError:
-        pass
+def make_child_setup(parent_pid):
+    """Tie each child wayvnc's lifetime to this process without calling non-async-signal-safe loaders."""
+    def _setup():
+        if _LIBC is not None:
+            _LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+        if os.getppid() != parent_pid:
+            os._exit(0)
+    return _setup
 
 
 def wait_port_ready(port, proc, timeout=1.5):
@@ -68,9 +72,10 @@ def wait_port_ready(port, proc, timeout=1.5):
 
 
 def hydrate_env():
-    """Import Wayland and Hyprland session variables from systemd --user when absent."""
+    """Import session variables (including LAB_WALL_SCREENS) from systemd --user once at startup."""
     os.environ.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
-    if os.environ.get('WAYLAND_DISPLAY') and os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+    wanted = ('WAYLAND_DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE', 'XDG_RUNTIME_DIR', 'LAB_WALL_SCREENS')
+    if all(os.environ.get(k) for k in wanted):
         return
     try:
         out = subprocess.check_output(['systemctl', '--user', 'show-environment'], text=True, stderr=subprocess.DEVNULL, timeout=3)
@@ -78,7 +83,7 @@ def hydrate_env():
         return
     for line in out.splitlines():
         key, sep, val = line.partition('=')
-        if sep and key in ('WAYLAND_DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE', 'XDG_RUNTIME_DIR', 'LAB_WALL_SCREENS') and not os.environ.get(key):
+        if sep and key in wanted and not os.environ.get(key):
             os.environ[key] = val
 
 
@@ -179,12 +184,8 @@ def parse_wlr_randr_text(text):
     return result
 
 
-def query_wlr_randr():
-    proc = subprocess.run(['wlr-randr', '--json'], capture_output=True, text=True, timeout=5)
-    if proc.returncode != 0:
-        out = subprocess.check_output(['wlr-randr'], text=True, stderr=subprocess.DEVNULL, timeout=5)
-        return parse_wlr_randr_text(out)
-    outputs = json.loads(proc.stdout)
+def parse_wlr_randr_json(text):
+    outputs = json.loads(text)
     result = []
     for o in outputs:
         if not o.get('enabled'):
@@ -205,18 +206,30 @@ def query_wlr_randr():
     return result
 
 
+def query_wlr_randr():
+    proc = subprocess.run(['wlr-randr', '--json'], capture_output=True, text=True, timeout=5)
+    if proc.returncode != 0:
+        out = subprocess.check_output(['wlr-randr'], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        return parse_wlr_randr_text(out)
+    return parse_wlr_randr_json(proc.stdout)
+
+
 def query_outputs():
+    """Return active outputs list, or None if the compositor query failed transiently."""
+    tried = False
     if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') and shutil.which('hyprctl'):
+        tried = True
         try:
             return query_hyprland()
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             pass
     if shutil.which('wlr-randr'):
+        tried = True
         try:
             return query_wlr_randr()
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             pass
-    return []
+    return None if tried else []
 
 
 class WaylandWatcher:
@@ -227,6 +240,7 @@ class WaylandWatcher:
         self.buf = bytearray()
         self.next_id = 4
         self.synced = False
+        self.had_connection = False
 
     def close(self):
         if self.sock is not None:
@@ -273,6 +287,7 @@ class WaylandWatcher:
         except OSError:
             self.close()
             return False
+        self.had_connection = True
         return True
 
     def _pump(self):
@@ -281,24 +296,24 @@ class WaylandWatcher:
             chunk = self.sock.recv(65536)
         except OSError:
             self.close()
-            return True
+            return 'eof'
         if not chunk:
             self.close()
-            return True
+            return 'eof'
         self.buf.extend(chunk)
         while len(self.buf) >= 8:
             obj_id, word = struct.unpack_from('<II', self.buf, 0)
             size, opcode = word >> 16, word & 0xffff
             if size < 8:
                 self.close()
-                return True
+                return 'eof'
             if len(self.buf) < size:
                 break
             body = bytes(self.buf[8:size])
             del self.buf[:size]
             if obj_id == 1 and opcode == 0:  # wl_display.error
                 self.close()
-                return True
+                return 'eof'
             if obj_id == 3 and opcode == 0:  # wl_callback.done
                 self.synced = True
                 continue
@@ -319,37 +334,48 @@ class WaylandWatcher:
                 continue
             if self.synced and obj_id != 1:
                 changed = True
-        return changed
+        return 'changed' if changed else 'none'
 
-    def wait_change(self, timeout):
+    def wait_change(self, timeout, stop_fd=None):
+        """Return 'stop' | 'eof' | 'changed' | 'timeout'."""
         if self.sock is None and not self.connect():
-            time.sleep(1.0 if timeout is None else min(timeout, 1.0))
-            return True
+            wait = 1.0 if timeout is None else min(timeout, 1.0)
+            if stop_fd is not None:
+                r, _, _ = select.select([stop_fd], [], [], wait)
+                return 'stop' if r else 'timeout'
+            time.sleep(wait)
+            return 'timeout'
         deadline = None if timeout is None else time.monotonic() + timeout
+        fds = [self.sock] + ([stop_fd] if stop_fd is not None else [])
         while True:
             rem = None if deadline is None else max(0.0, deadline - time.monotonic())
             try:
-                ready, _, _ = select.select([self.sock], [], [], rem)
+                ready, _, _ = select.select(fds, [], [], rem)
             except (OSError, ValueError):
                 self.close()
-                return True
+                return 'eof'
             if not ready:
-                return False
-            changed = self._pump()
-            if self.sock is None:
-                return True
-            if changed:
+                return 'timeout'
+            if stop_fd is not None and stop_fd in ready:
+                return 'stop'
+            state = self._pump()
+            if state == 'eof':
+                return 'eof'
+            if state == 'changed':
                 # Let rapid multi-property monitor updates settle into one reconcile.
                 settle = time.monotonic() + 0.15
                 while self.sock is not None:
                     left = settle - time.monotonic()
                     if left <= 0:
                         break
-                    r, _, _ = select.select([self.sock], [], [], left)
+                    r, _, _ = select.select(fds, [], [], left)
                     if not r:
                         break
-                    self._pump()
-                return True
+                    if stop_fd is not None and stop_fd in r:
+                        return 'stop'
+                    if self._pump() == 'eof':
+                        return 'eof'
+                return 'changed'
 
 
 class ReusableHTTPServer(http.server.ThreadingHTTPServer):
@@ -375,7 +401,7 @@ class ScreenManager:
 
     def _start_http(self):
         if self.httpd is not None:
-            return
+            return True
         manager = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -396,10 +422,15 @@ class ScreenManager:
             def log_message(self, format, *args):
                 pass
 
-        self.httpd = ReusableHTTPServer(('0.0.0.0', self.meta_port), Handler)
+        try:
+            self.httpd = ReusableHTTPServer(('0.0.0.0', self.meta_port), Handler)
+        except OSError as err:
+            self._log(f'failed to bind :{self.meta_port}: {err}')
+            return False
         self.http_thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.http_thread.start()
         self._log(f'serving /screens.json on 0.0.0.0:{self.meta_port}')
+        return True
 
     def _stop_http(self):
         if self.httpd is None:
@@ -437,6 +468,9 @@ class ScreenManager:
             self._stop_worker(name)
         self._stop_http()
 
+    def any_worker_dead(self):
+        return any(proc.poll() is not None for _, proc in self.workers.values())
+
     def _choose_primary(self, outputs):
         names = [o['name'] for o in outputs]
         if self.primary_override and self.primary_override in names:
@@ -449,12 +483,16 @@ class ScreenManager:
                 return preferred
         return names[0]
 
-    def reconcile(self, outputs=None):
-        if outputs is None:
+    def reconcile(self, outputs=Ellipsis):
+        """Return 'idle' (<=1 screen), 'active' (>=2 screens healthy), or 'retry' (transient error)."""
+        if outputs is Ellipsis:
             outputs = query_outputs()
+        if outputs is None:
+            self._log('output query failed; keeping current state and retrying')
+            return 'retry'
         if len(outputs) < 2:
             self.stop_all()
-            return False
+            return 'idle'
 
         primary = self._choose_primary(outputs)
         extras = [o for o in outputs if o['name'] != primary][:len(EXTRA_PORTS)]
@@ -468,8 +506,10 @@ class ScreenManager:
 
         used_ports = {port for port, _ in self.workers.values()}
         free_ports = [p for p in EXTRA_PORTS if p not in used_ports]
+        had_failure = False
 
         newly_started = []
+        parent_pid = os.getpid()
         for o in extras:
             name = o['name']
             if name in self.workers:
@@ -483,11 +523,16 @@ class ScreenManager:
             except OSError:
                 pass
             stderr = None if self.verbose else subprocess.DEVNULL
-            proc = subprocess.Popen(
-                [self.wayvnc_bin, '-S', ctl, f'--output={name}', '0.0.0.0', str(port)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
-                preexec_fn=child_setup,
-            )
+            try:
+                proc = subprocess.Popen(
+                    [self.wayvnc_bin, '-S', ctl, f'--output={name}', '0.0.0.0', str(port)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                    preexec_fn=make_child_setup(parent_pid),
+                )
+            except OSError as err:
+                self._log(f'failed to start wayvnc for {name} on :{port}: {err}')
+                had_failure = True
+                continue
             self.workers[name] = (port, proc)
             newly_started.append((name, port, proc))
             self._log(f'started wayvnc for {name} on :{port}')
@@ -495,6 +540,7 @@ class ScreenManager:
         for name, port, proc in newly_started:
             if not wait_port_ready(port, proc):
                 self._stop_worker(name)
+                had_failure = True
 
         screens = []
         for o in outputs:
@@ -504,13 +550,14 @@ class ScreenManager:
                 screens.append({**o, 'port': self.workers[o['name']][0]})
 
         if len(screens) < 2:
-            self.stop_all()
-            return False
+            self._stop_http()
+            return 'retry' if had_failure else 'idle'
 
         with self.lock:
             self.payload = json.dumps({'screens': screens}, separators=(',', ':')).encode('utf-8')
-        self._start_http()
-        return True
+        if not self._start_http():
+            return 'retry'
+        return 'retry' if had_failure else 'active'
 
 
 def main():
@@ -523,32 +570,60 @@ def main():
     hydrate_env()
     if is_disabled():
         return
-    manager = ScreenManager(primary_override=args.primary, meta_port=args.port, verbose=args.verbose)
-    watcher = WaylandWatcher()
+    try:
+        os.nice(WAYVNC_NICE)
+    except OSError:
+        pass
+
+    stop_r, stop_w = os.pipe()
+    os.set_blocking(stop_r, False)
+    os.set_blocking(stop_w, False)
     stop = False
 
     def handle_stop(signum, frame):
         nonlocal stop
         stop = True
+        try:
+            os.write(stop_w, b'\x01')
+        except OSError:
+            pass
 
     signal.signal(signal.SIGTERM, handle_stop)
     signal.signal(signal.SIGINT, handle_stop)
 
+    manager = ScreenManager(primary_override=args.primary, meta_port=args.port, verbose=args.verbose)
+    watcher = WaylandWatcher()
+    need_reconcile = True
+    state = 'idle'
+
     try:
         while not stop:
-            hydrate_env()
-            if is_disabled():
-                manager.stop_all()
+            if need_reconcile:
+                state = manager.reconcile()
+                need_reconcile = False
+            timeout = None if state == 'idle' else 2.0
+            event = watcher.wait_change(timeout=timeout, stop_fd=stop_r)
+            if event == 'stop':
                 break
-            active = manager.reconcile()
-            # When only 1 screen is active, sleep silently in kernel select() until Wayland signals a change.
-            watcher.wait_change(timeout=2.0 if active else None)
-            if watcher.sock is None:
-                # Compositor closed or disappeared; drop extra servers right away.
+            if event == 'eof':
                 manager.stop_all()
+                if watcher.had_connection:
+                    # Compositor exited; let the supervisor restart us with a fresh session environment.
+                    break
+                need_reconcile = True
+            elif event == 'changed':
+                need_reconcile = True
+            elif event == 'timeout':
+                if state == 'retry' or manager.any_worker_dead():
+                    need_reconcile = True
     finally:
         watcher.close()
         manager.stop_all()
+        for fd in (stop_r, stop_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 if __name__ == '__main__':

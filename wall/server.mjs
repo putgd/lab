@@ -104,7 +104,7 @@ function bridge(ws, { host, port, builder }) {
     input = output = tcp;
     stop = () => tcp.destroy();
   }
-  const timeout = setTimeout(() => { ws.close(1011, 'VNC connection timed out'); stop(); }, 5000);
+  const timeout = setTimeout(() => { ws.close(1011, 'VNC connection timed out'); stop(); }, 8000);
   output.on('data', data => {
     clearTimeout(timeout);
     if (ws.readyState !== WebSocket.OPEN) return;

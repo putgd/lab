@@ -97,33 +97,42 @@ export function parseScreens(data, basePort = 5900) {
     screens.push(screen);
     if (screens.length >= MAX_SCREENS) break;
   }
-  if (screens.length < 2) return null;
+  if (screens.length < 2 || !seen.has(basePort)) return null;
   screens.sort((a, b) => (a.port === basePort ? -1 : b.port === basePort ? 1 : a.port - b.port));
   return screens;
 }
 
 // Read a pod's optional multi-screen layout from port 5909. Single-screen pods do not listen there.
+// Returns { kind: 'ok', data } | { kind: 'refused' } | { kind: 'timeout' }.
 export function fetchPodScreens(host, { port = SCREENS_PORT, timeout = SCREENS_TIMEOUT_MS } = {}) {
   return new Promise(resolve => {
     let done = false;
-    const finish = value => { if (!done) { done = true; resolve(value); } };
+    let timer = null;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
     const req = http.get({ host, port, path: '/screens.json', timeout }, res => {
-      if (res.statusCode !== 200) { res.resume(); return finish(null); }
+      if (res.statusCode !== 200) { req.destroy(); return finish({ kind: 'refused' }); }
       const parts = [];
       let size = 0;
       res.on('data', part => {
         size += part.length;
-        if (size > MAX_SCREENS_BYTES) { req.destroy(); finish(null); return; }
+        if (size > MAX_SCREENS_BYTES) { req.destroy(); finish({ kind: 'refused' }); return; }
         parts.push(part);
       });
-      res.on('error', () => finish(null));
+      res.on('error', () => finish({ kind: 'timeout' }));
       res.on('end', () => {
         if (done) return;
-        try { finish(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch { finish(null); }
+        try { finish({ kind: 'ok', data: JSON.parse(Buffer.concat(parts).toString('utf8')) }); }
+        catch { finish({ kind: 'refused' }); }
       });
     });
-    req.on('timeout', () => { req.destroy(); finish(null); });
-    req.on('error', () => finish(null));
+    timer = setTimeout(() => { req.destroy(); finish({ kind: 'timeout' }); }, timeout);
+    req.on('timeout', () => { req.destroy(); finish({ kind: 'timeout' }); });
+    req.on('error', err => finish({ kind: err?.code === 'ECONNREFUSED' ? 'refused' : 'timeout' }));
   });
 }
 
@@ -173,6 +182,7 @@ export class Cluster {
   stats = new Map(); // node name -> latest sample and history
   restarts = new Map(); // podUid/container -> recent restart timestamps
   screens = new Map(); // pod uid -> validated screen array from port 5909
+  screenMisses = new Map(); // pod uid -> consecutive transient poll failures
   registryVolume = null;
   ok = false;
   lastOk = null;
@@ -247,6 +257,7 @@ export class Cluster {
       this.pods = pods.items;
       const alive = new Set(this.pods.filter(p => p.status.phase === 'Running' && p.status.podIP && !p.metadata.deletionTimestamp).map(p => p.metadata.uid));
       for (const uid of this.screens.keys()) if (!alive.has(uid)) this.screens.delete(uid);
+      for (const uid of this.screenMisses.keys()) if (!alive.has(uid)) this.screenMisses.delete(uid);
       this.ok = true;
       this.lastOk = now;
       this.history?.recordPods(this.pods, now);
@@ -330,11 +341,27 @@ export class Cluster {
       if (ports.length === 1) candidates.push([uid, pod.status.podIP, ports[0].containerPort]);
     }
     const next = new Map();
+    const nextMisses = new Map();
     await Promise.all(candidates.map(async ([uid, host, basePort]) => {
-      const screens = parseScreens(await this.fetchScreens(host), basePort);
+      const reply = await this.fetchScreens(host);
+      if (reply && typeof reply === 'object' && 'kind' in reply) {
+        if (reply.kind === 'ok') {
+          const screens = parseScreens(reply.data, basePort);
+          if (screens) next.set(uid, screens);
+        } else if (reply.kind === 'timeout' && this.screens.has(uid)) {
+          const misses = (this.screenMisses.get(uid) ?? 0) + 1;
+          if (misses <= 2) {
+            next.set(uid, this.screens.get(uid));
+            nextMisses.set(uid, misses);
+          }
+        }
+        return;
+      }
+      const screens = parseScreens(reply, basePort);
       if (screens) next.set(uid, screens);
     }));
     this.screens = next;
+    this.screenMisses = nextMisses;
   }
 
   machines() { return podMachines(this.pods, this.screens); }
