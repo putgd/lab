@@ -3,14 +3,19 @@
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 . /etc/os-release
-deb=$1
+deb=./$1
 if [ "$VERSION_ID" = 26.10 ]; then
-    # Older releases require libzxing3, absent on 26.10. Keep their other
-    # dependencies and Recommends until the shared DEB carries its own reader.
-    mkdir -p cache/DEBIAN
-    dpkg-deb -f "$deb" > cache/DEBIAN/control
-    sed -i -E '/^Depends:/s/, libzxing3( \([^)]+\))?(,|$)/\2/' cache/DEBIAN/control
-    dpkg-deb --build cache cache.deb
-    deb=cache.deb
+    # The older release needs libzxing3, absent on 26.10.
+    tmp=$(mktemp -d)
+    trap 'rm -r -- "$tmp"' EXIT
+    mkdir -p "$tmp/cache/DEBIAN"
+    dpkg-deb -f "$deb" > "$tmp/cache/DEBIAN/control"
+    sed -i -E '/^Depends:/ {
+        s/^Depends: libzxing3( \([^)]+\))?(, |$)/Depends: /
+        s/, libzxing3( \([^)]+\))?(,|$)/\2/
+        /^Depends: *$/d
+    }' "$tmp/cache/DEBIAN/control"
+    deb=$tmp/cache.deb
+    dpkg-deb --build "$tmp/cache" "$deb"
 fi
-apt-get -y --download-only install "./$deb"
+apt-get -y --download-only install "$deb"

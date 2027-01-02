@@ -94,7 +94,7 @@ RUN set -e; cd /tmp; \
     curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
     sh /tmp/cache-deb "$deb"; \
-    rm "$deb"
+    rm "$deb" /tmp/cache-deb
 
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/usr/local/sbin/lab-init"]

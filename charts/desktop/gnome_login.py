@@ -18,7 +18,7 @@ BUS = 'unix:path=/run/user/1000/bus'
 def local_batch(settings):
     # The same exact recipe names as nightly/matrix.py. Keep wildcard and live runs unchanged.
     names = settings['recipes'].split(',')
-    return (settings['profile'] == 'ubuntu-gnome-wayland' and 'history.categories' in names
+    return (settings['profile'] in ('ubuntu-gnome-wayland', 'ubuntu2610-gnome-wayland') and 'history.categories' in names
             and all(re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', name)
                     and ('live' not in re.split('[._]', name) or name == 'selectors.region_mode_live') for name in names))
 
