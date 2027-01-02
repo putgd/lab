@@ -7,6 +7,25 @@ RUN apk add --no-cache gcc musl-dev
 COPY kde/krfb-whole-screen.c /
 RUN gcc -shared -fPIC -O2 -nostdlib -o /krfb-whole-screen.so /krfb-whole-screen.c
 
+# Stonking's krfb 26.08.1 reads the configured password but never tells
+# RfbServer it has one. The server returns success without listening.
+FROM ${BASE} AS krfb-server
+RUN set -e; mkdir /overlay; . /etc/os-release; [ "$VERSION_ID" = 26.10 ] || exit 0; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources; \
+    apt-get update; \
+    apt-get -y --no-install-recommends install build-essential dpkg-dev ninja-build; \
+    apt-get -y --no-install-recommends build-dep krfb; \
+    cd /tmp; apt-get source krfb; cd krfb-*/; \
+    file=krfb/invitationsrfbserver.cpp; \
+    if ! grep -q 'setPasswordSet(' "$file"; then \
+      sed -i '/instance->readPasswordFromConfig();/a\        instance->setPasswordSet(!instance->desktopPassword().isEmpty());' "$file"; \
+      grep -q 'instance->setPasswordSet(' "$file"; \
+      cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF; \
+      cmake --build build --target krfb --parallel 4; \
+      install -Ds "$(find build -type f -name krfb -executable)" /overlay/usr/bin/krfb; \
+    fi
+
 FROM ${BASE}
 
 # Kubuntu's desktop packages, taken from kubuntu-desktop (26.04 has no kubuntu-desktop-minimal),
@@ -76,6 +95,7 @@ RUN set -e; \
     rm /tmp/chrome.deb /etc/apt/sources.list.d/google-chrome*; \
     apt-get clean
 
+COPY --from=krfb-server /overlay/ /
 COPY common/files/ /
 COPY kde/files/ /
 COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
