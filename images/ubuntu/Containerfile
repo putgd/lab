@@ -1,10 +1,11 @@
-# Ubuntu 26.04 with a real Ubuntu GNOME login and no monitor. Its screen is on VNC port 5900.
+# Ubuntu 26.04 or 26.10 with a real Ubuntu GNOME login and no monitor. Its screen is on VNC port 5900.
 # Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
 # at /putgd, and lab-init installs it.
 
+ARG BASE=ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
 # Ubuntu builds gnome-remote-desktop with -Dvnc=false. Rebuild its own daemon with VNC enabled
 # so it serves the Wayland screen to lab-vnc-share.service just like the Fedora GNOME image.
-FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7 AS grd-vnc
+FROM ${BASE} AS grd-vnc
 RUN set -e; \
     sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
@@ -18,7 +19,7 @@ RUN set -e; \
     meson setup build gnome-remote-desktop-* -Drdp=false -Dfdk_aac=false -Dvnc=true -Dman=false -Dtests=false -Dsystemd=false; \
     ninja -C build src/gnome-remote-desktop-daemon
 
-FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
+FROM ${BASE}
 
 RUN set -e; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
