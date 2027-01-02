@@ -28,6 +28,7 @@ class DisposableLogin(unittest.TestCase):
     def test_only_exact_local_history_batches(self):
         settings = dict(profile='ubuntu-gnome-wayland', recipes='history.categories,agents.cli_history')
         self.assertTrue(login.local_batch(settings))
+        self.assertTrue(login.local_batch(dict(settings, profile='ubuntu2610-gnome-wayland')))
         for profile in ['ubuntu-gnome-x11', 'fedora-gnome-wayland', 'mint-cinnamon-x11']:
             self.assertFalse(login.local_batch(dict(settings, profile=profile)))
         for recipes in ['history.paging', 'history.categories,outcomes_live.s3_region_upload', 'history.categories,*']:

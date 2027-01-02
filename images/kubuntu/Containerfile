@@ -1,12 +1,32 @@
-# Kubuntu 26.04 with a real KDE Plasma Wayland login and no monitor. Its screen is on VNC port 5900.
+# Kubuntu 26.04 or 26.10 with a real KDE Plasma Wayland login and no monitor. Its screen is on VNC port 5900.
 # Nothing in it waits for a person. put.gd isn't in it: a pod mounts the package it wants to test
 # at /putgd, and lab-init installs it.
+ARG BASE=ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
 FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS krfb-fix
 RUN apk add --no-cache gcc musl-dev
 COPY kde/krfb-whole-screen.c /
 RUN gcc -shared -fPIC -O2 -nostdlib -o /krfb-whole-screen.so /krfb-whole-screen.c
 
-FROM ubuntu:26.04@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
+# Stonking's krfb 26.08.1 reads the configured password but never tells
+# RfbServer it has one. The server returns success without listening.
+FROM ${BASE} AS krfb-server
+RUN set -e; mkdir /overlay; . /etc/os-release; [ "$VERSION_ID" = 26.10 ] || exit 0; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources; \
+    apt-get update; \
+    apt-get -y --no-install-recommends install build-essential dpkg-dev ninja-build; \
+    apt-get -y --no-install-recommends build-dep krfb; \
+    cd /tmp; apt-get source krfb; cd krfb-*/; \
+    file=krfb/invitationsrfbserver.cpp; \
+    if ! grep -q 'setPasswordSet(' "$file"; then \
+      sed -i '/instance->readPasswordFromConfig();/a\        instance->setPasswordSet(!instance->desktopPassword().isEmpty());' "$file"; \
+      grep -q 'instance->setPasswordSet(' "$file"; \
+      cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF; \
+      cmake --build build --target krfb --parallel 4; \
+      install -Ds "$(find build -type f -name krfb -executable)" /overlay/usr/bin/krfb; \
+    fi
+
+FROM ${BASE}
 
 # Kubuntu's desktop packages, taken from kubuntu-desktop (26.04 has no kubuntu-desktop-minimal),
 # with kubuntu-settings-desktop active. Left out from kubuntu-desktop because they make no sense
@@ -75,6 +95,7 @@ RUN set -e; \
     rm /tmp/chrome.deb /etc/apt/sources.list.d/google-chrome*; \
     apt-get clean
 
+COPY --from=krfb-server /overlay/ /
 COPY common/files/ /
 COPY kde/files/ /
 COPY --from=krfb-fix /krfb-whole-screen.so /usr/local/lib/
@@ -99,6 +120,7 @@ RUN set -e; \
 
 # Download what put.gd's package needs (including Recommends), but don't install it:
 # an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+COPY ubuntu/cache-deb /tmp/cache-deb
 ARG PUTGD_VERSION
 RUN set -e; cd /tmp; \
     rm /etc/apt/apt.conf.d/docker-clean; \
@@ -106,8 +128,8 @@ RUN set -e; cd /tmp; \
     deb=putgd-$PUTGD_VERSION-ubuntu26.04-x86_64.deb; \
     curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
-    DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"; \
-    rm "$deb"
+    sh /tmp/cache-deb "$deb"; \
+    rm "$deb" /tmp/cache-deb
 
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/usr/local/sbin/lab-init"]

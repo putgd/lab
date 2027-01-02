@@ -81,6 +81,15 @@ def prepare(folder, desktop, version):
             recipe = re.sub('^ARG BASE=.*', 'ARG BASE=' + base, recipe, flags=re.M)
         else:
             (folder / (desktop + '.base')).write_text(base + '\n')
+    if folder.name in ('ubuntu', 'kubuntu'):
+        if desktop.endswith('2610'):
+            pin = folder.parent / 'ubuntu/ubuntu2610.base'
+            base = resolve(pin.read_text().strip().split('@', 1)[0])
+            pin.write_text(base + '\n')
+        else:
+            base = resolve('ubuntu:26.04')
+            recipe = re.sub('^ARG BASE=.*', 'ARG BASE=' + base, recipe, flags=re.M)
+        args.append('BASE=' + base)
     if folder.name == 'hml':
         pin = folder / 'hml.base'
         base = resolve(pin.read_text().strip().split('@', 1)[0])

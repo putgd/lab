@@ -85,7 +85,7 @@ class Matrix(unittest.TestCase):
         hml = config['desktops']['hml']
         self.assertEqual(hml['checks'], config['desktops']['debian']['checks'])
         self.assertEqual(hml['package'], 'debian13')
-        self.assertEqual(len(config['nightly']), 8)
+        self.assertEqual(len(config['nightly']), 10)
         self.assertNotIn('hml', dict(config['nightly']))
 
         self.lab.CONFIG['desktops']['hml'] = hml

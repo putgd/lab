@@ -1,0 +1,21 @@
+#!/bin/sh
+# Cache dependencies only. lab-init always installs the original test artifact.
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+. /etc/os-release
+deb=./$1
+if [ "$VERSION_ID" = 26.10 ]; then
+    # The older release needs libzxing3, absent on 26.10.
+    tmp=$(mktemp -d)
+    trap 'rm -r -- "$tmp"' EXIT
+    mkdir -p "$tmp/cache/DEBIAN"
+    dpkg-deb -f "$deb" > "$tmp/cache/DEBIAN/control"
+    sed -i -E '/^Depends:/ {
+        s/^Depends: libzxing3( \([^)]+\))?(, |$)/Depends: /
+        s/, libzxing3( \([^)]+\))?(,|$)/\2/
+        /^Depends: *$/d
+    }' "$tmp/cache/DEBIAN/control"
+    deb=$tmp/cache.deb
+    dpkg-deb --build "$tmp/cache" "$deb"
+fi
+apt-get -y --download-only install "$deb"

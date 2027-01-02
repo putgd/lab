@@ -69,7 +69,7 @@ data:
     When = PostTransaction
     Exec = /bin/sh /lab-test/arch-repo.sh /
   {{- end }}
-  {{- if and (hasPrefix "checks-" .Release.Name) (eq .Values.settings.profile "ubuntu-gnome-wayland") }}
+  {{- if and (hasPrefix "checks-" .Release.Name) (eq .Values.settings.profile "ubuntu-gnome-wayland" "ubuntu2610-gnome-wayland") }}
   gnome_login.py: {{ .Files.Get "gnome_login.py" | toJson }}
   {{- end }}
 ---
