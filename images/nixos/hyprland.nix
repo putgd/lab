@@ -188,7 +188,10 @@ in
       StartLimitIntervalSec=0
 
       [Service]
+      Environment=PATH=${lib.makeBinPath [ pkgs.hyprland pkgs.wayvnc pkgs.systemd pkgs.coreutils ]}
       ExecStart=/usr/bin/python3 /usr/local/bin/lab-wall-screens --primary=LAB
+      SuccessExitStatus=78
+      RestartPreventExitStatus=78
       Restart=always
       RestartSec=1
     '';

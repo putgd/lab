@@ -77,9 +77,11 @@ gives checks wrong pictures or gets in their way. Each problem has its fix in th
 ### Extra screens on ports 5901–5905
 
 `omarchy`, `budgie`, `budgie-ubuntu` and `nixos` (`DESKTOP=hyprland`) also run `lab-wall-screens.service`. With one
-screen active it sleeps on Wayland output events with no extra `wayvnc` processes and port `5909` closed, so single-screen
-timing and capture runs do not change (set `LAB_WALL_SCREENS=0` to turn it off completely). When two or more screens are
-active it serves the extra outputs at `nice +10` on ports `5901`–`5905` and their layout on `5909 /screens.json`.
+screen active it sleeps on core `wl_output` events with no extra `wayvnc` processes and port `5909` closed, so
+single-screen timing and capture runs do not change (set `LAB_WALL_SCREENS=0` to turn it off completely; the helper
+exits with status `78`, which `RestartPreventExitStatus=78` keeps stopped). When two or more screens are active it
+serves the extra outputs at `nice +10` on ports `5901`–`5905` and their layout on `5909 /screens.json`. Note that
+Budgie on Wayland remains subject to the `labwc` second-screen crash noted above.
 
 KDE and GNOME on Wayland stay on port `5900` only (port `5909` stays closed, so the wall never touches their internal
 port `5901`):

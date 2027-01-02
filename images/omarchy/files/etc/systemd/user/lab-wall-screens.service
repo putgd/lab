@@ -6,6 +6,8 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/bin/lab-wall-screens --primary=LAB
+SuccessExitStatus=78
+RestartPreventExitStatus=78
 Restart=always
 RestartSec=1
 

@@ -4,7 +4,8 @@
 With one active monitor, nothing extra runs and port 5909 stays closed so single-screen
 timing and capture tests see zero extra processes or traffic. When two or more monitors
 are active, this runs at low priority (nice +10), starts one wayvnc per additional output,
-and serves /screens.json on 5909. Set LAB_WALL_SCREENS=0 to turn it off for timed runs.
+and serves /screens.json on 5909. Set LAB_WALL_SCREENS=0 to turn it off for timed runs
+(exits with status 78 so systemd units with RestartPreventExitStatus=78 do not restart it).
 """
 import argparse
 import ctypes
@@ -28,6 +29,7 @@ PRIMARY_PORT = 5900
 EXTRA_PORTS = (5901, 5902, 5903, 5904, 5905)
 WAYVNC_NICE = 10
 PR_SET_PDEATHSIG = 1
+DISABLED_EXIT_CODE = 78
 WL_TRANSFORMS = {
     'normal': (0, False), '0': (0, False),
     '90': (90, False), '180': (180, False), '270': (270, False),
@@ -35,11 +37,12 @@ WL_TRANSFORMS = {
     'flipped-90': (90, True), 'flipped-180': (180, True), 'flipped-270': (270, True),
 }
 
-# Load the process's C runtime once before any threads start so preexec_fn never touches the dynamic loader after fork.
+# Resolve prctl once before any threads start so preexec_fn never touches the dynamic loader after fork.
 try:
     _LIBC = ctypes.CDLL(None)
-except OSError:
-    _LIBC = None
+    _PRCTL = _LIBC.prctl
+except (OSError, AttributeError):
+    _PRCTL = None
 
 
 def is_disabled():
@@ -50,31 +53,42 @@ def is_disabled():
 def make_child_setup(parent_pid):
     """Tie each child wayvnc's lifetime to this process without calling non-async-signal-safe loaders."""
     def _setup():
-        if _LIBC is not None:
-            _LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+        if _PRCTL is not None:
+            _PRCTL(PR_SET_PDEATHSIG, signal.SIGTERM)
         if os.getppid() != parent_pid:
             os._exit(0)
     return _setup
 
 
+def is_port_free(port):
+    """Return True iff TCP 0.0.0.0:port can be bound right now."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(('0.0.0.0', port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
 def wait_port_ready(port, proc, timeout=1.5):
-    """Wait briefly until wayvnc accepts TCP connections on 127.0.0.1:port and is still alive."""
+    """Return 'ready', 'dead', or 'slow' after waiting up to timeout for wayvnc to listen."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            return False
+            return 'dead'
         try:
             with socket.create_connection(('127.0.0.1', port), timeout=0.15):
-                # Re-check proc.poll() after a brief pause so an unrelated listener on this port doesn't fool us.
-                time.sleep(0.05)
-                return proc.poll() is None
+                return 'dead' if proc.poll() is not None else 'ready'
         except OSError:
             time.sleep(0.05)
-    return False
+    return 'dead' if proc.poll() is not None else 'slow'
 
 
 def hydrate_env():
-    """Import session variables (including LAB_WALL_SCREENS) from systemd --user once at startup."""
+    """Import missing session variables (including LAB_WALL_SCREENS) from systemd --user."""
     os.environ.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')
     wanted = ('WAYLAND_DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE', 'XDG_RUNTIME_DIR', 'LAB_WALL_SCREENS')
     if all(os.environ.get(k) for k in wanted):
@@ -235,7 +249,11 @@ def query_outputs():
 
 
 class WaylandWatcher:
-    """Block on Wayland output/registry events at 0% CPU until monitor layout changes."""
+    """Block on core wl_output / wl_registry events at 0% CPU until monitor layout changes.
+
+    Deliberately avoids binding zwlr_output_manager_v1 so wlroots compositors such as labwc
+    do not run output-manager head_send_state paths for this watcher.
+    """
 
     def __init__(self):
         self.sock = None
@@ -327,16 +345,14 @@ class WaylandWatcher:
                     ver_off = 8 + slen + pad
                     if ver_off + 4 <= len(body):
                         version = struct.unpack_from('<I', body, ver_off)[0]
-                        try:
-                            if iface == 'zwlr_output_manager_v1':
+                        if iface == 'wl_output':
+                            try:
                                 self._bind(name, iface, min(version, 4))
-                            elif iface == 'wl_output':
-                                self._bind(name, iface, min(version, 4))
-                                if self.synced:
-                                    changed = True
-                        except OSError:
-                            self.close()
-                            return 'eof'
+                            except OSError:
+                                self.close()
+                                return 'eof'
+                            if self.synced:
+                                changed = True
                 continue
             if self.synced and obj_id != 1:
                 changed = True
@@ -395,14 +411,20 @@ class ScreenManager:
         self.meta_port = meta_port
         self.wayvnc_bin = shutil.which(wayvnc_bin) or wayvnc_bin
         self.verbose = verbose
-        self.workers = {}  # output_name -> (port, Popen)
+        self.workers = {}  # output_name -> {'port': int, 'proc': Popen, 'ready': bool}
         self.lock = threading.Lock()
         self.payload = b'{"screens":[]}'
         self.httpd = None
         self.http_thread = None
+        self._last_error = None
 
     def _log(self, msg):
         if self.verbose:
+            print(f'lab-wall-screens: {msg}', file=sys.stderr, flush=True)
+
+    def _error(self, msg):
+        if msg != self._last_error:
+            self._last_error = msg
             print(f'lab-wall-screens: {msg}', file=sys.stderr, flush=True)
 
     def _start_http(self):
@@ -431,7 +453,7 @@ class ScreenManager:
         try:
             self.httpd = ReusableHTTPServer(('0.0.0.0', self.meta_port), Handler)
         except OSError as err:
-            self._log(f'failed to bind :{self.meta_port}: {err}')
+            self._error(f'failed to bind :{self.meta_port}: {err}')
             return False
         self.http_thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.http_thread.start()
@@ -455,7 +477,7 @@ class ScreenManager:
         item = self.workers.pop(name, None)
         if not item:
             return
-        port, proc = item
+        port, proc = item['port'], item['proc']
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -475,7 +497,7 @@ class ScreenManager:
         self._stop_http()
 
     def any_worker_dead(self):
-        return any(proc.poll() is not None for _, proc in self.workers.values())
+        return any(w['proc'].poll() is not None for w in self.workers.values())
 
     def _choose_primary(self, outputs):
         names = [o['name'] for o in outputs]
@@ -494,10 +516,11 @@ class ScreenManager:
         if outputs is Ellipsis:
             outputs = query_outputs()
         if outputs is None:
-            self._log('output query failed; keeping current state and retrying')
+            self._error('output query failed; keeping current state and retrying')
             return 'retry'
         if len(outputs) < 2:
             self.stop_all()
+            self._last_error = None
             return 'idle'
 
         primary = self._choose_primary(outputs)
@@ -506,52 +529,82 @@ class ScreenManager:
 
         # Reap removed or exited workers.
         for name in list(self.workers):
-            _, proc = self.workers[name]
-            if name not in extra_names or proc.poll() is not None:
+            if name not in extra_names or self.workers[name]['proc'].poll() is not None:
                 self._stop_worker(name)
 
-        used_ports = {port for port, _ in self.workers.values()}
+        used_ports = {w['port'] for w in self.workers.values()}
         free_ports = [p for p in EXTRA_PORTS if p not in used_ports]
         had_failure = False
-
         parent_pid = os.getpid()
+
+        # Re-check any previously slow-starting workers.
+        for name in list(self.workers):
+            w = self.workers[name]
+            if w['ready']:
+                continue
+            st = wait_port_ready(w['port'], w['proc'], timeout=0.5)
+            if st == 'ready':
+                w['ready'] = True
+                self._log(f'wayvnc for {name} ready on :{w["port"]}')
+            elif st == 'dead':
+                self._stop_worker(name)
+                had_failure = True
+            else:
+                had_failure = True
+
+        # Start missing extra workers on the first port verified free before spawning.
         for o in extras:
             name = o['name']
             if name in self.workers:
                 continue
-            started = False
+            port = None
             while free_ports:
-                port = free_ports.pop(0)
-                ctl = self._ctl_socket(port)
-                try:
-                    os.unlink(ctl)
-                except OSError:
-                    pass
-                stderr = None if self.verbose else subprocess.DEVNULL
-                try:
-                    proc = subprocess.Popen(
-                        [self.wayvnc_bin, '-S', ctl, f'--output={name}', '0.0.0.0', str(port)],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
-                        preexec_fn=make_child_setup(parent_pid),
-                    )
-                except OSError as err:
-                    self._log(f'failed to start wayvnc for {name} on :{port}: {err}')
+                cand = free_ports.pop(0)
+                if is_port_free(cand):
+                    port = cand
                     break
-                self.workers[name] = (port, proc)
-                if wait_port_ready(port, proc):
-                    self._log(f'started wayvnc for {name} on :{port}')
-                    started = True
-                    break
-                self._stop_worker(name)
-            if not started:
+                self._error(f'port :{cand} already in use; skipping')
+            if port is None:
                 had_failure = True
+                continue
+            ctl = self._ctl_socket(port)
+            try:
+                os.unlink(ctl)
+            except OSError:
+                pass
+            stderr = None if self.verbose else subprocess.DEVNULL
+            try:
+                proc = subprocess.Popen(
+                    [self.wayvnc_bin, '-S', ctl, f'--output={name}', '0.0.0.0', str(port)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                    preexec_fn=make_child_setup(parent_pid),
+                )
+            except OSError as err:
+                self._error(f'failed to start wayvnc for {name} on :{port}: {err}')
+                free_ports.insert(0, port)
+                had_failure = True
+                continue
+            st = wait_port_ready(port, proc)
+            if st == 'dead':
+                self._error(f'wayvnc for {name} exited on :{port}')
+                self.workers[name] = {'port': port, 'proc': proc, 'ready': False}
+                self._stop_worker(name)
+                free_ports.insert(0, port)
+                had_failure = True
+            elif st == 'slow':
+                self._log(f'wayvnc for {name} still starting on :{port}')
+                self.workers[name] = {'port': port, 'proc': proc, 'ready': False}
+                had_failure = True
+            else:
+                self.workers[name] = {'port': port, 'proc': proc, 'ready': True}
+                self._log(f'started wayvnc for {name} on :{port}')
 
         screens = []
         for o in outputs:
             if o['name'] == primary:
                 screens.append({**o, 'port': PRIMARY_PORT})
-            elif o['name'] in self.workers:
-                screens.append({**o, 'port': self.workers[o['name']][0]})
+            elif o['name'] in self.workers and self.workers[o['name']]['ready']:
+                screens.append({**o, 'port': self.workers[o['name']]['port']})
 
         if len(screens) < 2:
             self._stop_http()
@@ -561,6 +614,8 @@ class ScreenManager:
             self.payload = json.dumps({'screens': screens}, separators=(',', ':')).encode('utf-8')
         if not self._start_http():
             return 'retry'
+        if not had_failure:
+            self._last_error = None
         return 'retry' if had_failure else 'active'
 
 
@@ -573,7 +628,7 @@ def main():
 
     hydrate_env()
     if is_disabled():
-        return
+        sys.exit(DISABLED_EXIT_CODE)
     try:
         os.nice(WAYVNC_NICE)
     except OSError:
@@ -602,11 +657,15 @@ def main():
 
     try:
         while not stop:
-            if not watcher.had_connection:
-                # Re-read systemd --user env until the session finishes exporting WAYLAND_DISPLAY / HYPRLAND_INSTANCE_SIGNATURE.
+            if not watcher.had_connection or (
+                os.environ.get('XDG_CURRENT_DESKTOP') == 'Hyprland'
+                and not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+            ):
                 hydrate_env()
                 if is_disabled():
-                    break
+                    sys.exit(DISABLED_EXIT_CODE)
+            if watcher.sock is None:
+                watcher.connect()
             if need_reconcile:
                 state = manager.reconcile()
                 need_reconcile = False
