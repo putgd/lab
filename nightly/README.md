@@ -5,7 +5,7 @@ At 12:30 UTC the [controller](../terraform/cluster/nightly.tf) selects the newes
 the [standalone harness](https://github.com/putgd/test-harness) at [this commit](harness.rev).
 Only pin reviewed code. The driver runs inside a controller with publishing access.
 
-- Each of the ten [configured desktops](../lab.json) runs 15 local checks, including uploads to a disposable
+- Each of the eight [configured desktops](../lab.json) runs 15 local checks, including uploads to a disposable
   server. Failed or unverified local checks get one retry on a fresh desktop. The report names retried desktops.
 - After these checks, Kubuntu on lab71 and Aurora on lab66 record a virtual monitor under load for two minutes.
   These use the AMD and Intel workers. They do not exercise a physical panel.

@@ -7,9 +7,9 @@ port 5900, so [the wall](../wall/README.md) shows it by itself.
 | --- | --- |
 | [gnome](gnome/Containerfile) | Fedora 45 (or 44 with `FEDORA_VERSION=44`) with GNOME on Wayland and one 1920x1080 screen |
 | [kde](kde/Containerfile) | Fedora 45 with KDE Plasma on Wayland and one 1920x1080 screen |
-| [ubuntu](ubuntu/Containerfile) | Ubuntu 26.04 (`ubuntu`) or 26.10 (`ubuntu2610`) with its GNOME desktop on Wayland and one 1920x1080 screen |
+| [ubuntu](ubuntu/Containerfile) | Ubuntu 26.04 with its GNOME desktop on Wayland and one 1920x1080 screen |
 | [gnome-x11](gnome-x11/Containerfile) | Ubuntu 24.04 with GNOME 46 on X11 and one 1920x1080 screen |
-| [kubuntu](kubuntu/Containerfile) | Kubuntu 26.04 (`kubuntu`) or 26.10 (`kubuntu2610`) with KDE Plasma on Wayland and one 1920x1080 screen |
+| [kubuntu](kubuntu/Containerfile) | Kubuntu 26.04 with KDE Plasma on Wayland and one 1920x1080 screen |
 | [kde-x11](kde-x11/Containerfile) | Kubuntu 26.04 with KDE Plasma on X11 and one 1920x1080 screen |
 | [mint](mint/Containerfile) | Linux Mint 22.3 with Cinnamon on X11 and one 1920x1080 screen |
 | [aurora](aurora/Containerfile) | Aurora 45 (Universal Blue) with KDE Plasma on Wayland and one 1920x1080 screen, AppImage only |
@@ -95,8 +95,6 @@ changes that are not on GitHub yet, [`lab test`](../tests/README.md) builds the 
 ```sh
 git commit images/gnome                                        # only committed files are built
 images/build.sh images/gnome PUTGD_VERSION=26.1224.11720-nightly
-images/build.sh images/ubuntu BASE="$(cat images/ubuntu/ubuntu2610.base)" PUTGD_VERSION=27.101.13331
-images/build.sh images/kubuntu BASE="$(cat images/ubuntu/ubuntu2610.base)" PUTGD_VERSION=27.101.13331
 images/build.sh images/nixos DESKTOP=plasma                    # or DESKTOP=hyprland
 ```
 
@@ -104,11 +102,6 @@ It builds on a worker, pushes to the lab's registry and prints the tag. Set `WOR
 `LAB_WORKER_KEY` to the private key file for the workers first; the script says which one is missing. `PUTGD_VERSION`
 only decides which dependencies are downloaded into the image in advance. If a newer put.gd needs more, the desktop gets
 it from the network.
-
-Ubuntu and Kubuntu default to 26.04. For 26.10 both builds use the same [pinned base](ubuntu/ubuntu2610.base).
-The cache step can read an older DEB without downloading the retired `libzxing3` dependency.
-The original DEB still has to install at login. On 26.10 use a build with the bundled ZXing reader,
-or select the AppImage for older releases such as 27.101.13331.
 
 After the push, [clean.sh](clean.sh) removes our own old images from that worker's disk, not from the registry.
 The images in `lab.json`, the newest of each name, put.gd's last two versions and everything from the last two days stay.
@@ -187,7 +180,7 @@ The desktop appears on the wall while the check runs. The matrix controllers use
 the Debian KDE Wayland checks profile for HML. `matrix-weekly` and `matrix-nightly`
 pick it up from `lab.json` and report HML in their private summaries. The public
 map keeps the Debian KDE Wayland profile for results from Debian itself. The
-`nightly` job still uses its explicit ten-desktop list. Refresh HML with
+`nightly` job still uses its explicit eight-desktop list. Refresh HML with
 `python3 images/refresh.py hml NEW_REPORT_DIR`. The refresh updates the Debian
 base in `images/hml/hml.base` and keeps the upstream HML revision pinned in
 `images/hml/import-theme`.
