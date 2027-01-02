@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { createServer } from '../server.mjs';
-import { amount, podMachines, podStatus } from '../cluster.mjs';
+import { amount, Cluster, fetchPodScreens, parseScreens, podMachines, podStatus } from '../cluster.mjs';
 import { clusterStatus, trackRestarts } from '../status.mjs';
 import { RunHistory } from '../history.mjs';
 import { Registry } from '../registry.mjs';
@@ -33,6 +33,123 @@ test('a pod is on the wall only while it runs and has a vnc port', () => {
 test('several vnc ports are the screens of one machine', () => {
   const heads = podMachines([pod([{ name: 'vnc-2', containerPort: 5902 }, { name: 'vnc-1', containerPort: 5901 }])]);
   assert.deepEqual(heads.map(h => [h.group, h.head, h.endpoint.port]), [['u1', 0, 5901], ['u1', 1, 5902]]);
+});
+
+test('multi-screen layout from port 5909 expands a single-vnc pod and validates bounds', async t => {
+  const vnc = [{ name: 'vnc', containerPort: 5900 }];
+  const screens = {
+    screens: [
+      { name: 'HEADLESS-2', port: 5901, x: -1080, y: 0, width: 1080, height: 1920, scale: 1, rotation: 90 },
+      { name: 'LAB', port: 5900, x: 0, y: 0, width: 1920, height: 1080, scale: 1, rotation: 0 },
+      { name: 'BAD-PORT', port: 22, x: 0, y: 0, width: 800, height: 600 },
+      { name: 'DUP-PORT', port: 5901, x: 0, y: 0, width: 800, height: 600 },
+      { name: 'BAD-ROT', port: 5902, x: 0, y: 0, width: 800, height: 600, rotation: 45 },
+      { name: 'HEADLESS-3', port: 5903, x: 2100, y: -200, width: 1280, height: 720, scale: 1.5, rotation: 0 },
+    ],
+  };
+  const expanded = podMachines([pod(vnc)], new Map([['u1', screens]]));
+  assert.deepEqual(expanded.map(m => [m.group, m.head, m.endpoint.port, m.screen.name, m.screen.x, m.screen.width, m.screen.rotation]), [
+    ['u1', 0, 5900, 'LAB', 0, 1920, 0],
+    ['u1', 1, 5901, 'HEADLESS-2', -1080, 1080, 90],
+    ['u1', 2, 5903, 'HEADLESS-3', 2100, 1280, 0],
+  ]);
+
+  // One screen, missing base port, or invalid payloads leave the pod as a normal single-screen desktop.
+  assert.equal(parseScreens({ screens: [{ name: 'LAB', port: 5900, x: 0, y: 0, width: 1920, height: 1080 }] }), null);
+  assert.equal(parseScreens({
+    screens: [
+      { name: 'MON-2', port: 5901, x: 0, y: 0, width: 1920, height: 1080 },
+      { name: 'MON-3', port: 5902, x: 1920, y: 0, width: 1920, height: 1080 },
+    ],
+  }, 5900), null);
+  const single = podMachines([pod(vnc)], new Map([['u1', { screens: [{ name: 'LAB', port: 5900, x: 0, y: 0, width: 1920, height: 1080 }] }]]));
+  assert.equal(single.length, 1);
+  assert.equal(single[0].group, null);
+  assert.equal(single[0].screen, undefined);
+
+  // fetchPodScreens reads /screens.json and cuts off oversized, endless-404 and slow-drip replies.
+  let mode = 'ok';
+  const timers = new Set();
+  const meta = http.createServer((req, res) => {
+    if (req.url !== '/screens.json' || mode === '404' || mode === 'endless404') {
+      res.writeHead(404);
+      if (mode === 'endless404') {
+        const iv = setInterval(() => { if (!res.destroyed) res.write('nope\n'); }, 20);
+        timers.add(iv);
+        res.on('close', () => { clearInterval(iv); timers.delete(iv); });
+        return;
+      }
+      return res.end();
+    }
+    if (mode === 'big') return res.writeHead(200).end('x'.repeat(20000));
+    if (mode === 'drip') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const iv = setInterval(() => { if (!res.destroyed) res.write(' '); }, 60);
+      timers.add(iv);
+      res.on('close', () => { clearInterval(iv); timers.delete(iv); });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(screens));
+  }).listen(0, '127.0.0.1');
+  await once(meta, 'listening');
+  t.after(() => { for (const iv of timers) clearInterval(iv); meta.closeAllConnections(); meta.close(); });
+
+  const fetched = await fetchPodScreens('127.0.0.1', { port: meta.address().port, timeout: 300 });
+  assert.equal(fetched.kind, 'ok');
+  assert.equal(parseScreens(fetched.data).length, 3);
+  mode = '404';
+  assert.equal((await fetchPodScreens('127.0.0.1', { port: meta.address().port, timeout: 300 })).kind, 'refused');
+  mode = 'endless404';
+  const t404 = Date.now();
+  assert.equal((await fetchPodScreens('127.0.0.1', { port: meta.address().port, timeout: 300 })).kind, 'refused');
+  assert.ok(Date.now() - t404 < 250);
+  mode = 'big';
+  assert.equal((await fetchPodScreens('127.0.0.1', { port: meta.address().port, timeout: 300 })).kind, 'refused');
+  mode = 'drip';
+  const tDrip = Date.now();
+  assert.equal((await fetchPodScreens('127.0.0.1', { port: meta.address().port, timeout: 200 })).kind, 'timeout');
+  assert.ok(Date.now() - tDrip < 500);
+
+  // Cluster.readScreens keeps layout across up to 2 transient timeouts, drops immediately on refused.
+  const vnc0 = net.createServer(s => s.on('error', () => {}).write('RFB-0\n')).listen(0, '127.0.0.1');
+  await once(vnc0, 'listening');
+  t.after(() => { vnc0.close(); });
+  let currentReply = {
+    kind: 'ok',
+    data: {
+      screens: [
+        { name: 'LAB', port: vnc0.address().port, x: 0, y: 0, width: 1920, height: 1080, scale: 1, rotation: 0 },
+        { name: 'MON-2', port: 5901, x: 1920, y: 0, width: 1080, height: 1920, scale: 1, rotation: 90 },
+      ],
+    },
+  };
+  const cluster = new Cluster({ fetchScreens: async () => currentReply });
+  cluster.pods = [pod([{ name: 'vnc', containerPort: vnc0.address().port }])];
+  await cluster.readScreens();
+  assert.equal(cluster.machines().length, 2);
+  assert.equal(cluster.machines()[1].screen.rotation, 90);
+  currentReply = { kind: 'timeout' };
+  await cluster.readScreens();
+  assert.equal(cluster.machines().length, 2); // 1st timeout keeps layout
+  await cluster.readScreens();
+  assert.equal(cluster.machines().length, 2); // 2nd timeout keeps layout
+  await cluster.readScreens();
+  assert.equal(cluster.machines().length, 1); // 3rd consecutive timeout drops
+  currentReply = {
+    kind: 'ok',
+    data: {
+      screens: [
+        { name: 'LAB', port: vnc0.address().port, x: 0, y: 0, width: 1920, height: 1080 },
+        { name: 'MON-2', port: 5901, x: 1920, y: 0, width: 1920, height: 1080 },
+      ],
+    },
+  };
+  await cluster.readScreens();
+  assert.equal(cluster.machines().length, 2);
+  currentReply = { kind: 'refused' };
+  await cluster.readScreens();
+  assert.equal(cluster.machines().length, 1); // connection refused drops at once
+  assert.equal(cluster.machines()[0].group, null);
 });
 
 test('amounts and pod states read like kubectl', () => {

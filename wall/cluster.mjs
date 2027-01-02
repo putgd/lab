@@ -1,4 +1,5 @@
 // Reads the cluster through the Kubernetes API and each node's kubelet. It never changes anything.
+import http from 'node:http';
 import https from 'node:https';
 import readline from 'node:readline';
 import { readFile } from 'node:fs/promises';
@@ -7,6 +8,15 @@ import { clusterStatus, trackRestarts } from './status.mjs';
 
 const account = '/var/run/secrets/kubernetes.io/serviceaccount';
 const HISTORY = 600; // seconds of chart history
+const SCREENS_PORT = 5909;
+const MIN_VNC_PORT = 5900;
+const MAX_VNC_PORT = 5905;
+const MAX_SCREENS = 6;
+const MAX_SCREENS_BYTES = 16384;
+const SCREENS_TIMEOUT_MS = 500;
+const SCREENS_POLL_MS = 4000;
+const ROTATIONS = new Set([0, 90, 180, 270]);
+const finiteIn = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 
 async function get(host, port, path) {
   const [ca, token] = await Promise.all([readFile(`${account}/ca.crt`), readFile(`${account}/token`, 'utf8')]);
@@ -53,9 +63,82 @@ export function podStatus(pod) {
   return pod.status.reason || pod.status.phase || 'Unknown';
 }
 
+// Validate the screen layout a pod reports on port 5909. Returns null unless 2..6 valid screens are present.
+export function parseScreens(data, basePort = 5900) {
+  const list = Array.isArray(data) ? data : data?.screens;
+  if (!Array.isArray(list)) return null;
+  const seen = new Set();
+  const screens = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const port = raw.port;
+    const validPort = Number.isInteger(port) && (port === basePort || (port >= MIN_VNC_PORT && port <= MAX_VNC_PORT));
+    if (!validPort || seen.has(port)) continue;
+    if (!finiteIn(raw.x, -32768, 32768) || !finiteIn(raw.y, -32768, 32768)) continue;
+    if (!finiteIn(raw.width, 64, 16384) || !finiteIn(raw.height, 64, 16384)) continue;
+    const scale = raw.scale == null ? 1 : raw.scale;
+    if (!finiteIn(scale, 0.25, 8)) continue;
+    const rotation = raw.rotation == null ? 0 : raw.rotation;
+    if (!Number.isInteger(rotation) || !ROTATIONS.has(rotation)) continue;
+    const name = String(raw.name ?? '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 32) || `Screen ${screens.length + 1}`;
+    const screen = {
+      name, port,
+      x: Math.round(raw.x), y: Math.round(raw.y),
+      width: Math.round(raw.width), height: Math.round(raw.height),
+      scale: Math.round(scale * 1000) / 1000,
+      rotation,
+    };
+    if (raw.flipped === true) screen.flipped = true;
+    if (finiteIn(raw.physicalWidth, 64, 16384) && finiteIn(raw.physicalHeight, 64, 16384)) {
+      screen.physicalWidth = Math.round(raw.physicalWidth);
+      screen.physicalHeight = Math.round(raw.physicalHeight);
+    }
+    seen.add(port);
+    screens.push(screen);
+    if (screens.length >= MAX_SCREENS) break;
+  }
+  if (screens.length < 2 || !seen.has(basePort)) return null;
+  screens.sort((a, b) => (a.port === basePort ? -1 : b.port === basePort ? 1 : a.port - b.port));
+  return screens;
+}
+
+// Read a pod's optional multi-screen layout from port 5909. Single-screen pods do not listen there.
+// Returns { kind: 'ok', data } | { kind: 'refused' } | { kind: 'timeout' }.
+export function fetchPodScreens(host, { port = SCREENS_PORT, timeout = SCREENS_TIMEOUT_MS } = {}) {
+  return new Promise(resolve => {
+    let done = false;
+    let timer = null;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const req = http.get({ host, port, path: '/screens.json', timeout }, res => {
+      if (res.statusCode !== 200) { req.destroy(); return finish({ kind: 'refused' }); }
+      const parts = [];
+      let size = 0;
+      res.on('data', part => {
+        size += part.length;
+        if (size > MAX_SCREENS_BYTES) { req.destroy(); finish({ kind: 'refused' }); return; }
+        parts.push(part);
+      });
+      res.on('error', () => finish({ kind: 'timeout' }));
+      res.on('end', () => {
+        if (done) return;
+        try { finish({ kind: 'ok', data: JSON.parse(Buffer.concat(parts).toString('utf8')) }); }
+        catch { finish({ kind: 'refused' }); }
+      });
+    });
+    timer = setTimeout(() => { req.destroy(); finish({ kind: 'timeout' }); }, timeout);
+    req.on('timeout', () => { req.destroy(); finish({ kind: 'timeout' }); });
+    req.on('error', err => finish({ kind: err?.code === 'ECONNREFUSED' ? 'refused' : 'timeout' }));
+  });
+}
+
 // Every running pod with a container port named vnc, vnc-1, vnc-2 ... is a machine on the wall.
-// Several such ports are the screens of one machine.
-export function podMachines(pods) {
+// Several such ports, or a validated layout from port 5909, are the screens of one machine.
+export function podMachines(pods, screensByUid = new Map()) {
   const found = [];
   for (const pod of pods) {
     const { uid, name, namespace, annotations, deletionTimestamp } = pod.metadata;
@@ -64,11 +147,25 @@ export function podMachines(pods) {
       .flatMap(c => c.ports ?? [])
       .filter(p => /^vnc(-?\d+)?$/.test(p.name ?? '') && (p.protocol ?? 'TCP') === 'TCP')
       .sort((a, b) => a.containerPort - b.containerPort);
+    if (!ports.length) continue;
+    const title = String(annotations?.['lab.put.gd/name'] || name).slice(0, 80);
+    const detail = `${namespace}/${name} · on ${pod.spec.nodeName}`;
+    const dynamic = ports.length === 1 ? parseScreens(screensByUid.get(uid), ports[0].containerPort) : null;
+    if (dynamic) {
+      for (const [head, { port, ...screen }] of dynamic.entries()) {
+        found.push({
+          id: createHash('sha256').update(`pod:${uid}:${port}`).digest('hex').slice(0, 20),
+          name: title, type: 'container', detail,
+          group: uid, head, screen,
+          endpoint: { host: pod.status.podIP, port },
+        });
+      }
+      continue;
+    }
     for (const [head, port] of ports.entries()) {
       found.push({
         id: createHash('sha256').update(`pod:${uid}:${port.containerPort}`).digest('hex').slice(0, 20),
-        name: String(annotations?.['lab.put.gd/name'] || name).slice(0, 80),
-        type: 'container', detail: `${namespace}/${name} · on ${pod.spec.nodeName}`,
+        name: title, type: 'container', detail,
         group: ports.length > 1 ? uid : null, head: ports.length > 1 ? head : null,
         endpoint: { host: pod.status.podIP, port: port.containerPort },
       });
@@ -84,13 +181,16 @@ export class Cluster {
   usage = new Map(); // pod uid -> cpu and memory in use
   stats = new Map(); // node name -> latest sample and history
   restarts = new Map(); // podUid/container -> recent restart timestamps
+  screens = new Map(); // pod uid -> validated screen array from port 5909
+  screenMisses = new Map(); // pod uid -> consecutive transient poll failures
   registryVolume = null;
   ok = false;
   lastOk = null;
   _status = null;
 
-  constructor({ history = null } = {}) {
+  constructor({ history = null, fetchScreens = fetchPodScreens } = {}) {
     this.history = history;
+    this.fetchScreens = fetchScreens;
   }
 
   start() {
@@ -99,6 +199,7 @@ export class Cluster {
       run();
     };
     every(3000, this.readObjects);
+    every(SCREENS_POLL_MS, this.readScreens);
     every(5000, this.readUsage);
     every(10000, this.readEvents);
     if (this.history) this.watchRuns();
@@ -154,6 +255,9 @@ export class Cluster {
       const now = Date.now() / 1000;
       this.nodes = nodes.items;
       this.pods = pods.items;
+      const alive = new Set(this.pods.filter(p => p.status.phase === 'Running' && p.status.podIP && !p.metadata.deletionTimestamp).map(p => p.metadata.uid));
+      for (const uid of this.screens.keys()) if (!alive.has(uid)) this.screens.delete(uid);
+      for (const uid of this.screenMisses.keys()) if (!alive.has(uid)) this.screenMisses.delete(uid);
       this.ok = true;
       this.lastOk = now;
       this.history?.recordPods(this.pods, now);
@@ -226,7 +330,41 @@ export class Cluster {
     return this._status;
   }
 
-  machines() { return podMachines(this.pods); }
+  async readScreens() {
+    const candidates = [];
+    for (const pod of this.pods) {
+      const { uid, deletionTimestamp } = pod.metadata;
+      if (pod.status.phase !== 'Running' || !pod.status.podIP || deletionTimestamp) continue;
+      const ports = [...(pod.spec.initContainers ?? []), ...pod.spec.containers]
+        .flatMap(c => c.ports ?? [])
+        .filter(p => /^vnc(-?\d+)?$/.test(p.name ?? '') && (p.protocol ?? 'TCP') === 'TCP');
+      if (ports.length === 1) candidates.push([uid, pod.status.podIP, ports[0].containerPort]);
+    }
+    const next = new Map();
+    const nextMisses = new Map();
+    await Promise.all(candidates.map(async ([uid, host, basePort]) => {
+      const reply = await this.fetchScreens(host);
+      if (reply && typeof reply === 'object' && 'kind' in reply) {
+        if (reply.kind === 'ok') {
+          const screens = parseScreens(reply.data, basePort);
+          if (screens) next.set(uid, screens);
+        } else if (reply.kind === 'timeout' && this.screens.has(uid)) {
+          const misses = (this.screenMisses.get(uid) ?? 0) + 1;
+          if (misses <= 2) {
+            next.set(uid, this.screens.get(uid));
+            nextMisses.set(uid, misses);
+          }
+        }
+        return;
+      }
+      const screens = parseScreens(reply, basePort);
+      if (screens) next.set(uid, screens);
+    }));
+    this.screens = next;
+    this.screenMisses = nextMisses;
+  }
+
+  machines() { return podMachines(this.pods, this.screens); }
 
   hosts() {
     return [...this.stats].map(([label, { history, ...entry }]) => ({
