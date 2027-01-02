@@ -241,8 +241,8 @@ because a new server has new certificates. That is the price of one server inste
     password. Packages built from a working folder go after a week without use. The registry keeps
     [pinned and recent desktop images](../images/README.md#keeping-a-desktop-image). The release packages,
     wall and nightly images stay.
-  - **Nineteen desktops** since 2026-12-25: GNOME, KDE Plasma, Cinnamon, Budgie and Hyprland, on Fedora 44 and 45,
-    Ubuntu 24.04 and 26.04, Kubuntu, Mint, Debian 13, KDE neon, Aurora, Arch with Omarchy, and NixOS, with Wayland and
+  - **Twenty-two desktops**: GNOME, KDE Plasma, Cinnamon, Budgie and Hyprland, on Fedora 44 and 45,
+    Ubuntu 24.04, 26.04 and 26.10, Kubuntu 26.04 and 26.10, Mint, Debian 13, KDE neon, Aurora, Arch with Omarchy, and NixOS, with Wayland and
     X11. See [images/README.md](../images/README.md). They ask for nothing.
   - **Any version of put.gd.** A desktop installs the RPM, DEB, Arch package, Nix package or AppImage it is given when
     it starts: a release, or any commit that GitHub has built packages for.
@@ -256,7 +256,7 @@ because a new server has new certificates. That is the price of one server inste
     uses its own login that can start jobs in one namespace and see no secrets.
   - **GPU sharing.** Up to 8 containers per worker use its GPU at once, without being privileged.
   - **Desktop checks.** [lab checks](../tests/README.md) runs put.gd's own checks on a release with the driver
-    from a committed [test-harness](https://github.com/putgd/test-harness) checkout. The [nightly controller](../nightly/README.md) runs the local checks on eight desktops
+    from a committed [test-harness](https://github.com/putgd/test-harness) checkout. The [nightly controller](../nightly/README.md) runs the local checks on ten desktops
     from inside the cluster. Both trials on 2026-12-25 with the corrected driver passed all 120 checks.
     The second run took 17 minutes without a retry. Kubernetes took over the public report at 12:30 UTC daily.
     The cutover run of 26.1225.11794-nightly passed all 120 checks after one retry on Aurora, both long
