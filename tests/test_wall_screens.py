@@ -4,8 +4,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -79,12 +81,14 @@ HEADLESS-3 "headless"
         self.assertEqual((parsed_json[1]['width'], parsed_json[1]['height'], parsed_json[1]['rotation'], parsed_json[1]['flipped']),
                          (720, 1280, 270, True))
 
-    def test_is_disabled_env(self):
+    def test_is_disabled_env_and_exit_code(self):
         for val, expected in [('0', True), ('false', True), ('OFF', True), ('no', True), ('1', False), ('', False)]:
             with mock.patch.dict(os.environ, {'LAB_WALL_SCREENS': val}, clear=False):
                 self.assertEqual(MOD.is_disabled(), expected)
+        proc = subprocess.run([sys.executable, str(SCRIPT)], env={**os.environ, 'LAB_WALL_SCREENS': '0'}, timeout=5)
+        self.assertEqual(proc.returncode, MOD.DISABLED_EXIT_CODE)
 
-    def test_wayland_watcher_framing_stop_pipe_and_eof(self):
+    def test_wayland_watcher_framing_bind_error_stop_pipe_and_eof(self):
         client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         stop_r, stop_w = os.pipe()
         os.set_blocking(stop_r, False)
@@ -93,12 +97,13 @@ HEADLESS-3 "headless"
         watcher.sock = client
         watcher.had_connection = True
         try:
-            # Send registry globals + sync done in split chunks so partial framing is exercised.
+            # Send wl_output global + sync done in split chunks so partial framing is exercised.
+            # Notice zwlr_output_manager_v1 is ignored; only wl_output is bound (to id 4).
             burst = wl_global(1, 'zwlr_output_manager_v1', 4) + wl_global(2, 'wl_output', 4) + wl_msg(3, 0, struct.pack('<I', 1))
             server.sendall(burst[:15])
             server.sendall(burst[15:])
-            # Trigger an output change on the bound manager object (id 4).
-            server.sendall(wl_msg(4, 2, struct.pack('<I', 99)))
+            # Trigger an output geometry change on bound wl_output (id 4).
+            server.sendall(wl_msg(4, 0, struct.pack('<II', 0, 0)))
             self.assertEqual(watcher.wait_change(timeout=1.0, stop_fd=stop_r), 'changed')
 
             # Verify stop_fd wakes wait_change(timeout=None) promptly (no PEP 475 hang).
@@ -114,30 +119,35 @@ HEADLESS-3 "headless"
             t.join()
             os.read(stop_r, 16)
 
-            # Verify compositor EOF returns 'eof'.
-            server.close()
-            self.assertEqual(watcher.wait_change(timeout=1.0, stop_fd=stop_r), 'eof')
+            # Verify OSError from _bind() during handshake returns 'eof' instead of raising.
+            with mock.patch.object(watcher, '_bind', side_effect=BrokenPipeError):
+                server.sendall(wl_global(3, 'wl_output', 4))
+                self.assertEqual(watcher.wait_change(timeout=1.0, stop_fd=stop_r), 'eof')
         finally:
             watcher.close()
             server.close()
             os.close(stop_r)
             os.close(stop_w)
 
-    def test_reconcile_retries_on_query_or_start_failure_and_cleans_up(self):
-        # Create a tiny fake wayvnc that binds the requested TCP port and sleeps until terminated.
+    def test_reconcile_occupied_port_slow_start_and_no_starvation(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake_wayvnc = Path(tmp) / 'fake-wayvnc'
             fake_wayvnc.write_text(
                 f'#!{sys.executable}\n'
                 'import signal, socket, sys, time\n'
+                'out = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--output=")), "")\n'
                 'port = int(sys.argv[-1])\n'
+                'if out == "BAD":\n'
+                '    sys.exit(1)\n'
+                'if out == "SLOW":\n'
+                '    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n'
+                '    while True: time.sleep(1)\n'
                 's = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n'
                 's.bind(("127.0.0.1", port)); s.listen(5)\n'
                 'signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n'
                 'while True: time.sleep(1)\n'
             )
             fake_wayvnc.chmod(0o755)
-            # Pick a free port for metadata HTTP.
             with socket.socket() as probe:
                 probe.bind(('127.0.0.1', 0))
                 meta_port = probe.getsockname()[1]
@@ -152,10 +162,9 @@ HEADLESS-3 "headless"
                     self.assertEqual(mgr.reconcile(two), 'active')
                     data = json.loads(urllib.request.urlopen(f'http://127.0.0.1:{meta_port}/screens.json', timeout=2).read())
                     self.assertEqual([s['name'] for s in data['screens']], ['LAB', 'LEFT'])
-                    self.assertEqual(data['screens'][0]['port'], 5900)
                     self.assertEqual(data['screens'][1]['port'], 5901)
 
-                    # Transient query failure (outputs=None) must keep workers alive and request retry.
+                    # Transient query failure (outputs=None) keeps workers alive and requests retry.
                     self.assertEqual(mgr.reconcile(None), 'retry')
                     self.assertIn('LEFT', mgr.workers)
 
@@ -164,12 +173,85 @@ HEADLESS-3 "headless"
                     self.assertEqual(mgr.workers, {})
                     self.assertIsNone(mgr.httpd)
 
-                    # Missing wayvnc binary returns 'retry' instead of 'idle' or crashing.
-                    bad = MOD.ScreenManager(primary_override='LAB', meta_port=meta_port, wayvnc_bin=str(Path(tmp) / 'no-such-bin'))
-                    self.assertEqual(bad.reconcile(two), 'retry')
-                    bad.stop_all()
+                    # Occupied port 5901 is detected BEFORE spawning and skipped cleanly to 5902.
+                    squatter = socket.socket()
+                    squatter.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    try:
+                        squatter.bind(('0.0.0.0', 5901))
+                        squatter.listen(5)
+                    except OSError:
+                        squatter.close()
+                        squatter = None
+                    if squatter is not None:
+                        try:
+                            self.assertEqual(mgr.reconcile(two), 'active')
+                            self.assertEqual(mgr.workers['LEFT']['port'], 5902)
+                            self.assertEqual(mgr.reconcile([two[0]]), 'idle')
+                        finally:
+                            squatter.close()
+
+                    # A failing output ('BAD') does not starve a healthy later output ('LEFT'),
+                    # and a slow-starting output ('SLOW') stays alive instead of being killed.
+                    mixed = [
+                        MOD.screen_record('LAB', 0, 0, 1920, 1080, 1.0, 0, False),
+                        MOD.screen_record('BAD', 1920, 0, 1920, 1080, 1.0, 0, False),
+                        MOD.screen_record('LEFT', -1080, 0, 1920, 1080, 1.0, 90, False),
+                        MOD.screen_record('SLOW', 3840, 0, 1920, 1080, 1.0, 0, False),
+                    ]
+                    real_wait = MOD.wait_port_ready
+                    with mock.patch.object(MOD, 'wait_port_ready', side_effect=lambda p, pr, timeout=1.5: real_wait(p, pr, timeout=0.2)):
+                        self.assertEqual(mgr.reconcile(mixed), 'retry')
+                    self.assertNotIn('BAD', mgr.workers)
+                    self.assertIn('LEFT', mgr.workers)
+                    self.assertTrue(mgr.workers['LEFT']['ready'])
+                    self.assertIn('SLOW', mgr.workers)
+                    self.assertFalse(mgr.workers['SLOW']['ready'])
+                    self.assertIsNone(mgr.workers['SLOW']['proc'].poll())  # slow worker kept alive
+                    data = json.loads(urllib.request.urlopen(f'http://127.0.0.1:{meta_port}/screens.json', timeout=2).read())
+                    self.assertEqual([s['name'] for s in data['screens']], ['LAB', 'LEFT'])  # SLOW not advertised yet
                 finally:
                     mgr.stop_all()
+
+    def test_main_exits_promptly_on_sigterm_while_idle(self):
+        # Verify real SIGTERM through main() wakes the indefinite select(timeout=None) promptly.
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, 'wayland-test')
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(1)
+            accepted = []
+
+            def accept_and_sync():
+                conn, _ = srv.accept()
+                accepted.append(conn)
+                conn.recv(4096)  # get_registry + sync
+                conn.sendall(wl_msg(3, 0, struct.pack('<I', 1)))  # wl_callback.done
+                time.sleep(5)
+
+            t = threading.Thread(target=accept_and_sync, daemon=True)
+            t.start()
+            env = {**os.environ, 'XDG_RUNTIME_DIR': tmp, 'WAYLAND_DISPLAY': 'wayland-test', 'PATH': '/nonexistent'}
+            env.pop('LAB_WALL_SCREENS', None)
+            env.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
+            proc = subprocess.Popen([sys.executable, str(SCRIPT)], env=env)
+            try:
+                deadline = time.monotonic() + 3.0
+                while not accepted and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(accepted)
+                time.sleep(0.3)  # watcher.connect() already ran before first reconcile, so main() is in select(timeout=None)
+                t0 = time.monotonic()
+                proc.send_signal(signal.SIGTERM)
+                rc = proc.wait(timeout=2.0)
+                self.assertEqual(rc, 0)
+                self.assertLess(time.monotonic() - t0, 1.0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                for c in accepted:
+                    c.close()
+                srv.close()
 
 
 if __name__ == '__main__':

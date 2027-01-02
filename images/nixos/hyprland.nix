@@ -178,6 +178,25 @@ in
     '';
   };
 
+  systemd.user.units."lab-wall-screens.service" = {
+    wantedBy = [ "graphical-session.target" ];
+    text = ''
+      [Unit]
+      Description=Serve extra Hyprland screens for the lab wall on ports 5901-5905
+      PartOf=graphical-session.target
+      After=graphical-session.target lab-vnc.service
+      StartLimitIntervalSec=0
+
+      [Service]
+      Environment=PATH=${lib.makeBinPath [ pkgs.hyprland pkgs.wayvnc pkgs.systemd pkgs.coreutils ]}
+      ExecStart=/usr/bin/python3 /usr/local/bin/lab-wall-screens --primary=LAB
+      SuccessExitStatus=78
+      RestartPreventExitStatus=78
+      Restart=always
+      RestartSec=1
+    '';
+  };
+
   environment.etc."lab/hyprland.lua".source = ./hyprland.lua;
   environment.etc."lab/wallpaper.png".source =
     "${pkgs.nixos-artwork.wallpapers.nineish-dark-gray}/share/backgrounds/nixos/nix-wallpaper-nineish-dark-gray.png";
