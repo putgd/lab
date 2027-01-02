@@ -85,6 +85,7 @@ RUN set -e; \
 
 # Download what put.gd's package needs (including Recommends), but don't install it:
 # an AppImage has to work without it. Keep the apt index and archives so lab-init can install offline.
+COPY ubuntu/cache-deb /tmp/cache-deb
 ARG PUTGD_VERSION
 RUN set -e; cd /tmp; \
     rm /etc/apt/apt.conf.d/docker-clean; \
@@ -92,7 +93,7 @@ RUN set -e; cd /tmp; \
     deb=putgd-$PUTGD_VERSION-ubuntu26.04-x86_64.deb; \
     curl -fsSLO "$url/$deb"; curl -fsSL "$url/SHA256SUMS" | grep " .*$deb\$" | sha256sum -c; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
-    DEBIAN_FRONTEND=noninteractive apt-get -y --download-only install "./$deb"; \
+    sh /tmp/cache-deb "$deb"; \
     rm "$deb"
 
 STOPSIGNAL SIGRTMIN+3
