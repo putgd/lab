@@ -35,9 +35,9 @@ WL_TRANSFORMS = {
     'flipped-90': (90, True), 'flipped-180': (180, True), 'flipped-270': (270, True),
 }
 
-# Load libc once before any threads start so preexec_fn never touches the dynamic loader after fork.
+# Load the process's C runtime once before any threads start so preexec_fn never touches the dynamic loader after fork.
 try:
-    _LIBC = ctypes.CDLL('libc.so.6')
+    _LIBC = ctypes.CDLL(None)
 except OSError:
     _LIBC = None
 
@@ -58,17 +58,19 @@ def make_child_setup(parent_pid):
 
 
 def wait_port_ready(port, proc, timeout=1.5):
-    """Wait briefly until wayvnc accepts TCP connections on 127.0.0.1:port."""
+    """Wait briefly until wayvnc accepts TCP connections on 127.0.0.1:port and is still alive."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             return False
         try:
             with socket.create_connection(('127.0.0.1', port), timeout=0.15):
-                return True
+                # Re-check proc.poll() after a brief pause so an unrelated listener on this port doesn't fool us.
+                time.sleep(0.05)
+                return proc.poll() is None
         except OSError:
             time.sleep(0.05)
-    return proc.poll() is None
+    return False
 
 
 def hydrate_env():
@@ -325,12 +327,16 @@ class WaylandWatcher:
                     ver_off = 8 + slen + pad
                     if ver_off + 4 <= len(body):
                         version = struct.unpack_from('<I', body, ver_off)[0]
-                        if iface == 'zwlr_output_manager_v1':
-                            self._bind(name, iface, min(version, 4))
-                        elif iface == 'wl_output':
-                            self._bind(name, iface, min(version, 4))
-                            if self.synced:
-                                changed = True
+                        try:
+                            if iface == 'zwlr_output_manager_v1':
+                                self._bind(name, iface, min(version, 4))
+                            elif iface == 'wl_output':
+                                self._bind(name, iface, min(version, 4))
+                                if self.synced:
+                                    changed = True
+                        except OSError:
+                            self.close()
+                            return 'eof'
                 continue
             if self.synced and obj_id != 1:
                 changed = True
@@ -508,38 +514,36 @@ class ScreenManager:
         free_ports = [p for p in EXTRA_PORTS if p not in used_ports]
         had_failure = False
 
-        newly_started = []
         parent_pid = os.getpid()
         for o in extras:
             name = o['name']
             if name in self.workers:
                 continue
-            if not free_ports:
-                break
-            port = free_ports.pop(0)
-            ctl = self._ctl_socket(port)
-            try:
-                os.unlink(ctl)
-            except OSError:
-                pass
-            stderr = None if self.verbose else subprocess.DEVNULL
-            try:
-                proc = subprocess.Popen(
-                    [self.wayvnc_bin, '-S', ctl, f'--output={name}', '0.0.0.0', str(port)],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
-                    preexec_fn=make_child_setup(parent_pid),
-                )
-            except OSError as err:
-                self._log(f'failed to start wayvnc for {name} on :{port}: {err}')
-                had_failure = True
-                continue
-            self.workers[name] = (port, proc)
-            newly_started.append((name, port, proc))
-            self._log(f'started wayvnc for {name} on :{port}')
-
-        for name, port, proc in newly_started:
-            if not wait_port_ready(port, proc):
+            started = False
+            while free_ports:
+                port = free_ports.pop(0)
+                ctl = self._ctl_socket(port)
+                try:
+                    os.unlink(ctl)
+                except OSError:
+                    pass
+                stderr = None if self.verbose else subprocess.DEVNULL
+                try:
+                    proc = subprocess.Popen(
+                        [self.wayvnc_bin, '-S', ctl, f'--output={name}', '0.0.0.0', str(port)],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
+                        preexec_fn=make_child_setup(parent_pid),
+                    )
+                except OSError as err:
+                    self._log(f'failed to start wayvnc for {name} on :{port}: {err}')
+                    break
+                self.workers[name] = (port, proc)
+                if wait_port_ready(port, proc):
+                    self._log(f'started wayvnc for {name} on :{port}')
+                    started = True
+                    break
                 self._stop_worker(name)
+            if not started:
                 had_failure = True
 
         screens = []
@@ -598,10 +602,15 @@ def main():
 
     try:
         while not stop:
+            if not watcher.had_connection:
+                # Re-read systemd --user env until the session finishes exporting WAYLAND_DISPLAY / HYPRLAND_INSTANCE_SIGNATURE.
+                hydrate_env()
+                if is_disabled():
+                    break
             if need_reconcile:
                 state = manager.reconcile()
                 need_reconcile = False
-            timeout = None if state == 'idle' else 2.0
+            timeout = None if (state == 'idle' and watcher.had_connection) else 2.0
             event = watcher.wait_change(timeout=timeout, stop_fd=stop_r)
             if event == 'stop':
                 break
@@ -614,7 +623,7 @@ def main():
             elif event == 'changed':
                 need_reconcile = True
             elif event == 'timeout':
-                if state == 'retry' or manager.any_worker_dead():
+                if not watcher.had_connection or state == 'retry' or manager.any_worker_dead():
                     need_reconcile = True
     finally:
         watcher.close()

@@ -56,6 +56,10 @@ let
   labVncCheck = pkgs.runCommand "lab-vnc-check" { } ''
     install -Dm755 ${./kde/usr/local/bin/lab-vnc-check} $out/bin/lab-vnc-check
   '';
+
+  labWallScreens = pkgs.runCommand "lab-wall-screens" { } ''
+    install -Dm755 ${./common/usr/local/bin/lab-wall-screens} $out/bin/lab-wall-screens
+  '';
 in
 {
   imports = [
@@ -213,6 +217,7 @@ in
     "L+ /usr/bin/python3 - - - - ${pythonEnv}/bin/python3"
     "d /usr/local/bin 0755 root root -"
     "L+ /usr/local/bin/lab-vnc-check - - - - ${labVncCheck}/bin/lab-vnc-check"
+    "L+ /usr/local/bin/lab-wall-screens - - - - ${labWallScreens}/bin/lab-wall-screens"
     "d /home/lab/.config 0755 lab lab -"
     "d /home/lab/.local 0700 lab lab -"
     "d /home/lab/.local/share 0700 lab lab -"
@@ -233,6 +238,7 @@ in
   environment.systemPackages = with pkgs; [
     labPutgd
     labVncCheck
+    labWallScreens
     pythonEnv
     libsecret
     chromium

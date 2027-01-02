@@ -168,8 +168,84 @@ HEADLESS-3 "headless"
                     bad = MOD.ScreenManager(primary_override='LAB', meta_port=meta_port, wayvnc_bin=str(Path(tmp) / 'no-such-bin'))
                     self.assertEqual(bad.reconcile(two), 'retry')
                     bad.stop_all()
+
+                    # If port 5901 is already held by an unrelated listener, fake-wayvnc exits and reconcile falls through to 5902.
+                    squatter = socket.socket()
+                    squatter.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    try:
+                        squatter.bind(('127.0.0.1', 5901))
+                        squatter.listen(5)
+                    except OSError:
+                        squatter.close()
+                        squatter = None
+                    if squatter is not None:
+                        try:
+                            strict_wayvnc = Path(tmp) / 'strict-wayvnc'
+                            strict_wayvnc.write_text(
+                                f'#!{sys.executable}\n'
+                                'import signal, socket, sys, time\n'
+                                'port = int(sys.argv[-1])\n'
+                                's = socket.socket()\n'
+                                'try:\n'
+                                '    s.bind(("127.0.0.1", port)); s.listen(5)\n'
+                                'except OSError:\n'
+                                '    sys.exit(1)\n'
+                                'signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n'
+                                'while True: time.sleep(1)\n'
+                            )
+                            strict_wayvnc.chmod(0o755)
+                            mgr2 = MOD.ScreenManager(primary_override='LAB', meta_port=meta_port, wayvnc_bin=str(strict_wayvnc))
+                            try:
+                                self.assertEqual(mgr2.reconcile(two), 'active')
+                                self.assertEqual(mgr2.workers['LEFT'][0], 5902)
+                            finally:
+                                mgr2.stop_all()
+                        finally:
+                            squatter.close()
                 finally:
                     mgr.stop_all()
+
+    def test_main_exits_promptly_on_sigterm_while_idle(self):
+        # Verify real SIGTERM through main() wakes the Wayland select() immediately with 0 polling.
+        import signal, subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = os.path.join(tmp, 'wayland-test')
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(sock_path)
+            srv.listen(1)
+            accepted = []
+
+            def accept_and_sync():
+                conn, _ = srv.accept()
+                accepted.append(conn)
+                conn.recv(4096)  # get_registry + sync
+                conn.sendall(wl_msg(3, 0, struct.pack('<I', 1)))  # wl_callback.done
+                time.sleep(5)
+
+            t = threading.Thread(target=accept_and_sync, daemon=True)
+            t.start()
+            env = {**os.environ, 'XDG_RUNTIME_DIR': tmp, 'WAYLAND_DISPLAY': 'wayland-test', 'PATH': '/nonexistent'}
+            env.pop('LAB_WALL_SCREENS', None)
+            env.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
+            proc = subprocess.Popen([sys.executable, str(SCRIPT)], env=env)
+            try:
+                deadline = time.monotonic() + 3.0
+                while not accepted and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(accepted)
+                time.sleep(0.2)  # let main() enter select(timeout=None)
+                t0 = time.monotonic()
+                proc.send_signal(signal.SIGTERM)
+                rc = proc.wait(timeout=2.0)
+                self.assertEqual(rc, 0)
+                self.assertLess(time.monotonic() - t0, 1.0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                for c in accepted:
+                    c.close()
+                srv.close()
 
 
 if __name__ == '__main__':

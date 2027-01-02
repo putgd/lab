@@ -1,0 +1,15 @@
+[Unit]
+Description=Serve extra Budgie Wayland screens for the lab wall on ports 5901-5905
+After=dbus.service lab-vnc.service
+StartLimitIntervalSec=0
+
+[Service]
+Environment=WAYLAND_DISPLAY=wayland-0
+# Wait until lab-vnc.service has turned HEADLESS-2 off and is serving port 5900.
+ExecStartPre=/bin/sh -c 'until [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && ss -Hltn | grep -q :5900; do sleep 0.2; done'
+ExecStart=/usr/local/bin/lab-wall-screens --primary=HEADLESS-1
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target

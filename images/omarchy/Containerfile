@@ -72,7 +72,7 @@ RUN set -e; \
     systemctl set-default lab.target; \
     systemctl enable dbus-broker.service; \
     systemctl add-wants lab.target lab-omarchy@lab.service; \
-    systemctl --global enable lab-vnc.service pipewire-pulse.service; \
+    systemctl --global enable lab-vnc.service lab-wall-screens.service pipewire-pulse.service; \
     systemctl mask --force \
       greetd.service systemd-oomd.service systemd-resolved.service systemd-networkd.service \
       rtkit-daemon.service bluetooth.service cups.service avahi-daemon.service \

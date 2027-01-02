@@ -74,6 +74,25 @@ gives checks wrong pictures or gets in their way. Each problem has its fix in th
 | On GNOME the pointer leaves the window under it by itself, because no mouse is plugged in. | the `lab@put.gd` extension |
 | On GNOME the viewer joins the next capture anyone starts after a display change, and that capture gets no picture. | `lab-vnc.service` and the extension |
 
+### Extra screens on ports 5901–5905
+
+`omarchy`, `budgie`, `budgie-ubuntu` and `nixos` (`DESKTOP=hyprland`) also run `lab-wall-screens.service`. With one
+screen active it sleeps on Wayland output events with no extra `wayvnc` processes and port `5909` closed, so single-screen
+timing and capture runs do not change (set `LAB_WALL_SCREENS=0` to turn it off completely). When two or more screens are
+active it serves the extra outputs at `nice +10` on ports `5901`–`5905` and their layout on `5909 /screens.json`.
+
+KDE and GNOME on Wayland stay on port `5900` only (port `5909` stays closed, so the wall never touches their internal
+port `5901`):
+
+- **KDE Plasma on Wayland** (`kde`, `kubuntu`, `debian`, `hml`, `aurora`, `neon`, `nixos` Plasma): KWin does not implement
+  `zwlr_screencopy_manager_v1` (so `wayvnc` cannot connect); `krfb` is a single-instance server reading one `krfbrc` with
+  no per-output flag or headless portal selector for a second screen, and `krfb-virtualmonitor` creates a new virtual
+  output instead of sharing an existing `kscreen-doctor` output.
+- **GNOME on Wayland** (`gnome`, `ubuntu`): Mutter does not implement `zwlr_screencopy_manager_v1`, and
+  `gnome-remote-desktop-daemon` is a single-instance service with one VNC port in dconf and no per-monitor VNC server mode.
+- **X11 desktops** (`gnome-x11`, `kde-x11`, `budgie-x11`, `mint`) already serve the combined root framebuffer across all
+  outputs on port `5900` through `x11vnc`.
+
 ## Which put.gd
 
 A desktop image holds no put.gd. Each version is a small image of its own with one package in it, and the desktop
